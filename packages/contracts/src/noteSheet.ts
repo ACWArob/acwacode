@@ -1,0 +1,117 @@
+import * as Schema from "effect/Schema";
+
+import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+/** UTF-8 bytes of the opaque document JSON. */
+export const NOTE_SHEET_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
+/** Decoded bytes of an exported PDF. */
+export const NOTE_SHEET_PDF_MAX_BYTES = 40 * 1024 * 1024;
+
+export const NoteSheetGetInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type NoteSheetGetInput = typeof NoteSheetGetInput.Type;
+
+/** A thread with no saved sheet has revision 0 and a null document. */
+export const NoteSheetGetResult = Schema.Struct({
+  document: Schema.NullOr(Schema.String),
+  revision: NonNegativeInt,
+  updatedAt: Schema.NullOr(IsoDateTime),
+});
+export type NoteSheetGetResult = typeof NoteSheetGetResult.Type;
+
+export const NoteSheetSaveInput = Schema.Struct({
+  threadId: ThreadId,
+  /** Opaque JSON owned by the client. */
+  document: Schema.String,
+  /** The revision this edit started from; 0 when no sheet was saved yet. */
+  baseRevision: NonNegativeInt,
+});
+export type NoteSheetSaveInput = typeof NoteSheetSaveInput.Type;
+
+export const NoteSheetSaveResult = Schema.Struct({
+  revision: NonNegativeInt,
+  updatedAt: IsoDateTime,
+});
+export type NoteSheetSaveResult = typeof NoteSheetSaveResult.Type;
+
+export const NoteSheetSavePdfInput = Schema.Struct({
+  threadId: ThreadId,
+  fileName: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  pdfBase64: Schema.String,
+});
+export type NoteSheetSavePdfInput = typeof NoteSheetSavePdfInput.Type;
+
+export const NoteSheetSavePdfResult = Schema.Struct({
+  /** Workspace-relative, such as `notes/lecture-3.pdf`. */
+  path: Schema.String,
+});
+export type NoteSheetSavePdfResult = typeof NoteSheetSavePdfResult.Type;
+
+export class NoteSheetConflictError extends Schema.TaggedError<NoteSheetConflictError>()(
+  "NoteSheetConflictError",
+  {
+    threadId: ThreadId,
+    currentRevision: NonNegativeInt,
+  },
+) {
+  override get message(): string {
+    return "The note sheet changed on another device since it was loaded.";
+  }
+}
+
+export class NoteSheetTooLargeError extends Schema.TaggedError<NoteSheetTooLargeError>()(
+  "NoteSheetTooLargeError",
+  {
+    byteLength: NonNegativeInt,
+    limitBytes: NonNegativeInt,
+  },
+) {
+  override get message(): string {
+    return `The note sheet is too large to save (limit ${Math.floor(this.limitBytes / (1024 * 1024))} MiB).`;
+  }
+}
+
+export class NoteSheetInvalidPdfError extends Schema.TaggedError<NoteSheetInvalidPdfError>()(
+  "NoteSheetInvalidPdfError",
+  {},
+) {
+  override get message(): string {
+    return "The exported file is not a PDF.";
+  }
+}
+
+export class NoteSheetPathRefusedError extends Schema.TaggedError<NoteSheetPathRefusedError>()(
+  "NoteSheetPathRefusedError",
+  {
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Note PDFs can only be saved in the project's notes folder.";
+  }
+}
+
+export class NoteSheetWorkspaceNotFoundError extends Schema.TaggedError<NoteSheetWorkspaceNotFoundError>()(
+  "NoteSheetWorkspaceNotFoundError",
+  {
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return "The thread has no project folder to save the PDF into.";
+  }
+}
+
+export class NoteSheetStorageError extends Schema.TaggedError<NoteSheetStorageError>()(
+  "NoteSheetStorageError",
+  {
+    threadId: ThreadId,
+    operation: Schema.Literals(["read", "decode", "write", "resolve-workspace"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to ${this.operation} the note sheet.`;
+  }
+}

@@ -1,0 +1,236 @@
+import {
+  IsoDateTime,
+  NOTE_SHEET_DOCUMENT_MAX_BYTES,
+  NOTE_SHEET_PDF_MAX_BYTES,
+  NonNegativeInt,
+  NoteSheetConflictError,
+  type NoteSheetGetInput,
+  type NoteSheetGetResult,
+  NoteSheetInvalidPdfError,
+  NoteSheetPathRefusedError,
+  type NoteSheetSaveInput,
+  type NoteSheetSavePdfInput,
+  type NoteSheetSavePdfResult,
+  type NoteSheetSaveResult,
+  NoteSheetStorageError,
+  NoteSheetTooLargeError,
+  NoteSheetWorkspaceNotFoundError,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
+
+const StoredNoteSheet = Schema.Struct({
+  revision: NonNegativeInt,
+  updatedAt: IsoDateTime,
+  document: Schema.String,
+});
+const StoredNoteSheetJson = Schema.fromJsonString(StoredNoteSheet);
+const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
+const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
+
+const PDF_MAGIC = "%PDF-";
+const PDF_NAME_MAX_LENGTH = 120;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+
+/** Null when the name tries to leave the notes folder. */
+const notePdfStem = (fileName: string): string | null => {
+  if (/[/\\]/.test(fileName) || fileName === "." || fileName === "..") return null;
+  const stem = fileName
+    .normalize("NFC")
+    .replace(/\.pdf$/i, "")
+    .replace(/[^\p{L}\p{N} ._-]+/gu, "-")
+    .replace(/\s+/g, " ")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[\s.-]+/, "")
+    .slice(0, PDF_NAME_MAX_LENGTH)
+    .replace(/[\s.-]+$/, "");
+  if (stem === "") return "notes";
+  return WINDOWS_RESERVED_NAME.test(stem) ? `${stem}-notes` : stem;
+};
+
+const decodedBase64Length = (value: string) =>
+  Math.max(0, Math.floor((value.length * 3) / 4) - (value.match(/=+$/)?.[0].length ?? 0));
+
+export class NoteSheets extends Context.Service<
+  NoteSheets,
+  {
+    readonly get: (
+      input: NoteSheetGetInput,
+    ) => Effect.Effect<NoteSheetGetResult, NoteSheetStorageError>;
+    /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
+    readonly save: (
+      input: NoteSheetSaveInput,
+    ) => Effect.Effect<
+      NoteSheetSaveResult,
+      NoteSheetConflictError | NoteSheetTooLargeError | NoteSheetStorageError
+    >;
+    /** Writes `notes/<name>.pdf` in the thread's worktree, or its project folder. */
+    readonly savePdf: (
+      input: NoteSheetSavePdfInput,
+    ) => Effect.Effect<
+      NoteSheetSavePdfResult,
+      | NoteSheetTooLargeError
+      | NoteSheetInvalidPdfError
+      | NoteSheetPathRefusedError
+      | NoteSheetWorkspaceNotFoundError
+      | NoteSheetStorageError
+    >;
+  }
+>()("t3/noteSheets/NoteSheets") {}
+
+const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const workspaceFiles = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+  // One writer at a time keeps the revision check and the write together.
+  const writeLock = yield* Semaphore.make(1);
+
+  const sheetsDir = path.join(config.stateDir, "note-sheets");
+  // Hex keeps any thread id a portable file name, even on case-insensitive disks.
+  const sheetPath = (threadId: ThreadId) =>
+    path.join(sheetsDir, `${Buffer.from(threadId, "utf8").toString("hex")}.json`);
+
+  const readStored = Effect.fn("NoteSheets.readStored")(function* (threadId: ThreadId) {
+    const raw = yield* fileSystem.readFileString(sheetPath(threadId)).pipe(
+      Effect.asSome,
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.succeedNone
+            : Effect.fail(new NoteSheetStorageError({ threadId, operation: "read", cause })),
+      }),
+    );
+    if (Option.isNone(raw)) return Option.none();
+    return Option.some(
+      yield* decodeStoredNoteSheet(raw.value).pipe(
+        Effect.mapError(
+          (cause) => new NoteSheetStorageError({ threadId, operation: "decode", cause }),
+        ),
+      ),
+    );
+  });
+
+  const get: NoteSheets["Service"]["get"] = Effect.fn("NoteSheets.get")(function* (input) {
+    const stored = yield* readStored(input.threadId);
+    return Option.match(stored, {
+      onNone: () => ({ document: null, revision: 0, updatedAt: null }),
+      onSome: (sheet) => sheet,
+    });
+  });
+
+  const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(function* (input) {
+    const byteLength = Buffer.byteLength(input.document, "utf8");
+    if (byteLength > NOTE_SHEET_DOCUMENT_MAX_BYTES) {
+      return yield* new NoteSheetTooLargeError({
+        byteLength,
+        limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
+      });
+    }
+    return yield* writeLock.withPermits(1)(
+      Effect.gen(function* () {
+        const stored = yield* readStored(input.threadId);
+        const currentRevision = Option.match(stored, {
+          onNone: () => 0,
+          onSome: (sheet) => sheet.revision,
+        });
+        if (input.baseRevision !== currentRevision) {
+          return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
+        }
+        const next = {
+          revision: currentRevision + 1,
+          updatedAt: DateTime.formatIso(yield* DateTime.now),
+          document: input.document,
+        };
+        const writeError = (cause: unknown) =>
+          new NoteSheetStorageError({ threadId: input.threadId, operation: "write", cause });
+        const contents = yield* encodeStoredNoteSheet(next).pipe(Effect.mapError(writeError));
+        yield* writeFileStringAtomically({ filePath: sheetPath(input.threadId), contents }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.mapError(writeError),
+        );
+        return { revision: next.revision, updatedAt: next.updatedAt };
+      }),
+    );
+  });
+
+  const resolveWorkspaceRoot = Effect.fn("NoteSheets.resolveWorkspaceRoot")(function* (
+    threadId: ThreadId,
+  ) {
+    const resolveError = (cause: unknown) =>
+      new NoteSheetStorageError({ threadId, operation: "resolve-workspace", cause });
+    const thread = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(resolveError));
+    if (thread === null) return yield* new NoteSheetWorkspaceNotFoundError({ threadId });
+    if (thread.worktreePath !== null) return thread.worktreePath;
+    const project = yield* projects.getById(thread.projectId).pipe(Effect.mapError(resolveError));
+    if (Option.isNone(project)) return yield* new NoteSheetWorkspaceNotFoundError({ threadId });
+    return project.value.workspaceRoot;
+  });
+
+  const savePdf: NoteSheets["Service"]["savePdf"] = Effect.fn("NoteSheets.savePdf")(
+    function* (input) {
+      const stem = notePdfStem(input.fileName);
+      if (stem === null) return yield* new NoteSheetPathRefusedError({});
+      const base64 = input.pdfBase64.replace(/\s+/g, "");
+      const estimatedLength = decodedBase64Length(base64);
+      if (estimatedLength > NOTE_SHEET_PDF_MAX_BYTES) {
+        return yield* new NoteSheetTooLargeError({
+          byteLength: estimatedLength,
+          limitBytes: NOTE_SHEET_PDF_MAX_BYTES,
+        });
+      }
+      if (base64.length % 4 !== 0 || !BASE64.test(base64)) {
+        return yield* new NoteSheetInvalidPdfError({});
+      }
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.subarray(0, PDF_MAGIC.length).toString("latin1") !== PDF_MAGIC) {
+        return yield* new NoteSheetInvalidPdfError({});
+      }
+
+      const workspaceRoot = yield* resolveWorkspaceRoot(input.threadId);
+      const refused = (cause: unknown) => Effect.fail(new NoteSheetPathRefusedError({ cause }));
+      const written = yield* workspaceFiles
+        .writeFile({ cwd: workspaceRoot, relativePath: `notes/${stem}.pdf`, contents: bytes })
+        .pipe(
+          Effect.catchTags({
+            WorkspaceFilePathEscapeError: refused,
+            WorkspacePathOutsideRootError: refused,
+            WorkspacePathNotFileError: refused,
+            UnknownWorkspaceError: () =>
+              Effect.fail(new NoteSheetWorkspaceNotFoundError({ threadId: input.threadId })),
+            WorkspaceFileSystemOperationError: (cause) =>
+              Effect.fail(
+                new NoteSheetStorageError({ threadId: input.threadId, operation: "write", cause }),
+              ),
+            WorkspaceBinaryFileError: (cause) =>
+              Effect.fail(
+                new NoteSheetStorageError({ threadId: input.threadId, operation: "write", cause }),
+              ),
+          }),
+        );
+      return { path: written.relativePath };
+    },
+  );
+
+  return NoteSheets.of({ get, save, savePdf });
+});
+
+export const layer = Layer.effect(NoteSheets, make);

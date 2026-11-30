@@ -351,6 +351,20 @@ import {
   TextGeneratorError,
 } from "./settings.ts";
 import {
+  NoteSheetConflictError,
+  NoteSheetGetInput,
+  NoteSheetGetResult,
+  NoteSheetInvalidPdfError,
+  NoteSheetPathRefusedError,
+  NoteSheetSaveInput,
+  NoteSheetSavePdfInput,
+  NoteSheetSavePdfResult,
+  NoteSheetSaveResult,
+  NoteSheetStorageError,
+  NoteSheetTooLargeError,
+  NoteSheetWorkspaceNotFoundError,
+} from "./noteSheet.ts";
+import {
   CabinetAddToProjectInput,
   CabinetApproveProposalInput,
   CabinetCaptureInput,
@@ -553,6 +567,9 @@ export const WS_METHODS = {
   cabinetApproveProposal: "cabinet.approveProposal",
   cabinetRejectProposal: "cabinet.rejectProposal",
   cabinetSubscribeEvents: "cabinet.subscribeEvents",
+  noteSheetsGet: "noteSheets.get",
+  noteSheetsSave: "noteSheets.save",
+  noteSheetsSavePdf: "noteSheets.savePdf",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -992,6 +1009,36 @@ const WsCabinetSubscribeEventsRpc = Rpc.make(WS_METHODS.cabinetSubscribeEvents, 
   success: CabinetEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const WsNoteSheetsGetRpc = Rpc.make(WS_METHODS.noteSheetsGet, {
+  payload: NoteSheetGetInput,
+  success: NoteSheetGetResult,
+  error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
+  payload: NoteSheetSaveInput,
+  success: NoteSheetSaveResult,
+  error: Schema.Union([
+    NoteSheetConflictError,
+    NoteSheetTooLargeError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsNoteSheetsSavePdfRpc = Rpc.make(WS_METHODS.noteSheetsSavePdf, {
+  payload: NoteSheetSavePdfInput,
+  success: NoteSheetSavePdfResult,
+  error: Schema.Union([
+    NoteSheetTooLargeError,
+    NoteSheetInvalidPdfError,
+    NoteSheetPathRefusedError,
+    NoteSheetWorkspaceNotFoundError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
 });
 
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
@@ -2257,6 +2304,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsCabinetApproveProposalRpc,
   WsCabinetRejectProposalRpc,
   WsCabinetSubscribeEventsRpc,
+  WsNoteSheetsGetRpc,
+  WsNoteSheetsSaveRpc,
+  WsNoteSheetsSavePdfRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,

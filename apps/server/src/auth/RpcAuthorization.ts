@@ -102,6 +102,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.cabinetProposalCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.cabinetGetProposal]: AuthOrchestrationReadScope,
   [WS_METHODS.cabinetSubscribeEvents]: AuthOrchestrationReadScope,
+  [WS_METHODS.noteSheetsGet]: AuthOrchestrationReadScope,
   // Writing to Cabinet acts as the harness's own Cabinet identity, like operating a thread.
   [WS_METHODS.cabinetCreateItem]: AuthOrchestrationOperateScope,
   [WS_METHODS.cabinetUpdateItem]: AuthOrchestrationOperateScope,

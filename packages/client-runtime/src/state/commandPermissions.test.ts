@@ -10,6 +10,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -176,10 +177,11 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    WS_METHODS.serverCheckOtlpEndpoint,
-    WS_METHODS.serverCheckSecretSource,
-    WS_METHODS.cabinetTestConnection,
-  ])("requires the destination settings grant for %s", (method) =>
+    { method: WS_METHODS.serverCheckOtlpEndpoint, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverCheckSecretSource, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.cabinetTestConnection, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.noteSheetsSavePdf, scope: AuthFilesystemWriteScope },
+  ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
       const check = createCommandPermissions(runtime, method);
@@ -189,8 +191,8 @@ describe("command permissions", () => {
         sessions(env),
         AsyncResult.success({
           ...grant(false),
-          scopes: [AuthSettingsWriteScope],
-          permissions: [AuthSettingsWriteScope],
+          scopes: [scope],
+          permissions: [scope],
         }),
       );
       expect(registry.get(check.permissionAtom(env))).toBe(true);
@@ -209,6 +211,7 @@ describe("command permissions", () => {
     WS_METHODS.cabinetRejectProposal,
     WS_METHODS.cabinetIngestProject,
     WS_METHODS.cabinetUnlinkProject,
+    WS_METHODS.noteSheetsSave,
   ])("uses the target grant for both availability and execution of %s", (method) =>
     Effect.gen(function* () {
       const registry = yield* setup;
