@@ -1,4 +1,10 @@
-import { CommandId, MessageId, ServerProvider, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  ProviderInstanceId,
+  ServerProvider,
+  ThreadId,
+} from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -10,6 +16,7 @@ import {
   councilActive,
   councilMembers,
   councilToggle,
+  OPEN_EXECUTOR_HINT,
   planCouncil,
 } from "./CouncilMode.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
@@ -169,4 +176,41 @@ it.effect("does nothing after solo", () =>
       ]),
     ),
   ),
+);
+
+it.effect("switch open hands the steps to the open model with the executor instructions", () =>
+  Effect.gen(function* () {
+    const plan = yield* planCouncil(send("switch open, use the lab account"));
+    if (plan.type !== "reroute") return assert.fail(`expected a reroute, got ${plan.type}`);
+    assert.deepStrictEqual(plan.command.modelSelection, {
+      instanceId: ProviderInstanceId.make("opencode"),
+      model: "openrouter/deepseek/deepseek-v4.1-flash",
+    });
+    assert.strictEqual(
+      plan.command.text,
+      `switch open, use the lab account\n\n${OPEN_EXECUTOR_HINT}`,
+    );
+  }).pipe(Effect.provide(layer([]))),
+);
+
+it.effect("sends the next message back to Claude after a switch open", () =>
+  Effect.gen(function* () {
+    const open = {
+      instanceId: ProviderInstanceId.make("opencode"),
+      model: "openrouter/deepseek/deepseek-v4.1-flash",
+    };
+    const next = yield* planCouncil(send("thanks, what now?", { modelSelection: open }));
+    if (next.type !== "reroute") return assert.fail(`expected a reroute, got ${next.type}`);
+    assert.strictEqual(next.command.modelSelection?.model, "claude-opus-5-5");
+  }).pipe(Effect.provide(layer([{ role: "user", text: `switch open\n\n${OPEN_EXECUTOR_HINT}` }]))),
+);
+
+it.effect("leaves a chosen open model alone when no switch came before", () =>
+  Effect.gen(function* () {
+    const open = {
+      instanceId: ProviderInstanceId.make("opencode"),
+      model: "openrouter/deepseek/deepseek-v4.1-flash",
+    };
+    assert.strictEqual((yield* planCouncil(send("go on", { modelSelection: open }))).type, "pass");
+  }).pipe(Effect.provide(layer([{ role: "user", text: "fill the form" }]))),
 );

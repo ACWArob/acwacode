@@ -56,35 +56,81 @@ const COUNCIL_SEATS = [
   { driver: "claudeAgent", model: /opus/i },
 ] as const;
 
+function isReady(provider: ServerProvider): boolean {
+  return (
+    provider.enabled &&
+    provider.installed &&
+    isProviderAvailable(provider) &&
+    provider.status !== "error" &&
+    provider.status !== "disabled" &&
+    provider.auth.status !== "unauthenticated"
+  );
+}
+
+/** The seat's preferred model on its ready provider, among models under `usageLimit` percent. */
+function seatSelection(
+  providers: ReadonlyArray<ServerProvider>,
+  seat: { readonly driver: string; readonly model: RegExp | null },
+  usageLimit: number,
+): ModelSelection | null {
+  const provider = providers.find(
+    (candidate) => candidate.driver === seat.driver && isReady(candidate),
+  );
+  if (!provider) return null;
+  const usable = provider.models.filter(
+    (candidate) =>
+      !(provider.usageLimits?.windows ?? []).some(
+        (window) =>
+          window.usedPercent >= usageLimit &&
+          (window.modelIds === undefined || window.modelIds.includes(candidate.slug)),
+      ),
+  );
+  const preferred = seat.model;
+  const model =
+    (preferred && usable.find((candidate) => preferred.test(candidate.slug))) ||
+    usable.find((candidate) => candidate.isDefault) ||
+    usable[0];
+  return model ? { instanceId: provider.instanceId, model: model.slug } : null;
+}
+
 /** One seat per subscription agent that is installed, signed in and ready, Claude last. */
 export function councilMembers(providers: ReadonlyArray<ServerProvider>): Array<ModelSelection> {
+  // A model nearly out of usage sits this one out, so council never drains it.
   return COUNCIL_SEATS.flatMap((seat) => {
-    const provider = providers.find(
-      (candidate) =>
-        candidate.driver === seat.driver &&
-        candidate.enabled &&
-        candidate.installed &&
-        isProviderAvailable(candidate) &&
-        candidate.status !== "error" &&
-        candidate.status !== "disabled" &&
-        candidate.auth.status !== "unauthenticated",
-    );
-    if (!provider) return [];
-    // A model nearly out of usage sits this one out, so council never drains it.
-    const usable = provider.models.filter(
-      (candidate) =>
-        !(provider.usageLimits?.windows ?? []).some(
-          (window) =>
-            window.usedPercent >= COUNCIL_USAGE_LIMIT &&
-            (window.modelIds === undefined || window.modelIds.includes(candidate.slug)),
-        ),
-    );
-    const model =
-      (seat.model && usable.find((candidate) => seat.model.test(candidate.slug))) ||
-      usable.find((candidate) => candidate.isDefault) ||
-      usable[0];
-    return model ? [{ instanceId: provider.instanceId, model: model.slug }] : [];
+    const selection = seatSelection(providers, seat, COUNCIL_USAGE_LIMIT);
+    return selection ? [selection] : [];
   });
+}
+
+// "switch open": the prepaid open model carries out the steps the lead agent gave, for when the
+// subscription agents are out of usage. The next message goes back to Claude.
+const SWITCH_OPEN = /^\s*(switch open|switch to open|open model|use open)\b/i;
+
+export const OPEN_EXECUTOR_HINT =
+  "(Switch open: you're the hands. Do the steps the lead agent asked for in its latest message above, exactly as written and in order, plus anything the user added here. Don't plan or add steps of your own. Stop and report if a step is missing, unclear, fails, or needs a password or code you weren't given. Finish with a short report: what you ran and what happened.)";
+
+const isSwitchOpen = (text: string) => SWITCH_OPEN.test(text);
+
+const isOpenModel = (selection: ModelSelection | undefined) =>
+  selection?.model.startsWith("openrouter/") ?? false;
+
+/** The open model that takes over on "switch open": a ready OpenRouter model, its default first. */
+function openExecutor(providers: ReadonlyArray<ServerProvider>): ModelSelection | null {
+  for (const provider of providers) {
+    if (!isReady(provider)) continue;
+    const models = provider.models.filter((model) => model.slug.startsWith("openrouter/"));
+    const model = models.find((candidate) => candidate.isDefault) ?? models[0];
+    if (model) return { instanceId: provider.instanceId, model: model.slug };
+  }
+  return null;
+}
+
+/** Whether the caller's previous message handed the thread to the open model. */
+function switchedOpenLast(
+  messages: ReadonlyArray<{ readonly role: string; readonly text: string }>,
+): boolean {
+  const last = messages.findLast((message) => message.role === "user");
+  return last !== undefined && isSwitchOpen(last.text);
 }
 
 /** Only a message the caller typed takes part: not steers, continuations, tasks or group turns. */
@@ -113,6 +159,7 @@ function isPlainSend(command: MessageDispatch): boolean {
 export type CouncilPlan =
   | { readonly type: "pass" }
   | { readonly type: "toggle"; readonly note: MessagePost }
+  | { readonly type: "reroute"; readonly command: MessageDispatch }
   | {
       readonly type: "council";
       readonly main: MessageDispatch;
@@ -127,6 +174,19 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
   command: MessageDispatch,
 ) {
   if (!isPlainSend(command)) return { type: "pass" } satisfies CouncilPlan;
+  const registry = yield* ProviderRegistry.ProviderRegistry;
+  if (isSwitchOpen(command.text)) {
+    const executor = openExecutor(yield* registry.getProviders);
+    if (!executor) return { type: "pass" } satisfies CouncilPlan;
+    return {
+      type: "reroute",
+      command: {
+        ...command,
+        modelSelection: executor,
+        text: `${command.text}\n\n${OPEN_EXECUTOR_HINT}`,
+      },
+    } satisfies CouncilPlan;
+  }
   if (councilToggle(command.text) !== null) {
     const note: MessagePost = {
       type: "message.post",
@@ -145,8 +205,19 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
   const { projection } = yield* threads.getThreadSnapshotWindow(command.threadId, {
     rowLimit: 400,
   });
+  const providers = yield* registry.getProviders;
+  if (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)) {
+    // Clients without a picker would keep sending to the open model; hand the thread back.
+    const lead = seatSelection(providers, COUNCIL_SEATS[2], 100);
+    if (lead) {
+      return {
+        type: "reroute",
+        command: { ...command, modelSelection: lead },
+      } satisfies CouncilPlan;
+    }
+  }
   if (!councilActive(projection.messages)) return { type: "pass" } satisfies CouncilPlan;
-  const members = councilMembers(yield* (yield* ProviderRegistry.ProviderRegistry).getProviders);
+  const members = councilMembers(providers);
   const [first, ...rest] = members;
   if (!first || rest.length === 0) return { type: "pass" } satisfies CouncilPlan;
   const {
@@ -173,7 +244,7 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
 });
 
 /**
- * Sends a message from a client, applying council mode. Only client sends go through here, so
+ * Sends a message from a client, applying council mode and "switch open". Only client sends go through here, so
  * agents, scheduled tasks and replays never start a council.
  */
 export const dispatchWithCouncil = Effect.fn("CouncilMode.dispatchWithCouncil")(function* <A, E, R>(
@@ -184,6 +255,7 @@ export const dispatchWithCouncil = Effect.fn("CouncilMode.dispatchWithCouncil")(
   const plan = yield* planCouncil(command);
   if (plan.type === "pass") return yield* dispatch(command);
   if (plan.type === "toggle") return yield* dispatch(plan.note);
+  if (plan.type === "reroute") return yield* dispatch(plan.command);
   const result = yield* dispatch(plan.main);
   for (const follower of plan.followers) {
     yield* dispatch(follower).pipe(

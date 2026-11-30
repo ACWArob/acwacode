@@ -167,6 +167,10 @@ The mobile app has no agent picker, so council mode works by message from any ap
 turn, with Claude answering last. Send `solo` to go back to one agent. Messages that start with
 `@` still go only to the agents they name.
 
+When an agent gives you steps to do and you'd rather not spend its usage, or it's out of usage,
+send `switch open` (add anything it needs after it). The open model from OpenCode carries out
+exactly those steps and reports back, and your next message goes back to Claude.
+
 ### Phone browser
 
 1. Your tailnet needs MagicDNS and HTTPS certificates turned on; see
