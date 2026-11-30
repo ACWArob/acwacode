@@ -141,6 +141,27 @@ To use more open models (DeepSeek, Kimi, Qwen, GLM, MiniMax) with one paid key:
 
 OpenRouter bills these models to your OpenRouter account, not to a subscription.
 
+## Local helper model
+
+A small model running on your Mac can take jobs off Claude and Codex for free: reading long logs,
+files and pages, reading screenshots, tagging, pulling out fields, and first drafts. The big agent
+gets a short answer back instead of paying to read everything.
+
+1. Install [LM Studio](https://lmstudio.ai) and download a small vision model such as
+   `mlx-community/gemma-4-e4b-it-4bit` (about 5 GB). It loads when a job arrives and unloads
+   after 10 idle minutes.
+2. Copy [`kotrai-local-mcp.mjs`](./agent-setup/kotrai-local-mcp.mjs) somewhere stable and
+   register it: `claude mcp add -s user local-gemma -- node /path/to/kotrai-local-mcp.mjs`, and
+   for Codex add an `[mcp_servers.local-gemma]` entry with `tool_timeout_sec = 300`.
+3. Add the "Local helper" rules from [CLAUDE-full-force.md](./agent-setup/CLAUDE-full-force.md)
+   to your agents' instruction files.
+
+Agents can run jobs in the background (`wait: false`) and collect them later, and they rate each
+answer. The ratings are kept in `~/.kotrai-local/jobs.jsonl`, and the tool shows the running
+track record by job type, so agents learn which jobs to send. Small models still miss detail:
+treat exact numbers and names in their answers as worth a quick check. Set `LOCAL_MODEL_URL` if
+LM Studio's server isn't on port 1111.
+
 ## Phone access
 
 Your Mac runs the server, and your phone connects to it over [Tailscale](https://tailscale.com).

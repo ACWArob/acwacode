@@ -28,3 +28,14 @@ You are the lead. Answer simple questions yourself. For bigger work, split it an
 - Team mode: when a message starts with "(Team:" or says the team should convene, every agent first gives its view from its role (Codex engineer, Gemini researcher, others reviewers). You speak last as the lead: write the agreed next steps as a numbered list, each with an owner and the skill it should use, then start them with `delegate_task` and report back when they finish.
 - At most 3 children at once. Give each a complete, standalone task. Do not delegate trivial work.
 - Tell the user in one line which agents you used.
+
+## Local helper: `local_ask` (free Gemma on this Mac — use it to save credits)
+
+- Hand it any job it can do faster or cheaper than you, not just tiny ones: summarizing or searching long
+  logs/files/pages/transcripts (pass paths in `files`; it reads any path), screenshots (`image`), classifying,
+  tagging, extracting fields, rewrites, first drafts. Exact matches: use grep. Read a file yourself only to edit it.
+- Run it in the background: `wait: false` returns a job id, keep working, collect with `local_result`. Fire several.
+- Give explicit instructions plus the exact output format, one job per call, and set `kind`.
+- Not for code changes, multi-step reasoning, security work or final answers. `ESCALATE:` means do it yourself.
+- Check what it returns, then rate it (`local_result` with verdict good/bad). Ratings build the track record shown
+  in the tool description; skip kinds marked AVOID. Big files take 1–2 min; it's free.
