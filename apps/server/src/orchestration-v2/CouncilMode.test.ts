@@ -214,3 +214,27 @@ it.effect("leaves a chosen open model alone when no switch came before", () =>
     assert.strictEqual((yield* planCouncil(send("go on", { modelSelection: open }))).type, "pass");
   }).pipe(Effect.provide(layer([{ role: "user", text: "fill the form" }]))),
 );
+
+it.effect("switch open prefers OpenCode's default open model, free ones included", () =>
+  Effect.gen(function* () {
+    const plan = yield* planCouncil(send("switch open"));
+    if (plan.type !== "reroute") return assert.fail(`expected a reroute, got ${plan.type}`);
+    assert.strictEqual(plan.command.modelSelection?.model, "opencode/deepseek-v4.1-flash-free");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadSnapshotWindow: () => Effect.succeed({ projection: { messages: [] } } as never),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([
+            provider("opencode", "acpRegistry", [
+              "opencode/deepseek-v4.1-flash-free",
+              "openrouter/deepseek/deepseek-v4.1-flash",
+            ]),
+          ]),
+        }),
+      ),
+    ),
+  ),
+);

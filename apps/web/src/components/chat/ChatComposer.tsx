@@ -1075,7 +1075,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ),
           pick: agentPick,
           // OpenRouter models through OpenCode run on small prepaid credits.
-          isPrepaid: (selection) => selection.model.startsWith("openrouter/"),
+          // Open models answer only when picked: prepaid credits or a free tier's daily cap.
+          isPrepaid: (selection) => /^(opencode|openrouter)\//.test(selection.model),
           // An agent whose usage is used up is skipped, even when picked, until it resets.
           isRoutable: (selection) =>
             routableProviderInstanceEntries.some(

@@ -111,14 +111,17 @@ export const OPEN_EXECUTOR_HINT =
 
 const isSwitchOpen = (text: string) => SWITCH_OPEN.test(text);
 
-const isOpenModel = (selection: ModelSelection | undefined) =>
-  selection?.model.startsWith("openrouter/") ?? false;
+// OpenCode's own models (its free ones included) and OpenRouter models: the open-model executors.
+const OPEN_MODEL = /^(opencode|openrouter)\//;
 
-/** The open model that takes over on "switch open": a ready OpenRouter model, its default first. */
+const isOpenModel = (selection: ModelSelection | undefined) =>
+  selection !== undefined && OPEN_MODEL.test(selection.model);
+
+/** The open model that takes over on "switch open": OpenCode's default open model first. */
 function openExecutor(providers: ReadonlyArray<ServerProvider>): ModelSelection | null {
   for (const provider of providers) {
     if (!isReady(provider)) continue;
-    const models = provider.models.filter((model) => model.slug.startsWith("openrouter/"));
+    const models = provider.models.filter((model) => OPEN_MODEL.test(model.slug));
     const model = models.find((candidate) => candidate.isDefault) ?? models[0];
     if (model) return { instanceId: provider.instanceId, model: model.slug };
   }

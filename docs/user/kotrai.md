@@ -125,7 +125,12 @@ and a Team rule for the Team option:
 
 ## Open models through OpenCode
 
-To use DeepSeek, Kimi, Qwen, GLM, MiniMax, and other open models with one key:
+OpenCode comes with free models that need no key, such as `opencode/deepseek-v4.1-flash-free`
+(run `opencode models` to see the current list). Add **OpenCode** from the ACP Registry in
+**Settings → Providers** and pick one from the `@` menu. Free models have daily limits, and
+OpenCode may keep what you send to them.
+
+To use more open models (DeepSeek, Kimi, Qwen, GLM, MiniMax) with one paid key:
 
 1. Create an API key at [OpenRouter](https://openrouter.ai).
 2. Add **OpenCode** from the ACP Registry in **Settings → Providers**. See
