@@ -50,7 +50,7 @@ export function foldGroupTurns<T extends { readonly text: string }>(
 }
 
 export const TEAM_HINT =
-  "(Team: this is a task. Each agent gives its view from its role: Codex as engineer, Gemini as researcher, others as reviewers. Claude speaks last as the lead, writes the agreed next steps with an owner and skill for each, and starts them.)";
+  "(Team: this is a task. Claude leads: splits it into parts, runs them on the agents at the same time, and merges the results.)";
 
 export const COUNCIL_HINT =
   "(Council: answer in turn and respond to the earlier answers. Claude speaks last and sums up what the group decided.)";
@@ -152,10 +152,13 @@ const TOPIC_ROUTES: ReadonlyArray<{
   },
 ];
 
-const pickModel = (entries: ReadonlyArray<RouteEntry>, driver: string, model: RegExp | null) => {
-  const entry = entries.find(
-    (candidate) => candidate.driverKind === driver && candidate.isAvailable,
-  );
+const pickModel = (
+  entries: ReadonlyArray<RouteEntry>,
+  driver: string | ((entry: RouteEntry) => boolean),
+  model: RegExp | null,
+) => {
+  const matches = typeof driver === "string" ? (e: RouteEntry) => e.driverKind === driver : driver;
+  const entry = entries.find((candidate) => matches(candidate) && candidate.isAvailable);
   const slug =
     (model ? entry?.models.find((candidate) => model.test(candidate.slug)) : undefined) ??
     entry?.models.find((candidate) => candidate.isDefault) ??
@@ -194,6 +197,65 @@ export function namedDispatch(
   return {
     lead,
     hint: `(Run these at the same time: give each named agent only its own job with one delegate_task call each, targets ${targets}. Do any job meant for you yourself meanwhile. Say in one line who is on what. As each one finishes, post its answer here starting with its name.)`,
+  };
+}
+
+// Strongest reasoning first, then the cheap agents that can take several parts at once.
+const TEAM_POOL: ReadonlyArray<{
+  readonly label: string;
+  readonly role: string;
+  readonly matches: (entry: RouteEntry) => boolean;
+  readonly model: RegExp | null;
+}> = [
+  {
+    label: "ChatGPT Sol",
+    role: "deep reasoning, design, hard bugs; limited usage, one part",
+    matches: (entry) => entry.driverKind === "codex",
+    model: /\bsol\b/i,
+  },
+  {
+    label: "Claude Sonnet",
+    role: "solid coding parts",
+    matches: (entry) => entry.driverKind === "claudeAgent",
+    model: /sonnet/i,
+  },
+  {
+    label: "Gemini Flash",
+    role: "fast and cheap: research, reading, bulk parts; several at once",
+    matches: (entry) => entry.driverKind === "antigravity",
+    model: /flash/i,
+  },
+  {
+    label: "Open model",
+    role: "free: drafts, simple and repetitive parts; several at once",
+    // Free models only: paid OpenRouter models answer only when picked.
+    matches: (entry) =>
+      /opencode/i.test(entry.instanceId) && entry.models.some((m) => /free/i.test(m.slug)),
+    model: /free/i,
+  },
+];
+
+/**
+ * A Team task goes to Claude alone, who splits it and runs the parts on the agents at the same
+ * time, instead of each agent waiting its turn in the channel.
+ */
+export function teamDispatch(
+  prompt: string,
+  entries: ReadonlyArray<RouteEntry>,
+): NamedDispatch | null {
+  const lead = pickModel(entries, "claudeAgent", /opus/i);
+  if (!prompt.includes(TEAM_HINT) || !lead) return null;
+  const crew = TEAM_POOL.flatMap((agent) => {
+    const selection = pickModel(entries, agent.matches, agent.model);
+    return selection
+      ? [
+          `${agent.label} (${agent.role}) {providerInstanceId:"${selection.instanceId}", model:"${selection.model}"}`,
+        ]
+      : [];
+  });
+  return {
+    lead,
+    hint: `(Run this as parallel work, not turns. Split it into independent parts and start them all at once, one delegate_task call per part, waiting for none. Agents: ${crew.join("; ")}. Give cheap agents the bulk and as many parts as fit; keep Sol for the hardest part. Hand pure reading or summarizing to local_ask if you have it. Coordinate and do any part that needs this conversation yourself. Say in one line who is on what, post each result here as it lands starting with its name, then merge them into one answer with next steps.)`,
   };
 }
 

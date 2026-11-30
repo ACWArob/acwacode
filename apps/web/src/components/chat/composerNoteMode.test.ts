@@ -7,6 +7,8 @@ import {
   autoRoute,
   namedDispatch,
   claudeLast,
+  TEAM_HINT,
+  teamDispatch,
   foldGroupTurns,
   GROUP_TURN_TEXT,
   resolveLastAgentSelection,
@@ -127,6 +129,22 @@ describe("autoRoute", () => {
     expect(dispatch?.hint).toContain('Gemini {providerInstanceId:"antigravity"');
     expect(dispatch?.hint).toContain('ChatGPT {providerInstanceId:"codex", model:"gpt-6.2-sol"}');
     expect(namedDispatch("Gemini, what do you think?", entries)).toBeNull();
+  });
+
+  it("sends a Team task to Claude to split across agents at once, cheap ones taking the bulk", () => {
+    const team = teamDispatch(`@all build the app\n\n${TEAM_HINT}`, [
+      ...entries,
+      entry("acpRegistry_opencode", "acpRegistry", ["opencode/deepseek-v4.1-flash-free"]),
+      entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash"]),
+    ]);
+    expect(team?.lead.model).toBe("claude-opus-5-5");
+    expect(team?.hint).toContain("ChatGPT Sol (deep reasoning");
+    expect(team?.hint).toContain('model:"gpt-6.2-sol"');
+    expect(team?.hint).toContain('model:"claude-sonnet-5-5"');
+    expect(team?.hint).toContain(
+      '{providerInstanceId:"acpRegistry_opencode", model:"opencode/deepseek-v4.1-flash-free"}',
+    );
+    expect(teamDispatch("@all what do you all think?", entries)).toBeNull();
   });
 
   it("sends everything else to Opus", () => {

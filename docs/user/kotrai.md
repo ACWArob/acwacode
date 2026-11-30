@@ -29,9 +29,10 @@ The composer shows **Replying to** and the agent before you send. Click it to ch
 - **A model** keeps the channel on that model, even for code or research, until you pick another.
 - **Everyone** asks every agent in turn. Each one sees the earlier answers, and Claude speaks last
   and sums up what the group decided.
-- **Team** is for tasks: each agent weighs in from its role (Codex as engineer, Gemini as
-  researcher), then Claude, as the lead, writes the next steps with an owner for each and starts
-  them. This needs the Team rule in your full force section below.
+- **Team** is for tasks: the message goes to Claude, who splits it into parts and runs them on the
+  agents at the same time, each in its own chat. Sol gets the hardest part, Gemini Flash and the
+  free open model take the bulk (several parts at once), and Claude posts each result as it lands,
+  then merges them. This needs the Team rule in your full force section below.
 
 An `@mention` in the message always wins, and `@claude @codex` or `@all` asks several agents in
 turn.
@@ -118,9 +119,9 @@ and a Team rule for the Team option:
 - Name the matching skill in every delegated task: bugs use systematic-debugging, new code uses
   test-driven-development, reviews use requesting-code-review, and nothing is "done" before
   verification-before-completion.
-- Team mode: when a message starts with "(Team:", each agent gives its view from its role first.
-  You speak last as the lead: write numbered next steps, each with an owner and a skill, then
-  start them with `delegate_task`.
+- Team mode: when a message says "(Team:", split the task into independent parts and start them
+  all at once with `delegate_task`, cheap agents taking the bulk and Sol the hardest part. Post
+  each result as it lands, then merge them into one answer with next steps.
 ```
 
 ## Open models through OpenCode

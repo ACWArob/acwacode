@@ -1,5 +1,5 @@
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
-import { claudeLast, GROUP_TURN_TEXT, namedDispatch } from "./composerNoteMode";
+import { claudeLast, GROUP_TURN_TEXT, namedDispatch, teamDispatch } from "./composerNoteMode";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -874,19 +874,25 @@ export function useComposerSend(input: ComposerSendInput) {
           }
         : null;
     // Several @mentions (or @all): the first agent runs now, the rest queue behind it on this
-    // thread and see the earlier answers through the provider handoff.
+    // thread and see the earlier answers through the provider handoff. A Team task instead goes
+    // to Claude, who runs the parts in parallel.
     const atMentionTargets =
       routingInput === null
         ? []
         : resolvePromptProviderTargets(routingInput).filter((target) => target.switchedByMention);
-    const dispatch =
-      routingInput === null || atMentionTargets.length > 0
+    const team =
+      routingInput === null || atMentionTargets.length < 2
         ? null
-        : namedDispatch(typedMessageText, routingInput.instanceEntries);
+        : teamDispatch(typedMessageText, routingInput.instanceEntries);
+    const dispatch =
+      team ??
+      (routingInput === null || atMentionTargets.length > 0
+        ? null
+        : namedDispatch(typedMessageText, routingInput.instanceEntries));
     const messageTextForSend = dispatch
       ? `${typedMessageText}\n\n${dispatch.hint}`
       : typedMessageText;
-    const mentionedTargets = claudeLast(atMentionTargets, (selection) =>
+    const mentionedTargets = claudeLast(team ? [] : atMentionTargets, (selection) =>
       providerInstanceEntries.some(
         (entry) => entry.instanceId === selection.instanceId && entry.driverKind === "claudeAgent",
       ),
