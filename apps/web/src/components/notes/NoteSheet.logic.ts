@@ -1,7 +1,11 @@
+import type { Shape } from "./noteShapes.logic";
+
 export const PAGE_WIDTH = 1200;
 export const PAGE_HEIGHT = 1600;
 const MAX_ATTACHED_PAGES = 8;
 export const NOTE_SHEET_DEFAULT_PROMPT = "Read my handwritten notes.";
+export const NOTE_SHEET_TYPED_NOTES_PROMPT =
+  "Transcribe my handwritten notes into clean typed notes. Keep my structure, fix nothing but spelling.";
 export const NOTE_COLORS = ["#111827", "#2563eb", "#dc2626", "#16a34a", "#9333ea"] as const;
 export const HIGHLIGHTER_COLORS = ["#facc15", "#4ade80", "#60a5fa", "#f472b6", "#fb923c"] as const;
 export const NOTE_WIDTHS = [2, 4, 8] as const;
@@ -13,8 +17,17 @@ const MAX_PAGES = 200;
 const MAX_HISTORY = 100;
 const STORAGE_VERSION = 1;
 
-export type NoteTool = "pen" | "highlighter" | "eraser";
-export type PaperStyle = "blank" | "lined" | "grid";
+export type NoteTool = "pen" | "highlighter" | "line" | "eraser" | "lasso";
+export const PAPER_STYLES = [
+  "blank",
+  "narrow",
+  "lined",
+  "wide",
+  "grid",
+  "dots",
+  "cornell",
+] as const;
+export type PaperStyle = (typeof PAPER_STYLES)[number];
 
 export interface NotePoint {
   readonly x: number;
@@ -128,6 +141,100 @@ export function sheetView(sheet: NoteSheet) {
   };
 }
 export type NoteSheetView = ReturnType<typeof sheetView>;
+
+const RULE_STEPS = { narrow: 36, lined: 48, wide: 64, cornell: 48 } as const;
+const GRID_STEP = 40;
+/** A ruled point snaps to a rule only when it is this close (page units). */
+const RULE_SNAP_DISTANCE = 10;
+
+export type PaperGeometry =
+  | { readonly kind: "blank" }
+  | {
+      readonly kind: "ruled";
+      readonly step: number;
+      /** Rules run from `left` to the page edge, at multiples of `step` below `bottom`. */
+      readonly left: number;
+      readonly bottom: number;
+      readonly cornell: boolean;
+    }
+  | { readonly kind: "grid" | "dots"; readonly step: number };
+
+/** The single source of paper layout, shared by drawing, export, and snapping. */
+export function paperGeometry(paper: PaperStyle): PaperGeometry {
+  switch (paper) {
+    case "blank":
+      return { kind: "blank" };
+    case "grid":
+    case "dots":
+      return { kind: paper, step: GRID_STEP };
+    case "cornell":
+      return {
+        kind: "ruled",
+        step: RULE_STEPS.cornell,
+        left: Math.round(PAGE_WIDTH * 0.22),
+        bottom: Math.round(PAGE_HEIGHT * 0.82),
+        cornell: true,
+      };
+    default:
+      return {
+        kind: "ruled",
+        step: RULE_STEPS[paper],
+        left: 0,
+        bottom: PAGE_HEIGHT,
+        cornell: false,
+      };
+  }
+}
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+
+/** Grid and dots snap to the nearest intersection; ruled paper snaps y to a nearby rule. */
+export function snapToPaper<T extends { readonly x: number; readonly y: number }>(
+  point: T,
+  paper: PaperStyle,
+): T {
+  const geometry = paperGeometry(paper);
+  if (geometry.kind === "grid" || geometry.kind === "dots") {
+    const { step } = geometry;
+    return {
+      ...point,
+      x: clamp(Math.round(point.x / step) * step, 0, PAGE_WIDTH),
+      y: clamp(Math.round(point.y / step) * step, 0, PAGE_HEIGHT),
+    };
+  }
+  if (geometry.kind === "ruled") {
+    const y = Math.round(point.y / geometry.step) * geometry.step;
+    if (y >= geometry.step && y < geometry.bottom && Math.abs(y - point.y) <= RULE_SNAP_DISTANCE) {
+      return { ...point, y };
+    }
+  }
+  return point;
+}
+
+/** On grid and dots paper, line and arrow ends and rectangle corners land on the grid. */
+export function snapShape(shape: Shape, paper: PaperStyle): Shape {
+  const kind = paperGeometry(paper).kind;
+  if (kind !== "grid" && kind !== "dots") return shape;
+  const snap = (point: { x: number; y: number }) => snapToPaper(point, paper);
+  switch (shape.kind) {
+    case "line":
+    case "arrow": {
+      const from = snap(shape.from);
+      const to = snap(shape.to);
+      return from.x === to.x && from.y === to.y ? shape : { ...shape, from, to };
+    }
+    case "rectangle": {
+      const a = snap({ x: shape.x, y: shape.y });
+      const b = snap({ x: shape.x + shape.width, y: shape.y + shape.height });
+      const width = Math.abs(b.x - a.x);
+      const height = Math.abs(b.y - a.y);
+      if (width === 0 || height === 0) return shape;
+      return { kind: "rectangle", x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width, height };
+    }
+    default:
+      return shape;
+  }
+}
 
 /** Once a pen has been seen, fingers scroll instead of drawing (palm rejection). */
 export function pointerDraws(pointerType: string, penSeen: boolean): boolean {
@@ -283,7 +390,7 @@ export function parseSheet(raw: string | null): NoteSheet | null {
     current: Number.isSafeInteger(current)
       ? Math.max(0, Math.min(parsedPages.length - 1, current as number))
       : 0,
-    paper: paper === "blank" || paper === "grid" ? paper : "lined",
+    paper: PAPER_STYLES.find((style) => style === paper) ?? "lined",
   };
 }
 

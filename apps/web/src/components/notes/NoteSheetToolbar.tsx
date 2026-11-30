@@ -8,11 +8,14 @@ import {
   FileDownIcon,
   FilePlus2Icon,
   HighlighterIcon,
+  LassoSelectIcon,
   MessageSquarePlusIcon,
   PaperclipIcon,
   PenLineIcon,
   Redo2Icon,
+  SlashIcon,
   Trash2Icon,
+  TypeIcon,
   Undo2Icon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -20,6 +23,7 @@ import type { ReactNode } from "react";
 import { Button } from "../ui/button";
 import {
   Menu,
+  MenuCheckboxItem,
   MenuGroup,
   MenuGroupLabel,
   MenuItem,
@@ -38,17 +42,33 @@ import {
   type NoteTool,
   type PaperStyle,
 } from "./NoteSheet.logic";
+import { setNoteSheetAutoSend, useNoteSheetAutoSend } from "./noteSheetPageSource";
+import type { NoteSheetSyncStatus } from "./useNoteSheetSync";
+
+const SYNC_LABELS: Record<NoteSheetSyncStatus, string | null> = {
+  synced: "Synced",
+  syncing: "Syncing…",
+  offline: "Offline · saved on this device",
+  "local-only": "Saved on this device",
+  "no-permission": null,
+};
 
 const TOOLS: ReadonlyArray<{ tool: NoteTool; label: string; icon: ReactNode }> = [
   { tool: "pen", label: "Pen", icon: <PenLineIcon /> },
   { tool: "highlighter", label: "Highlighter", icon: <HighlighterIcon /> },
+  { tool: "line", label: "Straight line", icon: <SlashIcon /> },
   { tool: "eraser", label: "Eraser", icon: <EraserIcon /> },
+  { tool: "lasso", label: "Lasso select", icon: <LassoSelectIcon /> },
 ];
 
 const PAPERS: ReadonlyArray<{ value: PaperStyle; label: string }> = [
   { value: "blank", label: "Blank" },
+  { value: "narrow", label: "Narrow ruled" },
   { value: "lined", label: "Lined" },
+  { value: "wide", label: "Wide ruled" },
   { value: "grid", label: "Grid" },
+  { value: "dots", label: "Dots" },
+  { value: "cornell", label: "Cornell" },
 ];
 
 export interface NoteSheetActions {
@@ -65,6 +85,7 @@ export interface NoteSheetActions {
   readonly onPaper: (paper: PaperStyle) => void;
   readonly onCopyPage: () => void;
   readonly onAskAboutPage: () => void;
+  readonly onTypedNotes: () => void;
   readonly onAttachAllPages: () => void;
   readonly onSavePdf: () => void;
 }
@@ -93,6 +114,8 @@ function ToolButton(props: {
 }
 
 export function NoteSheetToolbar(props: {
+  readonly threadKey: string;
+  readonly syncStatus: NoteSheetSyncStatus;
   readonly view: NoteSheetView;
   readonly tool: NoteTool;
   readonly colorIndex: number;
@@ -101,7 +124,9 @@ export function NoteSheetToolbar(props: {
   readonly actions: NoteSheetActions;
 }) {
   const { view, actions } = props;
+  const autoSend = useNoteSheetAutoSend(props.threadKey);
   const palette = props.tool === "highlighter" ? HIGHLIGHTER_COLORS : NOTE_COLORS;
+  const syncLabel = SYNC_LABELS[props.syncStatus];
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1">
       <div className="flex items-center" role="group" aria-label="Tool">
@@ -116,7 +141,7 @@ export function NoteSheetToolbar(props: {
           </ToolButton>
         ))}
       </div>
-      {props.tool === "eraser" ? null : (
+      {props.tool === "eraser" || props.tool === "lasso" ? null : (
         <div className="flex items-center" role="group" aria-label="Colour and width">
           {palette.map((color, index) => (
             <button
@@ -198,10 +223,24 @@ export function NoteSheetToolbar(props: {
               <ClipboardCopyIcon />
               Copy page
             </MenuItem>
+            <MenuItem
+              density="touch"
+              onClick={actions.onTypedNotes}
+              disabled={!view.hasInk || props.busy}
+            >
+              <TypeIcon />
+              Convert to typed notes
+            </MenuItem>
             <MenuItem density="touch" onClick={actions.onAttachAllPages} disabled={!view.anyInk}>
               <PaperclipIcon />
               Attach all pages
             </MenuItem>
+            <MenuCheckboxItem
+              checked={autoSend}
+              onCheckedChange={(checked) => setNoteSheetAutoSend(props.threadKey, checked)}
+            >
+              Send this page with my messages
+            </MenuCheckboxItem>
             <MenuItem density="touch" onClick={actions.onDuplicatePage}>
               <CopyPlusIcon />
               Duplicate page
@@ -233,6 +272,11 @@ export function NoteSheetToolbar(props: {
         </Menu>
       </div>
       <div className="ms-auto flex items-center gap-1">
+        {syncLabel ? (
+          <span className="px-1 text-xs text-muted-foreground" aria-live="polite">
+            {syncLabel}
+          </span>
+        ) : null}
         <Button
           type="button"
           size="sm"

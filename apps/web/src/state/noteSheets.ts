@@ -1,0 +1,19 @@
+import { WS_METHODS } from "@t3tools/contracts";
+import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+
+import { connectionAtomRuntime } from "../connection/runtime";
+
+export const noteSheetGet = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:get",
+  tag: WS_METHODS.noteSheetsGet,
+});
+
+export const noteSheetSave = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:save",
+  tag: WS_METHODS.noteSheetsSave,
+});
+
+export const noteSheetSavePdf = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:save-pdf",
+  tag: WS_METHODS.noteSheetsSavePdf,
+});

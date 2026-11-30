@@ -13,7 +13,7 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 ## What kotrai adds
 
-**No `@` needed, and one click to switch.** A message without an `@mention` goes to an agent picked from what it says: code to Codex, research to Gemini, and anything else to the channel's last agent, or Claude Opus in a new channel. Click **Replying to …** next to send to keep a chat on any model you choose, ask **Everyone** (they discuss and Claude sums up), or call the **Team** (each agent weighs in from its role, then Claude writes the next steps with owners and starts them). The **Note** toggle posts a message without running any agent. [Automatic agent routing](./docs/user/kotrai.md#automatic-agent-routing)
+**No `@` needed, and one click to switch.** A message without an `@mention` goes to an agent picked from what it says: code to Codex, research to Gemini, and anything else to the channel's last agent, or Claude Opus in a new channel. Click **Replying to …** next to send to keep a chat on any model you choose, ask **Everyone** (they discuss and Claude sums up), or call the **Team** (Claude splits the task and runs the parts on all the agents at the same time, then merges the results). The **Note** toggle posts a message without running any agent. [Automatic agent routing](./docs/user/kotrai.md#automatic-agent-routing)
 
 **Full force, with skills.** Claude Opus leads and hands research, code, and review to other agents in parallel through the `delegate_task` tool. A short "Full force" section in `~/.claude/CLAUDE.md` sets the rules: which plan carries most of the work, paid plans before open models, at most three helpers at once, and a task that hits a usage limit goes to another agent. Agents also get coding skills (systematic debugging, test-first coding, code review, checking work before calling it done), and the lead names the right one for each job. [Full force](./docs/user/kotrai.md#full-force)
 
@@ -31,7 +31,9 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 **Bring your history.** Turn Claude, ChatGPT, and Gemini exports into Markdown folders you can open as a project. [Import chat history](./docs/user/kotrai.md#import-chat-history)
 
-**Study mode.** Agents can draw multiple-choice quizzes and flashcards right in the thread ("make 10 MCQs from this PDF").
+**Study mode.** Say "start study mode" and the screen splits: the chat on the left, a handwriting note sheet on the right, made for an iPad and Apple Pencil. Write on pages of lined, grid or blank paper, ask about a page while you work, and save everything as a PDF. Agents can also draw quizzes and flashcards right in the thread ("make 10 MCQs from this PDF"), and the `teach-me` skill teaches a long PDF one chunk at a time. [Study mode](./docs/user/kotrai.md#study-mode)
+
+**A free local helper.** A small model on your Mac (Gemma through LM Studio) takes reading jobs off Claude and Codex: long logs, files and screenshots. [Local helper model](./docs/user/kotrai.md#local-helper-model)
 
 **Scheduled tasks.** Run a prompt on a schedule from **Settings → Scheduled tasks**, or ask an agent to set one up. [Scheduled tasks](./docs/user/kotrai.md#scheduled-tasks)
 

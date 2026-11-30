@@ -267,6 +267,14 @@ a time, and **Show answer** for when you give up. **Submit for grading** sends y
 rubric to the same chat as your message, and the agent replies with a score per criterion and one
 thing to improve. If the chat has no thread yet, the text lands in the composer for you to send.
 
+### Teach me
+
+Attach a PDF, slides or a chapter and say "teach me this" or "lock in". With the `teach-me` skill
+from [agent setup](./agent-setup/README.md) installed, the agent maps the material into chunks,
+teaches one chunk at a time (plain words, a worked example, then the notation), and asks one check
+question before moving on. Say "skip", "slower", "example" or "why" at any point. It ends with a
+quiz weighted toward what you missed and keeps its progress in `notes/` so you can continue later.
+
 ### Note sheet
 
 Study mode also opens a note sheet beside the chat, so you can write by hand and ask questions at
@@ -276,13 +284,22 @@ command palette. The pencil button hides the sheet again; your notes stay with t
 
 - Write with an Apple Pencil, a mouse, or a finger. Once you have used a pencil, fingers scroll the
   page instead of drawing.
-- Pick pen, highlighter, or eraser (erases whole strokes), plus colour and width. Undo and redo
-  work per page.
-- Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Attach
-  all pages, Duplicate, Clear, Delete, and the paper style (blank, lined, grid).
+- Pick pen, highlighter, straight line, eraser (erases whole strokes), or lasso, plus colour and
+  width. Undo and redo work per page.
+- On grid or dot paper, straight lines snap to the grid; on ruled paper they snap to a nearby rule.
+- To turn a rough shape into a clean one, keep the pen still for a moment at the end of the stroke.
+  Lines, arrows, rectangles, triangles, and ellipses are recognised.
+- Draw around strokes with the lasso to select them. Drag the selection to move it, or drag its
+  corner handle to resize it. The bar below it can duplicate, delete, copy, or **Ask** about just
+  the selection.
+- Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Convert
+  to typed notes, Attach all pages, Duplicate, Clear, Delete, and the paper style (blank, narrow,
+  lined, wide, grid, dots, Cornell).
 - **Ask about this page** attaches the page to your message as an image. Type your question and
-  send it yourself.
+  send it yourself. **Convert to typed notes** attaches the page with a transcription request.
 - **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.
+- Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
+  the project's `notes/` folder.
 
 ## Install as a Mac app
 

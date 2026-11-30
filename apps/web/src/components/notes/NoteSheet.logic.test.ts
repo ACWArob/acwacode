@@ -20,10 +20,15 @@ import {
   PAGE_HEIGHT,
   pageOf,
   pagesToAttach,
+  PAPER_STYLES,
+  paperGeometry,
+  type PaperStyle,
   parseSheet,
   pointerDraws,
   redoPage,
   serializeSheet,
+  snapShape,
+  snapToPaper,
   undoPage,
   updateCurrentPage,
 } from "./NoteSheet.logic";
@@ -183,6 +188,12 @@ describe("storage", () => {
     expect(parsed?.pages[0]!.past).toEqual([]);
   });
 
+  it("accepts every paper style, old and new", () => {
+    for (const paper of PAPER_STYLES) {
+      expect(parseSheet(serializeSheet({ ...sheetOf([]), paper }))?.paper).toBe(paper);
+    }
+  });
+
   it("refuses to store a sheet over the size cap", () => {
     expect(serializeSheet(sheetOf([stroke([[1, 1]])]), 10)).toBeNull();
     expect(parseSheet("x".repeat(MAX_STORED_CHARS + 1))).toBeNull();
@@ -210,6 +221,64 @@ describe("storage", () => {
     expect(parsed?.pages[0]!.strokes).toHaveLength(1);
     expect(parsed?.current).toBe(0);
     expect(parsed?.paper).toBe("lined");
+  });
+});
+
+describe("paper", () => {
+  it("lays out each paper style", () => {
+    expect(paperGeometry("blank")).toEqual({ kind: "blank" });
+    expect(paperGeometry("grid")).toEqual({ kind: "grid", step: 40 });
+    expect(paperGeometry("dots")).toEqual({ kind: "dots", step: 40 });
+    const steps = (["narrow", "lined", "wide"] as const).map((paper) => {
+      const geometry = paperGeometry(paper);
+      return geometry.kind === "ruled" ? geometry.step : 0;
+    });
+    expect(steps).toEqual([36, 48, 64]);
+    expect(paperGeometry("cornell")).toEqual({
+      kind: "ruled",
+      step: 48,
+      left: 264,
+      bottom: 1312,
+      cornell: true,
+    });
+  });
+
+  it.each<[PaperStyle, { x: number; y: number }, { x: number; y: number }]>([
+    ["blank", { x: 13, y: 47 }, { x: 13, y: 47 }],
+    ["grid", { x: 13, y: 47 }, { x: 0, y: 40 }],
+    ["dots", { x: 61, y: 99 }, { x: 80, y: 80 }],
+    ["grid", { x: 1199, y: 1599 }, { x: 1200, y: 1600 }],
+    ["lined", { x: 13, y: 52 }, { x: 13, y: 48 }],
+    ["lined", { x: 13, y: 70 }, { x: 13, y: 70 }],
+    ["lined", { x: 13, y: 4 }, { x: 13, y: 4 }],
+    ["narrow", { x: 5, y: 80 }, { x: 5, y: 72 }],
+    ["wide", { x: 5, y: 120 }, { x: 5, y: 128 }],
+    ["cornell", { x: 500, y: 1300 }, { x: 500, y: 1296 }],
+    ["cornell", { x: 500, y: 1340 }, { x: 500, y: 1340 }],
+  ])("snaps on %s paper: %o -> %o", (paper, point, expected) => {
+    expect(snapToPaper({ ...point, p: 0.7 }, paper)).toEqual({ ...expected, p: 0.7 });
+  });
+
+  it("snaps shape corners and ends only on grid and dots", () => {
+    const rectangle = { kind: "rectangle", x: 38, y: 43, width: 81, height: 79 } as const;
+    expect(snapShape(rectangle, "grid")).toEqual({
+      kind: "rectangle",
+      x: 40,
+      y: 40,
+      width: 80,
+      height: 80,
+    });
+    expect(snapShape(rectangle, "lined")).toBe(rectangle);
+    const line = { kind: "line", from: { x: 3, y: 2 }, to: { x: 158, y: 79 } } as const;
+    expect(snapShape(line, "dots")).toEqual({
+      kind: "line",
+      from: { x: 0, y: 0 },
+      to: { x: 160, y: 80 },
+    });
+    const tiny = { kind: "rectangle", x: 41, y: 41, width: 10, height: 10 } as const;
+    expect(snapShape(tiny, "grid")).toBe(tiny);
+    const ellipse = { kind: "ellipse", cx: 33, cy: 33, rx: 20, ry: 10 } as const;
+    expect(snapShape(ellipse, "grid")).toBe(ellipse);
   });
 });
 

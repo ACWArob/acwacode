@@ -3290,11 +3290,11 @@ export default function ChatView(props: ChatViewProps) {
     (files: Parameters<ChatComposerHandle["addDroppedFiles"]>[0]) =>
       composerRef.current?.addDroppedFiles(files),
   );
-  const attachNotePagesToComposer = useStableCallback((files: File[]) => {
+  const attachNotePagesToComposer = useStableCallback((files: File[], prompt?: string) => {
     const composer = composerRef.current;
     if (!composer) return;
     if (composer.readSnapshot().value.trim() === "") {
-      composer.insertTextAtEnd(NOTE_SHEET_DEFAULT_PROMPT);
+      composer.insertTextAtEnd(prompt ?? NOTE_SHEET_DEFAULT_PROMPT);
     }
     composer.addDroppedFiles(files);
     composer.focusAtEnd();

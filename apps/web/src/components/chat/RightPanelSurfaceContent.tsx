@@ -80,7 +80,7 @@ export function RightPanelSurfaceContent(props: {
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly notes: {
     readonly threadTitle: string;
-    readonly onAttachPages: (files: File[]) => void;
+    readonly onAttachPages: (files: File[], prompt?: string) => void;
   };
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
@@ -181,6 +181,7 @@ export function RightPanelSurfaceContent(props: {
       return (
         <NoteSheetPanel
           key={threadKey}
+          threadRef={threadRef}
           threadKey={threadKey}
           threadTitle={props.notes.threadTitle}
           onAttachPages={props.notes.onAttachPages}
