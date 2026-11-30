@@ -25,6 +25,7 @@ import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { ThreadPullRequestsPanel } from "../pullRequest/ThreadPullRequestsPanel";
 import { APP_BASE_NAME } from "~/branding";
+import { NoteSheetPanel } from "../notes/NoteSheetPanel";
 
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
@@ -77,6 +78,10 @@ export function RightPanelSurfaceContent(props: {
   readonly pullRequest: RightPanelPullRequestProps;
   readonly files: RightPanelFileProps;
   readonly sideChatParentPanel: SideChatParentPanel;
+  readonly notes: {
+    readonly threadTitle: string;
+    readonly onAttachPages: (files: File[]) => void;
+  };
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
   if (surface === null) return null;
@@ -171,6 +176,17 @@ export function RightPanelSurfaceContent(props: {
     }
     case "pull-requests":
       return <ThreadPullRequestsPanel threadRef={threadRef} />;
+    case "notes": {
+      const threadKey = scopedThreadKey(threadRef);
+      return (
+        <NoteSheetPanel
+          key={threadKey}
+          threadKey={threadKey}
+          threadTitle={props.notes.threadTitle}
+          onAttachPages={props.notes.onAttachPages}
+        />
+      );
+    }
     case "side-chat":
       // Not lazy: revealing a suspended tiptap editor tears down its view and crashes the composer.
       return (

@@ -145,6 +145,8 @@ import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInpu
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import { CallScreen } from "./CallScreen";
 import { ComposerCallButton } from "./ComposerCallButton";
+import { ComposerNotesButton, openNoteSheet } from "./ComposerNotesButton";
+import { isStudyModeLaunchPhrase } from "../notes/NoteSheet.logic";
 import { useVoiceCall } from "../../speech/useVoiceCall";
 import {
   callActivity,
@@ -2422,6 +2424,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       submitAfterDictation(() => submitComposerRef.current(dispatchMode, submissionIntent));
       return false;
     }
+    // Saying "start study mode" opens the note sheet beside the chat instead of sending.
+    if (isStudyModeLaunchPhrase(promptRef.current)) {
+      event?.preventDefault();
+      applyPromptReplacement(0, promptRef.current.length, "");
+      openNoteSheet(routeThreadRef);
+      return false;
+    }
     if (submissionBlocked || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       event?.preventDefault();
       return false;
@@ -4181,6 +4190,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         />
                       </>
                     ) : null}
+                    {/* First to hide in a tight footer; "start study mode" and the palette still open it. */}
+                    <div className="hidden shrink-0 @min-[720px]/composer-surface:flex">
+                      <ComposerNotesButton threadRef={routeThreadRef} />
+                    </div>
                     <ComposerCallButton
                       phase={voiceCall.phase}
                       council={voiceCall.council}

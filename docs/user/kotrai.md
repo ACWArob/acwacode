@@ -267,6 +267,23 @@ a time, and **Show answer** for when you give up. **Submit for grading** sends y
 rubric to the same chat as your message, and the agent replies with a score per criterion and one
 thing to improve. If the chat has no thread yet, the text lands in the composer for you to send.
 
+### Note sheet
+
+Study mode also opens a note sheet beside the chat, so you can write by hand and ask questions at
+the same time. Send **start study mode** (or **study mode**, **open notes**, **create note
+sheet**) as a message, tap the pencil button in the composer, or pick **Start study mode** in the
+command palette. The pencil button hides the sheet again; your notes stay with the chat.
+
+- Write with an Apple Pencil, a mouse, or a finger. Once you have used a pencil, fingers scroll the
+  page instead of drawing.
+- Pick pen, highlighter, or eraser (erases whole strokes), plus colour and width. Undo and redo
+  work per page.
+- Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Attach
+  all pages, Duplicate, Clear, Delete, and the paper style (blank, lined, grid).
+- **Ask about this page** attaches the page to your message as an image. Type your question and
+  send it yourself.
+- **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.
+
 ## Install as a Mac app
 
 Build kotrai from this repository and install it like any other app:

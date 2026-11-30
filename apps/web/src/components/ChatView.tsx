@@ -47,6 +47,7 @@ import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnviron
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import { NOTE_SHEET_DEFAULT_PROMPT } from "./notes/NoteSheet.logic";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -3289,6 +3290,15 @@ export default function ChatView(props: ChatViewProps) {
     (files: Parameters<ChatComposerHandle["addDroppedFiles"]>[0]) =>
       composerRef.current?.addDroppedFiles(files),
   );
+  const attachNotePagesToComposer = useStableCallback((files: File[]) => {
+    const composer = composerRef.current;
+    if (!composer) return;
+    if (composer.readSnapshot().value.trim() === "") {
+      composer.insertTextAtEnd(NOTE_SHEET_DEFAULT_PROMPT);
+    }
+    composer.addDroppedFiles(files);
+    composer.focusAtEnd();
+  });
   const addDroppedFoldersToComposer = useStableCallback(
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
@@ -3318,6 +3328,7 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
+      notes={{ threadTitle: activeThread.title, onAttachPages: attachNotePagesToComposer }}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
         keybindings,

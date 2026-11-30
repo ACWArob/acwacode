@@ -73,6 +73,7 @@ import {
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PenLineIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
@@ -84,6 +85,7 @@ import {
   UserPlusIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { openNoteSheet } from "./chat/ComposerNotesButton";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
@@ -1569,6 +1571,20 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  if (activeThread !== null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-note-sheet",
+      searchTerms: ["study mode", "notes", "note sheet", "draw", "handwriting", "pencil"],
+      title: "Start study mode (note sheet)",
+      icon: <PenLineIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openNoteSheet(threadRef);
       },
     });
   }
