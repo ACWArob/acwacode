@@ -126,6 +126,9 @@ async function ensureModel() {
   }
 }
 
+// Running totals, sliced per job, so the weekly usage report counts local tokens too.
+const tokens = { input: 0, output: 0 };
+
 async function chat(content, maxWords) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
@@ -143,7 +146,10 @@ async function chat(content, maxWords) {
   });
   if (!res.ok)
     throw new Error(`local model returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
-  return (await res.json()).choices[0].message.content.trim();
+  const body = await res.json();
+  tokens.input += body.usage?.prompt_tokens ?? 0;
+  tokens.output += body.usage?.completion_tokens ?? 0;
+  return body.choices[0].message.content.trim();
 }
 
 async function localAsk({ task, files = [], image, max_words: maxWords = 150 }) {
@@ -200,6 +206,7 @@ function startJob(args) {
   const chars = (args.files ?? []).length;
   queue = queue.then(async () => {
     const started = Date.now();
+    const before = { ...tokens };
     try {
       job.answer = await localAsk(args);
       job.status = "done";
@@ -221,6 +228,8 @@ function startJob(args) {
       secs: job.secs,
       status: job.status,
       escalated: job.answer.startsWith("ESCALATE"),
+      input_tokens: tokens.input - before.input,
+      output_tokens: tokens.output - before.output,
     }).catch(() => {});
   });
   return { jobId, job, done: queue };

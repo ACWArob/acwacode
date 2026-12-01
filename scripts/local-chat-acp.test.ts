@@ -150,11 +150,13 @@ describe("buildChatMessages", () => {
 describe("parseSseLines", () => {
   it("returns deltas, ignores comments and keeps the unfinished tail", () => {
     const { events, rest } = parseSseLines(
-      ': keep-alive\ndata: {"choices":[{"delta":{"content":"Hi"}}]}\r\ndata: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}\ndata: [DONE]\ndata: {"cho',
+      ': keep-alive\ndata: {"choices":[{"delta":{"content":"Hi"}}]}\r\ndata: {"choices":[{"delta":{"reasoning_content":"hmm"}}]}\ndata: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3}}\ndata: [DONE]\ndata: {"cho',
     );
     expect(events).toEqual([
       { text: "Hi", thought: "" },
       { text: "", thought: "hmm" },
+      { usage: { prompt_tokens: 12, completion_tokens: 3 } },
+      { text: "", thought: "" },
       { done: true },
     ]);
     expect(rest).toBe('data: {"cho');

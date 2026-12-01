@@ -197,7 +197,9 @@ export function parseSseLines(buffer) {
       continue;
     }
     try {
-      const delta = JSON.parse(data).choices?.[0]?.delta ?? {};
+      const parsed = JSON.parse(data);
+      if (parsed.usage) events.push({ usage: parsed.usage });
+      const delta = parsed.choices?.[0]?.delta ?? {};
       events.push({
         text: typeof delta.content === "string" ? delta.content : "",
         thought:
@@ -434,6 +436,7 @@ async function streamCompletion({ model, messages, maxTokens, signal, onText, on
         model,
         messages,
         stream: true,
+        stream_options: { include_usage: true },
         max_tokens: maxTokens,
         temperature: 0.3,
       }),
@@ -457,6 +460,7 @@ async function streamCompletion({ model, messages, maxTokens, signal, onText, on
     const parsed = parseSseLines(buffer);
     buffer = parsed.rest;
     for (const event of parsed.events) {
+      if (event.usage) logUsage(model, event.usage);
       if (event.done) return full;
       if (event.thought) onThought?.(event.thought);
       if (event.text) {
@@ -466,6 +470,23 @@ async function streamCompletion({ model, messages, maxTokens, signal, onText, on
     }
   }
   return full;
+}
+
+const USAGE_LOG = NodePath.join(NodeOS.homedir(), ".kotrai-local", "usage.jsonl");
+
+/** Appends this completion's token counts for the weekly usage report; never fails the turn. */
+function logUsage(model, usage) {
+  const entry = {
+    at: new Date().toISOString(),
+    source: "local-chat",
+    model,
+    input_tokens: usage.prompt_tokens ?? 0,
+    output_tokens: usage.completion_tokens ?? 0,
+  };
+  try {
+    NodeFS.mkdirSync(NodePath.dirname(USAGE_LOG), { recursive: true });
+    NodeFS.appendFileSync(USAGE_LOG, `${JSON.stringify(entry)}\n`);
+  } catch {}
 }
 
 let reasonerDir;
