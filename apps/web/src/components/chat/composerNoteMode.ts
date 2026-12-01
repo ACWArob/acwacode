@@ -68,11 +68,14 @@ export function claudeLast<T extends { readonly modelSelection: ModelSelection }
 
 /**
  * Who a message without an @mention goes to, unless the user switched to notes (null posts a
- * note): the agent the user picked, else a clear topic picks its paid agent, a follow-up stays with the channel's last agent, and
+ * note): the agent the user picked, else a clear topic picks its paid agent, a follow-up stays with the agent of the channel's last run that didn't fail, and
  * anything else goes to the general pick (Opus).
  */
 export function resolveLastAgentSelection(input: {
-  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "ordinal" | "modelSelection">>;
+  readonly runs: ReadonlyArray<
+    Pick<OrchestrationV2Run, "ordinal" | "modelSelection"> &
+      Partial<Pick<OrchestrationV2Run, "status">>
+  >;
   readonly noteMode: boolean;
   readonly isRoutable: (selection: ModelSelection) => boolean;
   readonly route: AutoRoute;
@@ -85,8 +88,10 @@ export function resolveLastAgentSelection(input: {
   if (input.noteMode) return null;
   if (input.pick && input.isRoutable(input.pick)) return input.pick;
   if (input.route.topic) return input.route.topic.selection;
+  // A failed run does not keep the conversation: its agent may have rejected the model outright.
   const latest = input.runs.reduce<(typeof input.runs)[number] | null>(
-    (best, run) => (best === null || run.ordinal > best.ordinal ? run : best),
+    (best, run) =>
+      run.status !== "failed" && (best === null || run.ordinal > best.ordinal) ? run : best,
     null,
   );
   if (

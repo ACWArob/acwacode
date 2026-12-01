@@ -57,6 +57,16 @@ describe("resolveLastAgentSelection", () => {
       { runs, pick: claude, canContinue: () => false },
       claude,
     ],
+    [
+      "the agent before a failed run, not the one that failed",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude },
+          { ordinal: 2, modelSelection: codex, status: "failed" as const },
+        ],
+      },
+      claude,
+    ],
     ["the picked agent over a clear topic", { runs, route: topicCodex, pick: claude }, claude],
     [
       "the topic when the picked agent is gone",
