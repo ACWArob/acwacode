@@ -88,7 +88,7 @@ import {
   updateCurrentPage,
   upsertTextItem,
 } from "./NoteSheet.logic";
-import { approxMeasure, hasMath, type MeasureText, type RichTextLayout } from "./noteMath.logic";
+import { approxMeasure, type MeasureText, type RichTextLayout } from "./noteMath.logic";
 import { drawMathOps, loadNoteMathFonts, noteMathFontsSettled } from "./noteMath";
 import {
   boundsOf,
@@ -394,12 +394,11 @@ function textLayout(item: NoteTextItem): RichTextLayout {
   return layout;
 }
 
-const pageHasMath = (items: PageItems) =>
-  items.some((item) => item.kind === "text" && hasMath(item.text));
+const pageHasText = (items: PageItems) => items.some((item) => item.kind === "text");
 
-/** Loads the math fonts when a page first needs them; null when there is nothing to wait for. */
+/** Loads the text and math fonts when a page first needs them; null when there is nothing to wait for. */
 function mathFontsFor(items: PageItems): Promise<void> | null {
-  if (noteMathFontsSettled() || !pageHasMath(items)) return null;
+  if (noteMathFontsSettled() || !pageHasText(items)) return null;
   return loadNoteMathFonts().then(() => textLayouts.clear());
 }
 

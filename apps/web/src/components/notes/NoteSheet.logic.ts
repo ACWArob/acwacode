@@ -29,7 +29,9 @@ const MAX_TITLE_CHARS = 200;
 /** Font sizes (page units) the Text tool offers, one per width button. */
 export const TEXT_SIZES = [28, 40, 56] as const;
 export const TEXT_LINE_HEIGHT = 1.3;
-export const TEXT_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+// KaTeX's text face first, so prose and typeset math share one typeface on screen and in exports.
+export const TEXT_FONT_FAMILY =
+  'KaTeX_Main, "Latin Modern Roman", "Iowan Old Style", Palatino, Georgia, serif';
 
 const MAX_PAGES = 200;
 const MAX_HISTORY = 100;
