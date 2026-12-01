@@ -1,0 +1,801 @@
+#!/usr/bin/env node
+// A chat-only ACP agent for a small local model served by LM Studio's OpenAI-compatible API.
+// "Basic" streams the local model directly. "Assisted" asks a stronger reasoner CLI for a short plan,
+// runs each step on the local model, then has the reasoner check and assemble the answer.
+// Zero dependencies: copy it anywhere and point a Local ACP command instance at it.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
+import * as NodeURL from "node:url";
+
+const BASE = (process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1").replace(/\/+$/, "");
+const LOCAL_MODEL = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
+const LMS = NodePath.join(NodeOS.homedir(), ".lmstudio", "bin", "lms");
+const CONTEXT_LENGTH = 16384;
+const INPUT_TOKEN_BUDGET = 11000;
+const MAX_TOKENS = 1500;
+const STEP_MAX_TOKENS = 700;
+const IMAGE_TOKENS = 800;
+const MAX_IMAGES = 2;
+const FILE_CHAR_CAP = 12000;
+const REASONER_PROMPT_CAP = 12000;
+const REASONER_TIMEOUT_MS = 90000;
+const MAX_STEPS = 5;
+
+const BASIC = "gemma-basic";
+export const ASSISTED = "gemma-assisted";
+const PLANNER_UNAVAILABLE = "(Planner unavailable, answered by Gemma alone.)";
+const CHECKER_UNAVAILABLE = "(Checker unavailable, this answer was not verified.)";
+
+const SYSTEM_PROMPT =
+  "You are a fast local assistant running on the user's Mac. Answer directly and concisely. " +
+  "You cannot run tools or see files unless they are pasted or attached. If a task needs tools, " +
+  "code execution, browsing or deep multi-step reasoning, say so in one line and suggest a bigger agent.";
+
+const STEP_SYSTEM_PROMPT =
+  "You are doing one small step of a larger task. Follow the instruction exactly and output only " +
+  "what it asks for, in the format it asks for. Do not add introductions or explanations.";
+
+const REASONER_SYSTEM_PROMPT =
+  "You have no tools. Do not read, write or run anything. Reply with only what the prompt asks for.";
+
+/** Removes the coding-agent instructions kotrai wraps around ACP prompts; a chat model only needs the request. */
+function stripHostWrappers(text) {
+  let out = text
+    .replace(/<t3_code_instructions>[\s\S]*?<\/t3_code_instructions>/g, "")
+    .replace(/<runtime_info>[\s\S]*?<\/runtime_info>/g, "")
+    .replace(/<pull_request_linking>[\s\S]*?<\/pull_request_linking>/g, "");
+  const request = /<user_request>\n?([\s\S]*?)\n?<\/user_request>/.exec(out);
+  if (request) out = out.replace(request[0], request[1]);
+  return out.trim();
+}
+
+function capText(text, cap) {
+  return text.length <= cap
+    ? text
+    : `${text.slice(0, cap)}\n[truncated: ${text.length - cap} more characters not shown]`;
+}
+
+const fileSection = (name, text) =>
+  `--- ${name} ---\n${capText(text, FILE_CHAR_CAP)}\n--- end of ${name} ---`;
+
+const looksBinary = (text) => text.slice(0, 8000).includes("\u0000");
+
+/**
+ * Turns ACP prompt blocks into one user turn: text (host wrappers removed, text attachments inlined),
+ * image data URLs, and a list of attachments for the planner. `readText(path)` returns a file's text or undefined.
+ */
+export function promptToUserTurn(blocks, readText) {
+  const texts = [];
+  const files = [];
+  const images = [];
+  const attachments = [];
+  const inlineFile = (name, path) => {
+    const text = readText(path);
+    if (text === undefined) return files.push(`[${name}: could not be read]`);
+    if (looksBinary(text)) return files.push(`[${name}: binary file, not shown]`);
+    attachments.push(`${name} (${text.length} chars)`);
+    files.push(fileSection(name, text));
+  };
+  for (const block of blocks ?? []) {
+    switch (block?.type) {
+      case "text":
+        texts.push(block.text ?? "");
+        break;
+      case "image":
+        if (typeof block.data === "string" && block.data.length > 0) {
+          images.push(`data:${block.mimeType ?? "image/png"};base64,${block.data}`);
+          attachments.push("image");
+        }
+        break;
+      case "resource": {
+        const resource = block.resource ?? {};
+        const name = NodePath.basename(String(resource.uri ?? "resource"));
+        if (typeof resource.text === "string") {
+          attachments.push(`${name} (${resource.text.length} chars)`);
+          files.push(fileSection(name, resource.text));
+        } else if (typeof resource.blob === "string" && /^image\//.test(resource.mimeType ?? "")) {
+          images.push(`data:${resource.mimeType};base64,${resource.blob}`);
+          attachments.push("image");
+        } else {
+          files.push(`[${name}: binary resource, not shown]`);
+        }
+        break;
+      }
+      case "resource_link": {
+        const uri = String(block.uri ?? "");
+        const name = block.name ?? NodePath.basename(uri);
+        if (uri.startsWith("file://")) inlineFile(name, NodeURL.fileURLToPath(uri));
+        else files.push(`[Link: ${name} ${uri}]`);
+        break;
+      }
+      case "audio":
+        files.push("[Audio attachment: this model cannot listen to audio]");
+        break;
+      default:
+        break;
+    }
+  }
+  // kotrai lists attachments as saved paths; images also arrive as image blocks, so only files are read.
+  const text = stripHostWrappers(texts.join("\n\n")).replace(
+    /\[Attached (\w+) "([^"]*)" is saved at: (.+?)(?: \(text extracted to: (.+?)\))?\]/g,
+    (_match, type, name, path, extracted) => {
+      if (type === "image") return "";
+      inlineFile(name, extracted ?? path);
+      return "";
+    },
+  );
+  return {
+    text: [text.trim(), ...files].filter((part) => part.length > 0).join("\n\n"),
+    images,
+    attachments,
+  };
+}
+
+function estimateTokens(message) {
+  return Math.ceil(message.content.length / 4) + IMAGE_TOKENS * (message.images?.length ?? 0);
+}
+
+/**
+ * Builds OpenAI chat messages from history ({role, content, images}) for a small context:
+ * keeps the newest turns that fit `budget` tokens (always the latest one) and only the newest images.
+ */
+export function buildChatMessages(
+  system,
+  history,
+  { budget = INPUT_TOKEN_BUDGET, maxImages = MAX_IMAGES } = {},
+) {
+  let imagesLeft = maxImages;
+  const kept = [];
+  let used = Math.ceil(system.length / 4);
+  for (let index = history.length - 1; index >= 0; index--) {
+    const entry = history[index];
+    const images = [];
+    let content = entry.content;
+    for (const image of [...(entry.images ?? [])].reverse()) {
+      if (imagesLeft > 0) {
+        images.unshift(image);
+        imagesLeft--;
+      } else {
+        content = `${content}\n[earlier image omitted]`;
+      }
+    }
+    const message = { role: entry.role, content, images };
+    const cost = estimateTokens(message);
+    if (kept.length > 0 && used + cost > budget) break;
+    used += cost;
+    kept.unshift(message);
+  }
+  while (kept.length > 1 && kept[0].role !== "user") kept.shift();
+  return [{ role: "system", content: system }, ...kept.map(toOpenAiMessage)];
+}
+
+function toOpenAiMessage({ role, content, images }) {
+  if (!images || images.length === 0) return { role, content };
+  return {
+    role,
+    content: [
+      { type: "text", text: content },
+      ...images.map((url) => ({ type: "image_url", image_url: { url } })),
+    ],
+  };
+}
+
+/** Splits buffered SSE text into complete `data:` payloads; returns the unfinished tail. */
+export function parseSseLines(buffer) {
+  const lines = buffer.split(/\r?\n/);
+  const rest = lines.pop() ?? "";
+  const events = [];
+  for (const line of lines) {
+    if (!line.startsWith("data:")) continue;
+    const data = line.slice(5).trim();
+    if (data === "[DONE]") {
+      events.push({ done: true });
+      continue;
+    }
+    try {
+      const delta = JSON.parse(data).choices?.[0]?.delta ?? {};
+      events.push({
+        text: typeof delta.content === "string" ? delta.content : "",
+        thought:
+          typeof delta.reasoning_content === "string"
+            ? delta.reasoning_content
+            : typeof delta.reasoning === "string"
+              ? delta.reasoning
+              : "",
+      });
+    } catch {
+      // Keep-alive comments and vendor frames are not deltas.
+    }
+  }
+  return { events, rest };
+}
+
+/** Parses the planner's reply. Anything unusable means "answer directly". */
+export function parsePlan(raw) {
+  const text = String(raw ?? "")
+    .replace(/```(?:json)?/gi, "")
+    .trim();
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return { direct: true };
+  let value;
+  try {
+    value = JSON.parse(text.slice(start, end + 1));
+  } catch {
+    return { direct: true };
+  }
+  if (value?.direct === true || !Array.isArray(value?.steps)) return { direct: true };
+  const rawId = (step) =>
+    typeof step?.id === "string" || typeof step?.id === "number" ? String(step.id) : "";
+  const seen = new Set(value.steps.map(rawId));
+  const used = new Set();
+  const steps = [];
+  for (const step of value.steps) {
+    if (steps.length === MAX_STEPS) break;
+    const instruction = typeof step?.instruction === "string" ? step.instruction.trim() : "";
+    if (instruction.length === 0) continue;
+    let id = rawId(step);
+    if (id.length === 0 || used.has(id)) {
+      let n = 1;
+      while (seen.has(`s${n}`) || used.has(`s${n}`)) n++;
+      id = `s${n}`;
+    }
+    used.add(id);
+    const needs = Array.isArray(step.needs) ? step.needs.map(String) : [];
+    steps.push({ id, instruction, needs });
+  }
+  if (steps.length === 0) return { direct: true };
+  const ids = new Set(steps.map((step) => step.id));
+  for (const step of steps) {
+    step.needs = [...new Set(step.needs)].filter((need) => need !== step.id && ids.has(need));
+  }
+  return {
+    direct: false,
+    steps: orderSteps(steps),
+    final: typeof value.final === "string" ? value.final : "",
+  };
+}
+
+/** Orders steps so each runs after what it needs; a cycle is broken by dropping needs not yet done. */
+export function orderSteps(steps) {
+  const done = new Set();
+  const ordered = [];
+  const pending = [...steps];
+  while (pending.length > 0) {
+    let index = pending.findIndex((step) => step.needs.every((need) => done.has(need)));
+    if (index < 0) {
+      index = 0;
+      pending[0] = { ...pending[0], needs: pending[0].needs.filter((need) => done.has(need)) };
+    }
+    const [step] = pending.splice(index, 1);
+    done.add(step.id);
+    ordered.push(step);
+  }
+  return ordered;
+}
+
+function summarizeHistory(history) {
+  return history
+    .slice(-6)
+    .map(
+      (entry) =>
+        `${entry.role === "user" ? "User" : "Assistant"}: ${entry.content.replace(/\s+/g, " ").slice(0, 300)}`,
+    )
+    .join("\n");
+}
+
+function fitToCap(head, variable, tail, cap = REASONER_PROMPT_CAP) {
+  const room = Math.max(500, cap - head.length - tail.length);
+  return `${head}${capText(variable, room)}${tail}`;
+}
+
+export function buildPlanPrompt({ request, history, attachments }) {
+  const head = [
+    "You plan work for a small 4B local model (Gemma). Decide whether it can answer the request alone.",
+    "Reply with ONLY JSON, no prose and no code fences.",
+    'If the request is simple (chat, a short fact, a simple rewrite, reading one screenshot), reply {"direct": true}.',
+    'Otherwise reply {"steps":[{"id":"s1","instruction":"...","needs":[]}],"final":"how to combine the step outputs"}',
+    `with at most ${MAX_STEPS} small, explicit, self-contained steps. Each instruction states the exact output format.`,
+    '"needs" lists ids of earlier steps whose outputs that step uses. The small model sees only the user\'s request,',
+    "the attached images and files, and the outputs it needs. Never ask it to browse, run code or use tools.",
+    "",
+    history.length > 0 ? `Conversation so far:\n${summarizeHistory(history)}\n` : "",
+    attachments.length > 0 ? `Attachments: ${attachments.join(", ")}\n` : "",
+    "User request:\n",
+  ].join("\n");
+  return fitToCap(head, request, "");
+}
+
+export function buildStepMessages({ step, outputs, request, images }) {
+  const inputs = step.needs
+    .filter((need) => outputs.has(need))
+    .map((need) => `[${need}]\n${capText(outputs.get(need), 4000)}`)
+    .join("\n\n");
+  const content = [
+    `The user's request, for context:\n${capText(request, 20000)}`,
+    inputs.length > 0 ? `Outputs of earlier steps:\n${inputs}` : "",
+    `Your step: ${step.instruction}`,
+  ]
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+  return buildChatMessages(STEP_SYSTEM_PROMPT, [{ role: "user", content, images }], {
+    budget: Number.POSITIVE_INFINITY,
+  });
+}
+
+export function buildCheckPrompt({ request, plan, outputs }) {
+  const results = plan.steps
+    .map((step) => `[${step.id}] ${step.instruction}\n${capText(outputs.get(step.id) ?? "", 2500)}`)
+    .join("\n\n");
+  const head = [
+    "A small local model worked on the user's request in steps. Write the final answer for the user.",
+    "Fix any factual, logic or math errors you find in the step outputs. Do not mention the steps, the plan or the",
+    "small model unless something could not be verified; then say so in one short line.",
+    "Reply with only the final answer, in Markdown.",
+    plan.final ? `\nHow to combine the steps: ${plan.final}` : "",
+    `\nStep outputs:\n${capText(results, 7000)}`,
+    "\nUser request:\n",
+  ].join("\n");
+  return fitToCap(head, request, "");
+}
+
+/** Removes terminal colours and CLI chrome from a reasoner's printed answer. */
+export function cleanCliOutput(text) {
+  return String(text)
+    .replace(/\u001B\][^\u0007]*(\u0007|\u001B\\)/g, "")
+    .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .split("\n")
+    .filter((line, index) => !(index === 0 && /^\s*[>@]\s+\S+\s+·/.test(line)))
+    .join("\n")
+    .trim();
+}
+
+const log = (message) => process.stderr.write(`[local-chat] ${message}\n`);
+
+class UserFacingError extends Error {}
+
+const execFile = (command, args, { input, cwd, timeout, signal, env } = {}) =>
+  new Promise((resolve) => {
+    const child = NodeChildProcess.execFile(
+      command,
+      args,
+      { cwd, timeout, signal, env, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout, stderr) =>
+        resolve({ ok: !error, stdout: String(stdout), stderr: String(stderr), error }),
+    );
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input ?? "");
+  });
+
+function findExecutable(name, extraDirs) {
+  const dirs = [...(process.env.PATH ?? "").split(NodePath.delimiter), ...extraDirs];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    const candidate = NodePath.join(dir, name);
+    try {
+      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
+      return candidate;
+    } catch {
+      // Not here.
+    }
+  }
+  return undefined;
+}
+
+const modelsUp = (timeoutMs) =>
+  fetch(`${BASE}/models`, { signal: AbortSignal.timeout(timeoutMs) })
+    .then(async (response) => (response.ok ? ((await response.json()).data ?? []) : undefined))
+    .catch(() => undefined);
+
+// Checked before every request: LM Studio unloads the model after 10 idle minutes, and its
+// just-in-time reload would use the default context instead of 16k.
+async function ensureModel(model) {
+  const hasLms = NodeFS.existsSync(LMS);
+  if (hasLms) {
+    if ((await modelsUp(3000)) === undefined) {
+      await execFile(LMS, ["server", "start"], { timeout: 60000 });
+    }
+    const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
+    if (!ps.stdout.includes(model)) {
+      const args = [
+        "load",
+        model,
+        "--context-length",
+        String(CONTEXT_LENGTH),
+        "--ttl",
+        "600",
+        "-y",
+      ];
+      const loaded = await execFile(LMS, args, { timeout: 180000 });
+      if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
+    }
+  }
+  if ((await modelsUp(5000)) === undefined) {
+    throw new UserFacingError(
+      hasLms
+        ? `LM Studio's server isn't answering at ${BASE}. Open LM Studio and start its server, then try again.`
+        : `No local model server at ${BASE}. Install LM Studio, load ${model}, and start its server on that port (or set LOCAL_MODEL_URL).`,
+    );
+  }
+}
+
+/** Streams one chat completion; calls onText per delta and returns the full text. */
+async function streamCompletion({ model, messages, maxTokens, signal, onText, onThought }) {
+  let response;
+  try {
+    response = await fetch(`${BASE}/chat/completions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        messages,
+        stream: true,
+        max_tokens: maxTokens,
+        temperature: 0.3,
+      }),
+      signal,
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new UserFacingError(`Couldn't reach the local model at ${BASE} (${error.message}).`);
+  }
+  if (!response.ok || response.body === null) {
+    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    throw new UserFacingError(
+      `The local model returned ${response.status}: ${detail || "no details"}`,
+    );
+  }
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let full = "";
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const parsed = parseSseLines(buffer);
+    buffer = parsed.rest;
+    for (const event of parsed.events) {
+      if (event.done) return full;
+      if (event.thought) onThought?.(event.thought);
+      if (event.text) {
+        full += event.text;
+        onText?.(event.text);
+      }
+    }
+  }
+  return full;
+}
+
+let reasonerDir;
+function emptyReasonerDir() {
+  reasonerDir ??= NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-reasoner-"));
+  return reasonerDir;
+}
+
+/** The reasoner commands to try, in order. Each takes the prompt on stdin or argv and prints the answer. */
+function reasonerBackends(prompt) {
+  const override = process.env.ASSIST_REASONER_CMD;
+  if (override) {
+    const [command, ...args] = override.trim().startsWith("[") ? JSON.parse(override) : [override];
+    return [{ name: "custom", command, args, input: prompt }];
+  }
+  const choice = (process.env.ASSIST_REASONER ?? "auto").toLowerCase();
+  const home = NodeOS.homedir();
+  const common = ["/opt/homebrew/bin", "/usr/local/bin", NodePath.join(home, ".local", "bin")];
+  const backends = [];
+  if (choice === "auto" || choice === "opencode") {
+    const command = findExecutable("opencode", [
+      NodePath.join(home, ".opencode", "bin"),
+      ...common,
+    ]);
+    if (command) {
+      backends.push({
+        name: "opencode",
+        command,
+        args: [
+          "run",
+          "-m",
+          process.env.ASSIST_OPENCODE_MODEL ?? "opencode/deepseek-v4.1-flash-free",
+          `${REASONER_SYSTEM_PROMPT}\n\n${prompt}`,
+        ],
+        input: "",
+        env: {
+          ...process.env,
+          OPENCODE_PERMISSION: JSON.stringify({ edit: "deny", bash: "deny", webfetch: "deny" }),
+        },
+      });
+    }
+  }
+  if (choice === "auto" || choice === "claude") {
+    const command = findExecutable("claude", [NodePath.join(home, ".claude", "local"), ...common]);
+    if (command) {
+      backends.push({
+        name: "claude",
+        command,
+        args: [
+          "-p",
+          "--model",
+          "haiku",
+          "--tools",
+          "",
+          "--strict-mcp-config",
+          "--no-session-persistence",
+          "--system-prompt",
+          REASONER_SYSTEM_PROMPT,
+        ],
+        input: prompt,
+      });
+    }
+  }
+  return backends;
+}
+
+/** Asks the reasoner; returns undefined when no backend answers. */
+async function askReasoner(prompt, signal) {
+  for (const backend of reasonerBackends(prompt)) {
+    const result = await execFile(backend.command, backend.args, {
+      input: backend.input,
+      cwd: emptyReasonerDir(),
+      timeout: REASONER_TIMEOUT_MS,
+      signal,
+      env: backend.env,
+    });
+    if (signal.aborted) return undefined;
+    const answer = cleanCliOutput(result.stdout);
+    if (result.ok && answer.length > 0) return answer;
+    log(
+      `reasoner ${backend.name} failed: ${(result.stderr || String(result.error)).slice(0, 300)}`,
+    );
+  }
+  return undefined;
+}
+
+function modelList(available) {
+  const models = [
+    {
+      modelId: BASIC,
+      name: "Gemma basic (local)",
+      description: `${LOCAL_MODEL} on this Mac: direct chat, no tools`,
+    },
+    {
+      modelId: ASSISTED,
+      name: "Gemma assisted (local + planner)",
+      description: `${LOCAL_MODEL} does the steps; a stronger model plans and checks`,
+    },
+  ];
+  for (const entry of available ?? []) {
+    const id = String(entry?.id ?? "");
+    if (!id || id === LOCAL_MODEL || /embed/i.test(id)) continue;
+    models.push({
+      modelId: `basic:${id}`,
+      name: `${id} (local)`,
+      description: "Direct chat, no tools",
+    });
+  }
+  return models;
+}
+
+const localModelFor = (mode) =>
+  mode.startsWith("basic:") ? mode.slice("basic:".length) : LOCAL_MODEL;
+
+function readTextFile(path) {
+  try {
+    const stat = NodeFS.statSync(path);
+    if (!stat.isFile()) return undefined;
+    const handle = NodeFS.openSync(path, "r");
+    try {
+      const buffer = Buffer.alloc(Math.min(stat.size, FILE_CHAR_CAP * 4 + 1024));
+      const read = NodeFS.readSync(handle, buffer, 0, buffer.length, 0);
+      const text = buffer.subarray(0, read).toString("utf8");
+      return stat.size > read ? `${text}\n[truncated: file is ${stat.size} bytes]` : text;
+    } finally {
+      NodeFS.closeSync(handle);
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+function runAgent() {
+  const sessions = new Map();
+  const send = (message) =>
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const update = (sessionId, sessionUpdate, text) =>
+    send({
+      method: "session/update",
+      params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } },
+    });
+
+  const newSession = async (sessionId) => {
+    sessions.set(sessionId, { mode: BASIC, history: [], controller: undefined });
+    return { currentModelId: BASIC, availableModels: modelList(await modelsUp(1500)) };
+  };
+
+  const answerBasic = async (sessionId, session, signal, history) => {
+    const model = localModelFor(session.mode);
+    await ensureModel(model);
+    return streamCompletion({
+      model,
+      messages: buildChatMessages(SYSTEM_PROMPT, history),
+      maxTokens: MAX_TOKENS,
+      signal,
+      onText: (text) => update(sessionId, "agent_message_chunk", text),
+      onThought: (text) => update(sessionId, "agent_thought_chunk", text),
+    });
+  };
+
+  const answerAssisted = async (sessionId, session, signal, turn) => {
+    const progress = (line) => update(sessionId, "agent_thought_chunk", `${line}\n`);
+    const history = [...session.history, { role: "user", ...turn }];
+    progress("Planning…");
+    const planReply = await askReasoner(
+      buildPlanPrompt({
+        request: turn.content,
+        history: session.history,
+        attachments: turn.attachments,
+      }),
+      signal,
+    );
+    if (signal.aborted) return "";
+    if (planReply === undefined) {
+      const text = await answerBasic(sessionId, session, signal, history);
+      update(sessionId, "agent_message_chunk", `\n\n${PLANNER_UNAVAILABLE}`);
+      return `${text}\n\n${PLANNER_UNAVAILABLE}`;
+    }
+    const plan = parsePlan(planReply);
+    if (plan.direct) {
+      progress("Simple enough for Gemma alone.");
+      return answerBasic(sessionId, session, signal, history);
+    }
+    await ensureModel(LOCAL_MODEL);
+    const outputs = new Map();
+    for (const [index, step] of plan.steps.entries()) {
+      progress(
+        `Step ${index + 1}/${plan.steps.length}: ${step.instruction.replace(/\s+/g, " ").slice(0, 80)}`,
+      );
+      const output = await streamCompletion({
+        model: LOCAL_MODEL,
+        messages: buildStepMessages({ step, outputs, request: turn.content, images: turn.images }),
+        maxTokens: STEP_MAX_TOKENS,
+        signal,
+      });
+      outputs.set(step.id, output.trim());
+    }
+    progress("Checking…");
+    const final = await askReasoner(
+      buildCheckPrompt({ request: turn.content, plan, outputs }),
+      signal,
+    );
+    if (signal.aborted) return "";
+    if (final !== undefined) {
+      update(sessionId, "agent_message_chunk", final);
+      return final;
+    }
+    const merged = plan.steps.map((step) => `[${step.id}]\n${outputs.get(step.id)}`).join("\n\n");
+    const assembled = await answerBasic(sessionId, session, signal, [
+      ...history,
+      { role: "assistant", content: `Notes from working on this:\n${capText(merged, 12000)}` },
+      {
+        role: "user",
+        content: `Using those notes, write the final answer.${plan.final ? ` ${plan.final}` : ""}`,
+      },
+    ]);
+    update(sessionId, "agent_message_chunk", `\n\n${CHECKER_UNAVAILABLE}`);
+    return `${assembled}\n\n${CHECKER_UNAVAILABLE}`;
+  };
+
+  const prompt = async (params) => {
+    const sessionId = String(params.sessionId);
+    const session = sessions.get(sessionId);
+    if (session === undefined)
+      throw Object.assign(new Error(`Unknown session ${sessionId}`), { code: -32602 });
+    const userTurn = promptToUserTurn(params.prompt, readTextFile);
+    const turn = {
+      content: userTurn.text,
+      images: userTurn.images,
+      attachments: userTurn.attachments,
+    };
+    const controller = new AbortController();
+    session.controller = controller;
+    let answer = "";
+    try {
+      answer =
+        session.mode === ASSISTED
+          ? await answerAssisted(sessionId, session, controller.signal, turn)
+          : await answerBasic(sessionId, session, controller.signal, [
+              ...session.history,
+              { role: "user", content: turn.content, images: turn.images },
+            ]);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        log(error?.stack ?? String(error));
+        const message =
+          error instanceof UserFacingError
+            ? error.message
+            : `Local chat failed: ${error?.message ?? error}`;
+        update(sessionId, "agent_message_chunk", message);
+        answer = message;
+      }
+    } finally {
+      session.controller = undefined;
+    }
+    session.history.push({ role: "user", content: turn.content, images: turn.images });
+    if (answer.length > 0) session.history.push({ role: "assistant", content: answer, images: [] });
+    return { stopReason: controller.signal.aborted ? "cancelled" : "end_turn" };
+  };
+
+  const handleRequest = async (message) => {
+    const params = message.params ?? {};
+    switch (message.method) {
+      case "initialize":
+        return {
+          protocolVersion: 1,
+          agentCapabilities: {
+            // Loading only reattaches a thread after a restart; the earlier history is not kept.
+            loadSession: true,
+            promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          },
+          authMethods: [],
+          agentInfo: { name: "Local chat", version: "1" },
+        };
+      case "session/new": {
+        const sessionId = NodeCrypto.randomUUID();
+        return { sessionId, models: await newSession(sessionId) };
+      }
+      case "session/load":
+        return { models: await newSession(String(params.sessionId)) };
+      case "session/set_model": {
+        const session = sessions.get(String(params.sessionId));
+        const modelId = String(params.modelId);
+        if (modelId !== BASIC && modelId !== ASSISTED && !modelId.startsWith("basic:")) {
+          throw Object.assign(new Error(`Unknown model ${modelId}`), { code: -32602 });
+        }
+        if (session !== undefined) session.mode = modelId;
+        return {};
+      }
+      case "session/prompt":
+        return prompt(params);
+      case "session/close":
+        sessions.get(String(params.sessionId))?.controller?.abort();
+        sessions.delete(String(params.sessionId));
+        return {};
+      case "authenticate":
+      case "session/set_mode":
+        return {};
+      default:
+        throw Object.assign(new Error(`Method not found: ${message.method}`), { code: -32601 });
+    }
+  };
+
+  const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  input.on("line", (line) => {
+    if (line.trim().length === 0) return;
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      log("ignored a line that is not JSON");
+      return;
+    }
+    if (message.method === undefined) return;
+    if (message.id === undefined || message.id === null) {
+      if (message.method === "session/cancel")
+        sessions.get(String(message.params?.sessionId))?.controller?.abort();
+      return;
+    }
+    const id = message.id;
+    handleRequest(message).then(
+      (result) => send({ id, result }),
+      (error) => send({ id, error: { code: error.code ?? -32603, message: error.message } }),
+    );
+  });
+  input.on("close", () => {
+    for (const session of sessions.values()) session.controller?.abort();
+    if (reasonerDir) NodeFS.rmSync(reasonerDir, { recursive: true, force: true });
+  });
+}
+
+const entry = process.argv[1];
+if (entry && NodeURL.pathToFileURL(NodeFS.realpathSync(entry)).href === import.meta.url) runAgent();

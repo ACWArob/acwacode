@@ -31,7 +31,16 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 **Bring your history.** Turn Claude, ChatGPT, and Gemini exports into Markdown folders you can open as a project. [Import chat history](./docs/user/kotrai.md#import-chat-history)
 
-**Study mode.** Say "start study mode" and the screen splits: the chat on the left, a handwriting note sheet on the right, made for an iPad and Apple Pencil. Write on pages of lined, grid or blank paper, ask about a page while you work, and save everything as a PDF. Agents can also draw quizzes and flashcards right in the thread ("make 10 MCQs from this PDF"), and the `teach-me` skill teaches a long PDF one chunk at a time. [Study mode](./docs/user/kotrai.md#study-mode)
+**Study mode.** Say "start study mode" and the screen splits: the chat on the left, a handwriting note sheet on the right, made for an iPad and Apple Pencil. [Study mode](./docs/user/kotrai.md#study-mode)
+
+- **Write:** pressure-sensitive pen, highlighter, eraser, a line tool that snaps to the grid, shapes that straighten when you hold, a lasso to move or resize anything, typed text boxes and images, on lined, grid, dot, Cornell or blank pages.
+- **Ask:** the page you are on goes with your message, so "check my work" needs no extra taps. Lasso one step and ask about just that.
+- **Agents write back:** "work it out", "give me an example" or "give me a worksheet on recurrences" puts a page on your sheet with numbered steps, typeset math, tables and simple diagrams, or exam-style problems with room to answer by hand, which the agent then grades.
+- **PDFs:** open slides or a problem set and write on top of each page; save your notes as a PDF into the project.
+- **Everywhere:** sheets sync between iPad, Mac and phone through your own kotrai server.
+- **Skills:** `teach-me` teaches a long PDF one chunk at a time, `worksheet` makes practice sets, `mock-exam` imitates a real exam; quizzes and flashcards still run in the thread.
+
+**Voice.** Hold Option+D to dictate, with your chat's own terms fed to the transcriber running on your Mac. Whole-phrase commands work hands-free: "next page", "hint", "work it out", "send". [Voice input](./docs/user/voice-input.md)
 
 **A free local helper.** A small model on your Mac (Gemma through LM Studio) takes reading jobs off Claude and Codex: long logs, files and screenshots. [Local helper model](./docs/user/kotrai.md#local-helper-model)
 

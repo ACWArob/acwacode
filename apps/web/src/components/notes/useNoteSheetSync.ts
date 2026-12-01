@@ -77,6 +77,7 @@ function createSyncEngine(config: {
   readonly initialDoc: string | null;
   readonly onRemoteDocument: (document: string) => void;
   readonly onStatus: (status: NoteSheetSyncStatus) => void;
+  readonly takePendingDocument: () => string | null | undefined;
 }) {
   const { environmentId, threadId } = config.threadRef;
   let state: NoteSheetSyncState = initialSyncState(config.initialDoc, readMeta(config.threadKey));
@@ -118,8 +119,17 @@ function createSyncEngine(config: {
     return failure === "conflict" ? cause : null;
   };
 
+  /** Takes an edit the sheet has not handed over yet, so a load merges it instead of losing it. */
+  const takePending = () => {
+    const pending = config.takePendingDocument();
+    if (pending === undefined) return;
+    const next = onLocalEdit(state, pending);
+    if (next !== state) commit(next);
+  };
+
   async function reload(): Promise<void> {
     if (disposed) return;
+    takePending();
     if (inFlight) {
       reloadQueued = true;
       return;
@@ -140,6 +150,8 @@ function createSyncEngine(config: {
       else failed(result);
       return;
     }
+    // Ink drawn while the load was in flight joins the merge too.
+    takePending();
     const loadedOutcome = onServerLoaded(state, result.value);
     const reachedAgentPages = agentRevision !== null && result.value.revision >= agentRevision;
     if (reachedAgentPages) agentRevision = null;
@@ -208,8 +220,12 @@ function createSyncEngine(config: {
       commit(next);
       push(false);
     },
-    flush: () => push(true),
+    flush: () => {
+      takePending();
+      push(true);
+    },
     dispose: () => {
+      takePending();
       push(true);
       clearTimer();
       disposed = true;
@@ -230,6 +246,8 @@ export function useNoteSheetSync(options: {
   readonly serialized: string | null;
   /** The server or a merge produced a new working copy; replace the sheet with `parseSheet(document)`. */
   readonly onRemoteDocument: (document: string) => void;
+  /** Writes and returns a local save that is still deferred; undefined when none is. */
+  readonly takePendingDocument: () => string | null | undefined;
 }): { readonly status: NoteSheetSyncStatus } {
   const { threadKey, serialized } = options;
   const { environmentId, threadId } = options.threadRef;
@@ -239,6 +257,7 @@ export function useNoteSheetSync(options: {
   const engineRef = useRef<SyncEngine | null>(null);
   const onRemoteDocument = useEffectEvent((document: string) => options.onRemoteDocument(document));
   const currentDocument = useEffectEvent(() => serialized);
+  const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the server sync loop for this thread, and flushes on hide and reloads on return so other devices' ink shows up
   useEffect(() => {
@@ -250,6 +269,7 @@ export function useNoteSheetSync(options: {
       initialDoc: currentDocument(),
       onRemoteDocument,
       onStatus: setStatus,
+      takePendingDocument,
     });
     engineRef.current = engine;
     engine.reload();

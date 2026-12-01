@@ -1,17 +1,15 @@
-import { measureRestingComposerControls } from "./restingComposerControlsMeasurement";
-import { observeResize } from "~/lib/observeResize";
 import {
-  resolveRestingComposerControlsLayout,
-  resolveRestingComposerControlsNaturalWidth,
-} from "../composerFooterLayout";
+  footerExtrasFitOnRow,
+  measureRestingComposerControls,
+} from "./restingComposerControlsMeasurement";
+import { observeResize } from "~/lib/observeResize";
+import { resolveRestingComposerControlsLayout } from "../composerFooterLayout";
 import { useLayoutEffect, useRef, useState } from "react";
 
-const FOOTER_EXTRAS_SLACK_PX = 1;
-
 /**
- * `extras` (optional buttons beside the footer's primary actions) give up their space before any
- * control collapses, unless marked `data-footer-extras-pinned`. Hidden extras stay measurable, so
- * showing them again cannot flap.
+ * `extras` (optional buttons beside the footer's primary actions) leave the controls' row before
+ * any control collapses. The caller places them elsewhere and marks the element
+ * `data-footer-extras-placement` other than `row`; that placement must keep their width.
  */
 export function useRestingComposerControlsLayout(
   host: HTMLDivElement | null,
@@ -28,8 +26,8 @@ export function useRestingComposerControlsLayout(
     hiddenCount: number;
     iconOnlyCount?: number;
     visible: boolean;
-    extrasVisible: boolean;
-  }>({ hiddenCount: 0, visible: true, extrasVisible: true });
+    extrasFit: boolean;
+  }>({ hiddenCount: 0, visible: true, extrasFit: true });
 
   const measure = () => {
     const currentHost = useControlsAsHost ? controls : host;
@@ -41,35 +39,31 @@ export function useRestingComposerControlsLayout(
       currentHost.clientWidth -
       (Number.parseFloat(style.paddingInlineStart) || 0) -
       (Number.parseFloat(style.paddingInlineEnd) || 0);
-    // Hidden extras leave the flow, so the controls' width plus the extras' (when shown) is the
-    // same either way.
     const extrasParent = extrasElement?.parentElement;
     const extrasWidth =
       extrasElement && extrasParent
         ? extrasElement.getBoundingClientRect().width +
           (Number.parseFloat(getComputedStyle(extrasParent).columnGap) || 0)
         : 0;
-    const extrasShown = extrasElement?.dataset.footerExtrasHidden !== "true";
-    const available = hostWidth + (extrasElement && extrasShown ? extrasWidth : 0);
+    const extrasOnRow = extrasElement?.dataset.footerExtrasPlacement === "row";
+    const rowWidth = hostWidth + (extrasOnRow ? extrasWidth : 0);
 
     setLayout((current) => {
-      const extrasVisible =
+      const extrasFit =
         extrasElement === null ||
-        extrasElement.dataset.footerExtrasPinned === "true" ||
-        resolveRestingComposerControlsNaturalWidth(measurement) + extrasWidth <=
-          available - (current.extrasVisible ? 0 : FOOTER_EXTRAS_SLACK_PX);
+        footerExtrasFitOnRow({ measurement, extrasWidth, rowWidth, onRow: current.extrasFit });
       const next = {
         ...resolveRestingComposerControlsLayout({
           ...measurement,
-          hostWidth: available - (extrasElement && extrasVisible ? extrasWidth : 0),
+          hostWidth: rowWidth - (extrasElement && extrasFit ? extrasWidth : 0),
           previous: current,
         }),
-        extrasVisible,
+        extrasFit,
       };
       return next.hiddenCount === current.hiddenCount &&
         next.iconOnlyCount === current.iconOnlyCount &&
         next.visible === current.visible &&
-        next.extrasVisible === current.extrasVisible
+        next.extrasFit === current.extrasFit
         ? current
         : next;
     });
@@ -112,6 +106,6 @@ export function useRestingComposerControlsLayout(
     hiddenBlockCount: layout.hiddenCount,
     iconOnlyBlockCount: layout.iconOnlyCount ?? 0,
     controlsVisible: layout.visible,
-    extrasVisible: layout.extrasVisible,
+    extrasFit: layout.extrasFit,
   };
 }

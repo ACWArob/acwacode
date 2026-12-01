@@ -1,4 +1,26 @@
-import type { RestingComposerControlsMeasurement } from "../composerFooterLayout";
+import {
+  resolveRestingComposerControlsNaturalWidth,
+  type RestingComposerControlsMeasurement,
+} from "../composerFooterLayout";
+
+const FOOTER_EXTRAS_SLACK_PX = 1;
+
+/**
+ * Whether the footer extras fit on the controls' row with every control at its natural width.
+ * `rowWidth` is the controls' host width plus the room the extras take while on the row, so it is
+ * the same whichever row the extras sit on; the slack keeps a boundary width from flapping.
+ */
+export function footerExtrasFitOnRow(input: {
+  measurement: RestingComposerControlsMeasurement;
+  extrasWidth: number;
+  rowWidth: number;
+  onRow: boolean;
+}): boolean {
+  return (
+    resolveRestingComposerControlsNaturalWidth(input.measurement) + input.extrasWidth <=
+    input.rowWidth - (input.onRow ? 0 : FOOTER_EXTRAS_SLACK_PX)
+  );
+}
 
 function elementOuterWidth(element: HTMLElement): number {
   const width = element.getBoundingClientRect().width;

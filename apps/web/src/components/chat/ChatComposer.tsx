@@ -1401,7 +1401,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     attachControls: attachExpandedComposerControls,
     hiddenBlockCount: expandedControlsHiddenBlockCount,
     iconOnlyBlockCount: expandedControlsIconOnlyBlockCount,
-    extrasVisible: footerExtrasVisible,
+    extrasFit: footerExtrasFit,
   } = useRestingComposerControlsLayout(null, true, footerExtras);
   const pendingPrimaryAction = activePendingProgress
     ? {
@@ -3686,6 +3686,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     unsupportedReason:
       speechInput.status && !speechInput.status.supported ? speechInput.status.reason : null,
   });
+  // Extras that do not fit move to a row of their own; an idle phone composer keeps its one row.
+  const footerExtrasPlacement = footerExtrasFit
+    ? "row"
+    : isMobileViewport && voiceCall.phase === "off"
+      ? "hidden"
+      : "stacked";
+  // The palette still opens the note sheet while hidden.
+  const footerExtrasElement = (
+    <div
+      ref={setFooterExtras}
+      data-footer-extras-placement={footerExtrasPlacement}
+      aria-hidden={footerExtrasPlacement === "hidden" ? true : undefined}
+      inert={footerExtrasPlacement === "hidden" ? true : undefined}
+      className={cn(
+        "flex shrink-0 items-center gap-2",
+        footerExtrasPlacement === "hidden" && "pointer-events-none invisible absolute",
+      )}
+    >
+      <ComposerNotesButton threadRef={routeThreadRef} />
+      <ComposerCallButton
+        phase={voiceCall.phase}
+        council={voiceCall.council}
+        available={callScreenReadiness.kind === "ready"}
+        onStart={startCall}
+        onEnd={voiceCall.endCall}
+        onOpenScreen={() => showCallScreen(true)}
+        compact={isComposerFooterCompact && voiceCall.phase === "off"}
+      />
+    </div>
+  );
   // Rendered outside the composer footer (a collapsed phone composer hides it), and out of the
   // way while the voice setup dialog is open.
   const callScreenPortal =
@@ -4207,29 +4237,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         />
                       </>
                     ) : null}
-                    {/* Hides before any control collapses; the palette still opens the note sheet. */}
-                    <div
-                      ref={setFooterExtras}
-                      data-footer-extras-hidden={footerExtrasVisible ? undefined : "true"}
-                      data-footer-extras-pinned={voiceCall.phase === "off" ? undefined : "true"}
-                      aria-hidden={footerExtrasVisible ? undefined : true}
-                      inert={footerExtrasVisible ? undefined : true}
-                      className={cn(
-                        "flex shrink-0 items-center gap-2",
-                        !footerExtrasVisible && "pointer-events-none invisible absolute",
-                      )}
-                    >
-                      <ComposerNotesButton threadRef={routeThreadRef} />
-                      <ComposerCallButton
-                        phase={voiceCall.phase}
-                        council={voiceCall.council}
-                        available={callScreenReadiness.kind === "ready"}
-                        onStart={startCall}
-                        onEnd={voiceCall.endCall}
-                        onOpenScreen={() => showCallScreen(true)}
-                        compact={isComposerFooterCompact && voiceCall.phase === "off"}
-                      />
-                    </div>
+                    {footerExtrasPlacement === "stacked" ? null : footerExtrasElement}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}
@@ -4250,6 +4258,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 </div>
               </div>
             )}
+            {footerExtrasPlacement === "stacked" &&
+            !(isComposerCollapsedMobile && speechInput.state.phase === "idle") ? (
+              <div
+                data-chat-composer-footer-extras-row="true"
+                className={cn(
+                  "flex min-w-0 items-center justify-end gap-2 px-2 pb-1",
+                  showMobilePendingAnswerActions &&
+                    speechInput.state.phase === "idle" &&
+                    "hidden sm:flex",
+                )}
+              >
+                {footerExtrasElement}
+              </div>
+            ) : null}
             {showInlineRestingControls ? (
               <div className="h-8">
                 <div

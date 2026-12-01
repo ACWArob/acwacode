@@ -113,11 +113,22 @@ Voice commands**.
   just dictated.
 - **open notes** or **start study mode** opens the note sheet; **close notes** hides it.
 - **next page**, **previous page** (or **page back**), **new page**, **undo**, **redo**,
-  **ask about this page**, and **save PDF** act on the open note sheet. With no sheet open,
-  the sheet opens instead.
+  **ask about this page**, and **save PDF** act on the open note sheet.
 - Study requests are sent to the agent as a message: **give me an example**, **work it out**,
-  **tell me the answer**, **help** or **I'm stuck**, **hint**, **my turn** (a similar problem),
-  **easier**, **harder**, and **check my work**.
+  **worksheet**, **tell me the answer**, **help** or **I'm stuck**, **hint**, **my turn** (a
+  similar problem), **easier**, **harder**, and **check my work**. The agent answers in the chat.
+  To get the answer on the note sheet instead, add **on the sheet** (or **on my notes**, **on
+  paper**, **on a new page**) to **example**, **work it out**, **worksheet**, **hint**, or **my
+  turn**, as in "work it out on the sheet".
+
+### Commands reach your other devices
+
+Page and notes commands go to wherever the chat's note sheet is open. Say **next page** on your
+phone during a call while your iPad shows the sheet, and the iPad turns the page. A device that
+has the sheet open acts on it alone; one without it passes the command to your other devices
+that show the same chat. **Open notes** opens the sheet on those devices and on the one you
+spoke to, unless its call screen is showing. Commands that take more than a few seconds to arrive are dropped,
+so a device that wakes up later does not replay them.
 
 ## Voice calls
 

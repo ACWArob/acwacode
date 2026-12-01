@@ -33,6 +33,7 @@ import {
   paperGeometry,
   type PaperStyle,
   parseSheet,
+  pointerDownAction,
   pointerDraws,
   redoPage,
   scaleItems,
@@ -44,7 +45,7 @@ import {
   undoPage,
   updateCurrentPage,
   upsertTextItem,
-  wrapText,
+  textItemHeight,
 } from "./NoteSheet.logic";
 
 const stroke = (points: Array<[number, number]>, width = 4): NoteStroke => ({
@@ -227,6 +228,20 @@ it("lets fingers draw only until a pen has been seen", () => {
   expect(pointerDraws("touch", true)).toBe(false);
   expect(pointerDraws("pen", true)).toBe(true);
   expect(pointerDraws("mouse", true)).toBe(true);
+});
+
+it.each([
+  // A quick second stroke whose first pointerup never arrived: the new stroke starts.
+  [{ pointerId: 1, pointerType: "pen" }, "pen", 2, "finish-then-start"],
+  [{ pointerId: 1, pointerType: "pen" }, "pen", 1, "finish-then-start"],
+  // A palm holding a scroll never blocks the pen.
+  [{ pointerId: 7, pointerType: "touch" }, "pen", 1, "finish-then-start"],
+  [{ pointerId: 1, pointerType: "mouse" }, "mouse", 2, "finish-then-start"],
+  // A palm or second finger landing mid-stroke is ignored, not a reason to drop the stroke.
+  [{ pointerId: 1, pointerType: "pen" }, "touch", 7, "ignore"],
+  [{ pointerId: 7, pointerType: "touch" }, "touch", 8, "ignore"],
+] as const)("resolves a pointerdown during %j from %s %i to %s", (active, type, id, action) => {
+  expect(pointerDownAction(active, type, id)).toBe(action);
 });
 
 it("matches only the exact launch phrases", () => {
@@ -422,11 +437,16 @@ describe("storage of items, backgrounds, and titles", () => {
 describe("items", () => {
   const measure = (value: string) => value.length * 10;
 
-  it("wraps words to the width, keeps newlines, and breaks long words", () => {
-    expect(wrapText("aa bb cc", 50, measure)).toEqual(["aa bb", "cc"]);
-    expect(wrapText("one\n\ntwo", 100, measure)).toEqual(["one", "", "two"]);
-    expect(wrapText("abcdefg x", 30, measure)).toEqual(["abc", "def", "g x"]);
-    expect(wrapText("", 30, measure)).toEqual([""]);
+  it("measures a text item's laid-out height, taller where math is tall", () => {
+    const box = { width: 50, size: 10 };
+    expect(textItemHeight({ ...box, text: "aa bb cc" }, measure)).toBe(26);
+    // A word wider than the box breaks between characters: abc / def / g x.
+    expect(textItemHeight({ ...box, width: 30, text: "abcdefg x" }, measure)).toBe(39);
+    const wide = { width: 400, size: 10 };
+    const plain = textItemHeight({ ...wide, text: "f(n) = n/2" }, measure);
+    const fraction = textItemHeight({ ...wide, text: "$f(n) = \\frac{n}{2}$" }, measure);
+    expect(fraction).toBeGreaterThan(plain);
+    expect(textItemHeight({ ...box, text: "$$\\sum_{i=1}^{n} i$$" })).toBeGreaterThan(2 * 13);
   });
 
   it("upserts text items by id and removes blank ones", () => {

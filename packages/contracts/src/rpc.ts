@@ -363,6 +363,8 @@ import {
   NoteSheetStorageError,
   NoteSheetTooLargeError,
   NoteSheetWorkspaceNotFoundError,
+  RemoteUiCommand,
+  RemoteUiCommandsSubscribeInput,
 } from "./noteSheet.ts";
 import {
   CabinetAddToProjectInput,
@@ -570,6 +572,8 @@ export const WS_METHODS = {
   noteSheetsGet: "noteSheets.get",
   noteSheetsSave: "noteSheets.save",
   noteSheetsSavePdf: "noteSheets.savePdf",
+  uiSendCommand: "ui.sendCommand",
+  uiSubscribeCommands: "ui.subscribeCommands",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -1015,6 +1019,18 @@ const WsNoteSheetsGetRpc = Rpc.make(WS_METHODS.noteSheetsGet, {
   payload: NoteSheetGetInput,
   success: NoteSheetGetResult,
   error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsUiSendCommandRpc = Rpc.make(WS_METHODS.uiSendCommand, {
+  payload: RemoteUiCommand,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUiSubscribeCommandsRpc = Rpc.make(WS_METHODS.uiSubscribeCommands, {
+  payload: RemoteUiCommandsSubscribeInput,
+  success: RemoteUiCommand,
+  error: EnvironmentAuthorizationError,
+  stream: true,
 });
 
 const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
@@ -2307,6 +2323,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsNoteSheetsGetRpc,
   WsNoteSheetsSaveRpc,
   WsNoteSheetsSavePdfRpc,
+  WsUiSendCommandRpc,
+  WsUiSubscribeCommandsRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,

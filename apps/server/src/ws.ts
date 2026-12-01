@@ -248,6 +248,7 @@ import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as NoteSheets from "./noteSheets/NoteSheets.ts";
+import * as RemoteUiCommands from "./noteSheets/RemoteUiCommands.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -1594,6 +1595,7 @@ export const layerWsRpc = (
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const triage = yield* TriageService.TriageService;
       const noteSheets = yield* NoteSheets.NoteSheets;
+      const remoteUiCommands = yield* RemoteUiCommands.RemoteUiCommands;
       const hostResources = yield* HostResources.HostResources;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
@@ -2707,6 +2709,9 @@ export const layerWsRpc = (
         [WS_METHODS.noteSheetsGet]: (input) => noteSheets.get(input),
         [WS_METHODS.noteSheetsSave]: (input) => noteSheets.save(input),
         [WS_METHODS.noteSheetsSavePdf]: (input) => noteSheets.savePdf(input),
+        [WS_METHODS.uiSendCommand]: (input) => remoteUiCommands.publish(input),
+        [WS_METHODS.uiSubscribeCommands]: (input) =>
+          Stream.unwrap(remoteUiCommands.subscribe(input)),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),

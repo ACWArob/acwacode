@@ -45,6 +45,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.noteSheetsSave]: AuthOrchestrationOperateScope,
   // Writes a file into the thread's project folder, as saving a file in the editor does.
   [WS_METHODS.noteSheetsSavePdf]: AuthFilesystemWriteScope,
+  // Turns pages or opens notes on the thread's other devices, as operating it there would.
+  [WS_METHODS.uiSendCommand]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsUpdate]: AuthSourceControlWriteScope,

@@ -1,3 +1,10 @@
+import {
+  approxMeasure,
+  layoutRichText,
+  type MeasureText,
+  type ProseStyle,
+  type RichTextLayout,
+} from "./noteMath.logic";
 import type { Shape } from "./noteShapes.logic";
 
 export const PAGE_WIDTH = 1200;
@@ -265,6 +272,9 @@ export function sheetView(sheet: NoteSheet) {
 }
 export type NoteSheetView = ReturnType<typeof sheetView>;
 
+export const sameView = (a: NoteSheetView, b: NoteSheetView): boolean =>
+  (Object.keys(a) as Array<keyof NoteSheetView>).every((key) => a[key] === b[key]);
+
 const RULE_STEPS = { narrow: 36, lined: 48, wide: 64, cornell: 48 } as const;
 const GRID_STEP = 40;
 /** A ruled point snaps to a rule only when it is this close (page units). */
@@ -364,6 +374,19 @@ export function pointerDraws(pointerType: string, penSeen: boolean): boolean {
   return pointerType !== "touch" || !penSeen;
 }
 
+/**
+ * What a new pointer does to the gesture in progress. A second finger or a palm never interrupts
+ * it; a pen or mouse always wins, since the old gesture is then a lost pointerup or a palm's scroll.
+ */
+export function pointerDownAction(
+  active: { readonly pointerId: number; readonly pointerType: string },
+  pointerType: string,
+  pointerId: number,
+): "ignore" | "finish-then-start" {
+  if (active.pointerId === pointerId) return "finish-then-start";
+  return pointerType === "touch" ? "ignore" : "finish-then-start";
+}
+
 export function strokeWidthAt(stroke: NoteStroke, pressure: number): number {
   return stroke.tool === "highlighter" ? stroke.width : stroke.width * (0.35 + 1.3 * pressure);
 }
@@ -416,50 +439,22 @@ export function inkVerticalRange(
   };
 }
 
-/**
- * Word-wraps `text` to `maxWidth`; explicit newlines start new lines and a word wider than the
- * box breaks between characters. `measure` returns a string's width in the same units.
- */
-export function wrapText(
-  text: string,
-  maxWidth: number,
-  measure: (text: string) => number,
-): string[] {
-  const lines: string[] = [];
-  for (const paragraph of text.split("\n")) {
-    let line = "";
-    for (const word of paragraph.split(" ")) {
-      const candidate = line === "" ? word : `${line} ${word}`;
-      if (measure(candidate) <= maxWidth) {
-        line = candidate;
-        continue;
-      }
-      if (line !== "") lines.push(line);
-      line = "";
-      if (measure(word) <= maxWidth) {
-        line = word;
-        continue;
-      }
-      for (const char of word) {
-        if (line !== "" && measure(line + char) > maxWidth) {
-          lines.push(line);
-          line = char;
-        } else {
-          line += char;
-        }
-      }
-    }
-    lines.push(line);
-  }
-  return lines;
-}
+const PROSE: ProseStyle = {
+  font: (size) => `${size}px ${TEXT_FONT_FAMILY}`,
+  lineHeight: TEXT_LINE_HEIGHT,
+};
 
-export const textItemHeight = (lineCount: number, size: number): number =>
-  Math.max(1, lineCount) * size * TEXT_LINE_HEIGHT;
+type TextBox = Pick<NoteTextItem, "text" | "width" | "size">;
 
-export const textItemFont = (size: number): string => `${size}px ${TEXT_FONT_FAMILY}`;
+/** A text item laid out (prose wrapped, math typeset) relative to its top-left corner. */
+export const layoutTextItem = (item: TextBox, measure: MeasureText): RichTextLayout =>
+  layoutRichText(item.text, item.width, item.size, measure, PROSE);
 
-/** An item's box on the page; text height comes from its wrapped line count. */
+/** The laid-out height; the default measurer estimates widths for callers without a canvas. */
+export const textItemHeight = (item: TextBox, measure: MeasureText = approxMeasure): number =>
+  layoutTextItem(item, measure).height;
+
+/** An item's box on the page; text height comes from its layout. */
 export interface ItemRect {
   readonly id: string;
   readonly x: number;

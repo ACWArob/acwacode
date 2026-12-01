@@ -115,3 +115,32 @@ export class NoteSheetStorageError extends Schema.TaggedError<NoteSheetStorageEr
     return `Failed to ${this.operation} the note sheet.`;
   }
 }
+
+/** A view command another device of the same environment should carry out; never stored. */
+export const RemoteUiCommandKind = Schema.Literals([
+  "next-page",
+  "previous-page",
+  "new-page",
+  "undo",
+  "redo",
+  "ask-about-page",
+  "save-pdf",
+  "open-notes",
+  "close-notes",
+]);
+export type RemoteUiCommandKind = typeof RemoteUiCommandKind.Type;
+
+export const RemoteUiCommand = Schema.Struct({
+  threadId: ThreadId,
+  command: RemoteUiCommandKind,
+  /** The sending client tab, which never receives its own command back. */
+  originClientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  /** Epoch milliseconds on the sender; receivers drop stale commands. */
+  issuedAt: NonNegativeInt,
+});
+export type RemoteUiCommand = typeof RemoteUiCommand.Type;
+
+export const RemoteUiCommandsSubscribeInput = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type RemoteUiCommandsSubscribeInput = typeof RemoteUiCommandsSubscribeInput.Type;

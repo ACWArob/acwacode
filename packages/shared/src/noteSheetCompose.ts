@@ -1,8 +1,7 @@
 /**
- * Lays out an agent-written note sheet page from a small block spec. The output follows the
- * stored sheet format the web note sheet reads: pen strokes as flat x,y,pressure lists and text
- * items that wrap to their width, on a 1200 x 1600 page. Text height is estimated without a DOM,
- * so widths and line heights here are deliberately wider than the renderer's.
+ * Lays out an agent-written page in the web note sheet's stored format (1200 x 1600). Text may
+ * hold LaTeX (`$…$`, or `$$…$$` for a whole item) that the sheet typesets; heights are estimated
+ * without a DOM, so they run a little larger than the renderer's.
  */
 
 export const NOTE_SHEET_PAGE_WIDTH = 1200;
@@ -107,9 +106,13 @@ const TOP = 80;
 const BOTTOM = NOTE_SHEET_PAGE_HEIGHT - 80;
 const CONTENT_WIDTH = NOTE_SHEET_PAGE_WIDTH - 2 * MARGIN_X;
 const BLOCK_GAP = 28;
-// The renderer uses 1.3 and a sans font averaging about 0.5em; both estimates leave room.
-const LINE_HEIGHT = 1.45;
-const CHAR_WIDTH = 0.6;
+// The renderer uses 1.3 and a sans font averaging about 0.5em; both estimates leave some room.
+const LINE_HEIGHT = 1.36;
+const CHAR_WIDTH = 0.55;
+// Typeset math is set at 1.15x and spaced around operators, so its glyphs count wider.
+const MATH_CHAR_WIDTH = 0.75;
+/** A line holding an inline fraction, root, binomial or stacked scripts is this much taller. */
+const TALL_INLINE_LINE = 1.55;
 const STROKE_WIDTH = 3;
 const PRESSURE = 0.5;
 const SEGMENT = 24;
@@ -126,45 +129,130 @@ const ARROW_HEAD = 22;
 
 const round = (value: number) => Math.round(value * 10) / 10;
 const lineHeight = (size: number) => size * LINE_HEIGHT;
-const charsPerLine = (width: number, size: number) =>
-  Math.max(1, Math.floor(width / (size * CHAR_WIDTH)));
-const textWidth = (text: string, size: number) => text.length * size * CHAR_WIDTH;
 
-/** Estimated lines, each tagged with whether a paragraph (hard newline) ends after it. */
-function wrapLines(text: string, width: number, size: number) {
-  const max = charsPerLine(width, size);
-  const lines: Array<{ text: string; breakAfter: boolean }> = [];
+const TALL_MATH = /\\(?:[dt]?frac|[dt]?binom|sqrt|begin|over(?:set|line)|underset|stackrel)/;
+const BIG_OPERATOR = /\\(?:sum|prod|int|iint|oint|lim|max|min|bigcup|bigcap)(?![A-Za-z])/;
+
+/** Glyphs a LaTeX expression shows: commands count as one symbol, structure counts as none. */
+function visibleMathLength(tex: string): number {
+  return tex
+    .replace(
+      /\\(?:left|right|big|Big|bigg|Bigg|displaystyle|textstyle|limits|nolimits|begin\{[^}]*\}|end\{[^}]*\}|[dt]?frac|[dt]?binom|sqrt|mathrm|mathbf|mathbb|mathcal|operatorname)/g,
+      "",
+    )
+    .replace(/\\(?:text|mbox)\{([^}]*)\}/g, "$1")
+    .replace(/\\(?:quad|qquad)/g, "  ")
+    .replace(/\\[a-zA-Z]+/g, "x")
+    .replace(/\\./g, "")
+    .replace(/[{}^_$&]/g, "").length;
+}
+
+/** Estimated width of a word that may hold inline math, in units of the font size. */
+function wordWidth(word: string): number {
+  if (!word.includes("$")) return word.length * CHAR_WIDTH;
+  let width = 0;
+  word.split("$").forEach((part, index) => {
+    width += index % 2 === 1 ? visibleMathLength(part) * MATH_CHAR_WIDTH : part.length * CHAR_WIDTH;
+  });
+  return width;
+}
+
+const textWidth = (text: string, size: number) => wordWidth(text) * size;
+
+/** Splits a paragraph at spaces outside `$…$`, so an inline formula is never split. */
+function words(paragraph: string): string[] {
+  const out: string[] = [];
+  let word = "";
+  let inMath = false;
+  for (let index = 0; index < paragraph.length; index++) {
+    const char = paragraph[index]!;
+    if (char === "$" && paragraph[index - 1] !== "\\") inMath = !inMath;
+    if (char === " " && !inMath) {
+      if (word !== "") out.push(word);
+      word = "";
+      continue;
+    }
+    word += char;
+  }
+  if (word !== "") out.push(word);
+  return out;
+}
+
+const isTallLine = (text: string) =>
+  text.includes("$") && (TALL_MATH.test(text) || BIG_OPERATOR.test(text));
+
+interface WrappedLine {
+  readonly text: string;
+  readonly breakAfter: boolean;
+  readonly height: number;
+}
+
+/** Estimated lines, each with its height and whether a paragraph (hard newline) ends after it. */
+function wrapLines(text: string, width: number, size: number): WrappedLine[] {
+  const max = width / size;
+  const lines: WrappedLine[] = [];
+  const perLine = lineHeight(size);
   for (const paragraph of text.split("\n")) {
     let line = "";
-    const push = () => {
-      lines.push({ text: line, breakAfter: false });
+    let lineWidth = 0;
+    const push = (breakAfter: boolean) => {
+      lines.push({
+        text: line,
+        breakAfter,
+        height: isTallLine(line) ? perLine * TALL_INLINE_LINE : perLine,
+      });
       line = "";
+      lineWidth = 0;
     };
-    for (const word of paragraph.split(" ").filter((part) => part !== "")) {
-      if (line !== "" && line.length + 1 + word.length <= max) {
+    for (const word of words(paragraph)) {
+      const w = wordWidth(word);
+      if (line !== "" && lineWidth + CHAR_WIDTH + w <= max) {
         line = `${line} ${word}`;
+        lineWidth += CHAR_WIDTH + w;
         continue;
       }
-      if (line !== "") push();
+      if (line !== "") push(false);
       let rest = word;
-      while (rest.length > max) {
-        line = rest.slice(0, max);
-        push();
-        rest = rest.slice(max);
+      // Only prose breaks inside a word; a formula overflows its line instead.
+      if (!rest.includes("$")) {
+        const chars = Math.max(1, Math.floor(max / CHAR_WIDTH));
+        while (rest.length > chars) {
+          line = rest.slice(0, chars);
+          push(false);
+          rest = rest.slice(chars);
+        }
       }
       line = rest;
+      lineWidth = wordWidth(rest);
     }
-    lines.push({ text: line, breakAfter: true });
+    push(true);
   }
   return lines;
 }
 
-const joinLines = (lines: ReadonlyArray<{ text: string; breakAfter: boolean }>) =>
+const linesHeight = (lines: ReadonlyArray<WrappedLine>) =>
+  lines.reduce((sum, line) => sum + line.height, 0);
+
+const joinLines = (lines: ReadonlyArray<WrappedLine>) =>
   lines
     .map((line, index) =>
       index === lines.length - 1 ? line.text : `${line.text}${line.breakAfter ? "\n" : " "}`,
     )
     .join("");
+
+/** Estimated height of one display formula, by its tallest construct. */
+function mathLineHeight(tex: string, size: number): number {
+  const rows = (tex.match(/\\\\/g)?.length ?? 0) + 1;
+  let factor = 2;
+  if (/\\(?:sqrt|overline|hat|vec|bar)|\^\{[^}]*[_^]/.test(tex)) factor = 2.3;
+  if (/\\[dt]?(?:frac|binom)/.test(tex)) {
+    const nested = /\\[dt]?frac\{[^}]*\\[dt]?frac/.test(tex) ? 1.4 : 0;
+    factor = Math.max(factor, 3.3 + nested);
+  }
+  if (BIG_OPERATOR.test(tex) && /[_^]/.test(tex)) factor = Math.max(factor, 4.4);
+  if (rows > 1) factor = Math.max(factor, 1.2 + rows * 1.55);
+  return factor * size;
+}
 
 function polyline(points: ReadonlyArray<NotePoint>): NoteStrokeJson {
   const d: number[] = [];
@@ -317,7 +405,7 @@ export function composeNotePage(
     pages.push(page);
     const lines = wrapLines(name, CONTENT_WIDTH, FONT.title);
     text(MARGIN_X, TOP, CONTENT_WIDTH, joinLines(lines), FONT.title);
-    const underline = TOP + lines.length * lineHeight(FONT.title) + 6;
+    const underline = TOP + linesHeight(lines) + 6;
     page.s.push(
       polyline([
         [MARGIN_X, underline],
@@ -339,31 +427,60 @@ export function composeNotePage(
   /** Places wrapped text, splitting it across pages by line. */
   const flow = (value: string, x: number, width: number, size: number, onFirst?: () => void) => {
     let lines = wrapLines(value, width, size);
-    const perLine = lineHeight(size);
-    ensure(Math.min(lines.length, 2) * perLine);
+    ensure(linesHeight(lines.slice(0, 2)));
     let first = true;
     while (lines.length > 0) {
-      let fit = Math.floor(remaining() / perLine);
-      if (fit < 1) {
-        startPage();
-        fit = Math.max(1, Math.floor(remaining() / perLine));
+      let fit = 0;
+      let height = 0;
+      while (fit < lines.length && height + lines[fit]!.height <= remaining()) {
+        height += lines[fit]!.height;
+        fit++;
+      }
+      if (fit === 0) {
+        if (!isFresh()) {
+          startPage();
+          continue;
+        }
+        fit = 1;
+        height = lines[0]!.height;
       }
       const chunk = lines.slice(0, fit);
       lines = lines.slice(fit);
       if (first) onFirst?.();
       first = false;
-      const top = y;
-      text(x, top, width, joinLines(chunk), size);
-      y += chunk.length * perLine;
+      text(x, y, width, joinLines(chunk), size);
+      y += height;
       if (lines.length > 0) startPage();
     }
   };
 
-  for (const block of spec.blocks) {
+  /** The least room a block needs at the top of a page, so a heading is not left alone. */
+  const leadHeight = (block: NoteBlock | undefined): number => {
+    if (block === undefined) return 0;
+    switch (block.type) {
+      case "text": {
+        const size =
+          block.style === "note" ? FONT.note : block.style === "heading" ? FONT.heading : FONT.body;
+        return linesHeight(wrapLines(block.text, CONTENT_WIDTH, size).slice(0, 2));
+      }
+      case "math":
+        return mathLineHeight(block.lines[0] ?? "", FONT.math);
+      case "table":
+        return 2 * lineHeight(FONT.cell);
+      case "diagram":
+        return DIAGRAM_HEIGHT;
+      case "space":
+        return Math.min(SPACE_HEIGHT[block.height], BOTTOM - TOP - 200);
+    }
+  };
+
+  for (const [blockIndex, block] of spec.blocks.entries()) {
     switch (block.type) {
       case "text": {
         const style = block.style ?? "body";
         if (style === "heading") {
+          const heading = linesHeight(wrapLines(block.text, CONTENT_WIDTH, FONT.heading));
+          ensure(12 + heading + BLOCK_GAP + leadHeight(spec.blocks[blockIndex + 1]));
           if (!isFresh()) y += 12;
           flow(block.text, MARGIN_X, CONTENT_WIDTH, FONT.heading);
         } else if (style === "step") {
@@ -394,22 +511,24 @@ export function composeNotePage(
         break;
       }
       case "math": {
+        // Each line is one display formula; the sheet typesets it and shrinks it to fit.
         const width = CONTENT_WIDTH - MATH_INDENT;
-        const heights = block.lines.map(
-          (line) => wrapLines(line, width, FONT.math).length * lineHeight(FONT.math),
-        );
-        ensure(heights.reduce((sum, height) => sum + height, 0));
+        const heights = block.lines.map((line) => mathLineHeight(line, FONT.math));
+        ensure(heights.slice(0, 2).reduce((sum, height) => sum + height, 0));
         block.lines.forEach((line, index) => {
           const height = heights[index]!;
           ensure(height);
-          if (line.trim() !== "") text(MARGIN_X + MATH_INDENT, y, width, line, FONT.math);
+          const tex = line.trim().replace(/^\$+|\$+$/g, "");
+          if (tex !== "") text(MARGIN_X + MATH_INDENT, y, width, `$$${tex}$$`, FONT.math);
           y += height;
         });
         break;
       }
       case "space": {
         const height = Math.min(SPACE_HEIGHT[block.height], BOTTOM - TOP - 200);
-        ensure(height);
+        // Room at the end of the content uses what is left of the page instead of a blank page.
+        const trailing = spec.blocks.slice(blockIndex + 1).every((next) => next.type === "space");
+        if (!trailing) ensure(height);
         y += Math.min(height, remaining());
         break;
       }
@@ -419,8 +538,10 @@ export function composeNotePage(
         const innerWidth = cellWidth - 2 * CELL_PAD;
         const rowHeights = block.rows.map(
           (row) =>
-            Math.max(1, ...row.map((cell) => wrapLines(cell, innerWidth, FONT.cell).length)) *
-              lineHeight(FONT.cell) +
+            Math.max(
+              lineHeight(FONT.cell),
+              ...row.map((cell) => linesHeight(wrapLines(cell, innerWidth, FONT.cell))),
+            ) +
             2 * CELL_PAD,
         );
         let segmentTop = y;

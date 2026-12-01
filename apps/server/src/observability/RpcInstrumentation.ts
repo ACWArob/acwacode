@@ -89,6 +89,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.noteSheetsGet]: "noteSheets",
   [WS_METHODS.noteSheetsSave]: "noteSheets",
   [WS_METHODS.noteSheetsSavePdf]: "noteSheets",
+  [WS_METHODS.uiSendCommand]: "ui",
+  [WS_METHODS.uiSubscribeCommands]: "ui",
   [WS_METHODS.peerLinksLink]: "peerLinks",
   [WS_METHODS.peerLinksUnlink]: "peerLinks",
   [WS_METHODS.peerLinksAnswerRequest]: "peerLinks",

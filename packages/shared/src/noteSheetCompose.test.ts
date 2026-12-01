@@ -93,15 +93,61 @@ describe("composeNotePage", () => {
     expect(number!.x).toBeLessThan(step!.x);
   });
 
-  it("puts each math line in its own box, top to bottom", () => {
+  it("puts each math line in its own display-math box, more room for taller formulas", () => {
     const [page] = compose({
       title: "Math",
-      blocks: [{ type: "math", lines: ["f(x) = x^2", "f'(x) = 2x"] }],
+      blocks: [{ type: "math", lines: ["f(x) = x^2", "f'(x) = \\frac{d}{dx} x^2", "$= 2x$", "x"] }],
     });
-    const [first, second] = page!.i.slice(1);
-    expect([first!.text, second!.text]).toEqual(["f(x) = x^2", "f'(x) = 2x"]);
+    const [first, second, third, fourth] = page!.i.slice(1);
+    expect(page!.i.slice(1).map((item) => item.text)).toEqual([
+      "$$f(x) = x^2$$",
+      "$$f'(x) = \\frac{d}{dx} x^2$$",
+      "$$= 2x$$",
+      "$$x$$",
+    ]);
     expect(first!.x).toBe(second!.x);
-    expect(second!.y).toBeGreaterThan(first!.y);
+    expect(third!.y - second!.y).toBeGreaterThan(second!.y - first!.y);
+    expect(fourth!.y - third!.y).toBe(second!.y - first!.y);
+  });
+
+  it("estimates inline LaTeX by what it shows and gives tall formulas taller lines", () => {
+    const heightOf = (text: string) => {
+      const [page] = compose({
+        title: "T",
+        blocks: [
+          { type: "text", text },
+          { type: "text", text: "end" },
+        ],
+      });
+      return page!.i[2]!.y - page!.i[1]!.y;
+    };
+    const plain = heightOf("Compare f(n) with n to the power log b of a.");
+    expect(heightOf("Compare $f(n)$ with $n^{\\log_b a}$.")).toBe(plain);
+    expect(heightOf("So $T(n) = \\frac{n}{2} + \\Theta(1)$.")).toBeGreaterThan(plain);
+    // Tighter than the old 0.6em-per-character, 1.45-line estimate (7 lines here), never under
+    // the renderer's 1.3 line height for the 6 lines a 0.5em average needs.
+    const prose = Array.from({ length: 60 }, () => "abcde").join(" ");
+    expect(heightOf(prose)).toBeLessThan(7 * 30 * 1.45 + 28);
+    expect(heightOf(prose)).toBeGreaterThanOrEqual(6 * 30 * 1.3 + 28);
+  });
+
+  it("does not start a page just for trailing answer space, nor end one with a heading", () => {
+    const filler = Array.from({ length: 18 }, (_, index) => ({
+      type: "text" as const,
+      text: `Line ${index}.`,
+    }));
+    const spaced = compose({ title: "Q", blocks: [...filler, { type: "space", height: "large" }] });
+    expect(spaced).toHaveLength(1);
+    const headed = compose({
+      title: "Q",
+      blocks: [
+        ...filler,
+        { type: "text", text: "Part B", style: "heading" },
+        ...filler.slice(0, 3),
+      ],
+    });
+    expect(headed).toHaveLength(2);
+    expect(headed[1]!.i[1]!.text).toBe("Part B");
   });
 
   it("leaves blank room for a space block", () => {
@@ -218,7 +264,11 @@ describe("composeNotePage", () => {
     expect(
       problem({
         title: "T",
-        blocks: Array.from({ length: 20 }, () => ({ type: "space", height: "large" }) as const),
+        blocks: Array.from({ length: 26 }, (_, index) =>
+          index % 2 === 0
+            ? ({ type: "space", height: "large" } as const)
+            : ({ type: "text", text: "Q" } as const),
+        ),
       }),
     ).toMatch(/over 12 pages/);
   });

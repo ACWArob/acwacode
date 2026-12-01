@@ -163,6 +163,32 @@ track record by job type, so agents learn which jobs to send. Small models still
 treat exact numbers and names in their answers as worth a quick check. Set `LOCAL_MODEL_URL` if
 LM Studio's server isn't on port 1111.
 
+### Chat with the local model
+
+You can also pick the local model in the model picker and chat with it directly. It runs on your
+Mac, reads screenshots and attached text files, and has no tools: it can't read your project, run
+commands or browse. It starts LM Studio's server and loads the model with a 16k context when you
+send the first message, and keeps the conversation trimmed to fit.
+
+1. Copy [`local-chat-acp.mjs`](../../scripts/local-chat-acp.mjs) somewhere stable.
+2. In **Settings → Providers → Add provider**, select **Show more**, then **Local ACP command**.
+3. Enter the full path to `node` (`which node`) as the executable, the script's path as the only
+   argument, and a name such as "Local chat". Add `LOCAL_MODEL_URL` or `LOCAL_MODEL` under
+   environment overrides if LM Studio isn't on port 1111 or you use another model.
+
+The picker then offers two modes:
+
+- **Gemma basic (local)** answers directly. It's free and works offline.
+- **Gemma assisted (local + planner)** asks a stronger model to split the request into a few small
+  steps, runs each step on Gemma, then has the stronger model check and write the final answer.
+  It's slower (three rounds) but more reliable. The stronger model is OpenCode's free open model
+  when `opencode` is installed, which has daily limits and may keep what you send; otherwise it
+  uses a little Claude Haiku through `claude`. Without either, it answers with Gemma alone and
+  says so. Set `ASSIST_REASONER` to `opencode` or `claude` to use only one, and
+  `ASSIST_OPENCODE_MODEL` to pick the OpenCode model.
+
+Other models loaded in LM Studio also appear, as basic chat.
+
 ## Phone access
 
 Your Mac runs the server, and your phone connects to it over [Tailscale](https://tailscale.com).

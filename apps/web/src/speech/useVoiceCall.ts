@@ -95,6 +95,15 @@ function speak(
   };
 }
 
+/** iOS and iPadOS only speak replies if speech was first started from a tap; a call starts with one. */
+function unlockSpeech() {
+  const synth = typeof window === "undefined" ? undefined : window.speechSynthesis;
+  if (!synth) return;
+  const utterance = new SpeechSynthesisUtterance(" ");
+  utterance.volume = 0;
+  synth.speak(utterance);
+}
+
 export function useVoiceCall(input: {
   readonly speech: VoiceCallSpeech;
   readonly running: boolean;
@@ -151,6 +160,7 @@ export function useVoiceCall(input: {
 
   const startCall = useStableCallback((withCouncil: boolean) => {
     if (!latest.current.speech.available || phase !== "off") return;
+    unlockSpeech();
     setCouncil(withCouncil);
     setSpoken(skipAllReplies(latest.current.messages, new Map()));
     beginTurn(withCouncil);

@@ -45,7 +45,9 @@ const Block = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("math"),
-    lines: Schema.Array(Schema.String).annotate({ description: "One equation or step per line." }),
+    lines: Schema.Array(Schema.String).annotate({
+      description: "One LaTeX equation or step per line, without $.",
+    }),
   }),
   Schema.Struct({
     type: Schema.Literal("space"),
@@ -67,7 +69,7 @@ const Block = Schema.Union([
 // and plan mode may use it, as with html_render.
 const NoteSheetAddPageTool = Tool.make(NOTE_SHEET_ADD_PAGE_TOOL_NAME, {
   description:
-    "Add a page to the user's handwriting note sheet beside this thread, laid out from blocks in agent ink. Use when the user asks to work a problem out on their sheet, show it on a page, or put questions on their notes. For questions the user will answer by hand, such as exam practice, give each question a space block and leave the answer out. Long content continues on more pages. Don't repeat the page in your reply.",
+    'Add a page to the user\'s handwriting note sheet beside this thread, laid out from blocks in agent ink. Answer in chat by default; use this only when the user\'s message asks for their sheet, a page, paper, the PDF or their notes ("hint on my sheet", "work it out on the note sheet") or to answer by hand, never just because the sheet is open. For questions the user will answer by hand, such as exam practice, give each question a space block and leave the answer out. Write math as LaTeX so it is typeset: inline in $…$ in text and table cells (e.g. $T(n) = \\Theta(n^{\\log_b a})$, $\\frac{n}{2}$). Long content continues on more pages. Don\'t repeat the page in your reply.',
   parameters: Schema.Struct({
     title: Schema.String,
     blocks: Schema.Array(Block),

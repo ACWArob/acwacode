@@ -65,8 +65,10 @@ import {
   type PaperStyle,
   paperGeometry,
   parseSheet,
+  pointerDownAction,
   pointerDraws,
   redoPage,
+  sameView,
   scaleItems,
   serializeSheet,
   sheetView,
@@ -76,14 +78,14 @@ import {
   TEXT_FONT_FAMILY,
   TEXT_LINE_HEIGHT,
   TEXT_SIZES,
-  textItemFont,
-  textItemHeight,
+  layoutTextItem,
   translateItems,
   undoPage,
   updateCurrentPage,
   upsertTextItem,
-  wrapText,
 } from "./NoteSheet.logic";
+import { approxMeasure, hasMath, type MeasureText, type RichTextLayout } from "./noteMath.logic";
+import { drawMathOps, loadNoteMathFonts, noteMathFontsSettled } from "./noteMath";
 import {
   boundsOf,
   cropRect,
@@ -97,6 +99,14 @@ import {
   strokesInLasso,
   translateStrokes,
 } from "./noteLasso.logic";
+import {
+  HIGHLIGHTER_INK,
+  isUniformInk,
+  PEN_INK,
+  SIMULATED_START_PRESSURE,
+  simulatedPressure,
+  strokeOutline,
+} from "./noteInk.logic";
 import { isHoldGesture, recognizeShape, shapeToPoints } from "./noteShapes.logic";
 import { NotePdfImportButton } from "./NotePdfImportButton";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -108,6 +118,7 @@ import { NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
 
 const HIGHLIGHTER_ALPHA = 0.35;
+const SAVE_IDLE_MS = 400;
 const EXPORT_PADDING = 48;
 const PDF_SCALE = 2;
 const HOLD_MS = 450;
@@ -134,6 +145,9 @@ const MAX_CACHED_IMAGES = 48;
 
 // Palm rejection holds for the rest of the tab's life once a pen touches any sheet.
 let penSeen = false;
+const markPenSeen = () => {
+  penSeen = true;
+};
 
 const storageKey = (threadKey: string) => `kotrai:note-sheet:v1:${threadKey}`;
 
@@ -156,61 +170,99 @@ function saveSheet(threadKey: string, sheet: NoteSheet): string | null {
   return text;
 }
 
-const mid = (a: NotePoint, b: NotePoint) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const mid = (a: { x: number; y: number }, b: { x: number; y: number }) => ({
+  x: (a.x + b.x) / 2,
+  y: (a.y + b.y) / 2,
+});
 
-/** The smoothed curve around point k (1 <= k <= n-2); defined once point k+1 exists. */
-function drawSegment(ctx: CanvasRenderingContext2D, stroke: NoteStroke, k: number): void {
-  const points = stroke.points;
-  const start = k === 1 ? points[0]! : mid(points[k - 1]!, points[k]!);
-  const end = mid(points[k]!, points[k + 1]!);
-  ctx.lineWidth = strokeWidthAt(stroke, points[k]!.p);
-  ctx.beginPath();
-  ctx.moveTo(start.x, start.y);
-  ctx.quadraticCurveTo(points[k]!.x, points[k]!.y, end.x, end.y);
-  ctx.stroke();
+/** A closed outline smoothed with quadratic curves through the midpoints of its vertices. */
+function outlinePath(flat: ReadonlyArray<number>): Path2D {
+  const path = new Path2D();
+  const count = flat.length / 2;
+  if (count < 3) return path;
+  const at = (index: number) => {
+    const k = (index % count) * 2;
+    return { x: flat[k]!, y: flat[k + 1]! };
+  };
+  const start = mid(at(0), at(1));
+  path.moveTo(start.x, start.y);
+  for (let index = 1; index <= count; index++) {
+    const control = at(index);
+    const end = mid(control, at(index + 1));
+    path.quadraticCurveTo(control.x, control.y, end.x, end.y);
+  }
+  path.closePath();
+  return path;
 }
 
-function drawDot(ctx: CanvasRenderingContext2D, stroke: NoteStroke): void {
-  const point = stroke.points[0]!;
-  ctx.beginPath();
-  ctx.arc(point.x, point.y, strokeWidthAt(stroke, point.p) / 2, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function prepare(ctx: CanvasRenderingContext2D, stroke: NoteStroke): void {
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
-  ctx.strokeStyle = stroke.color;
-  ctx.fillStyle = stroke.color;
-}
-
-function drawStroke(ctx: CanvasRenderingContext2D, stroke: NoteStroke): void {
-  const points = stroke.points;
+/** The smoothed centreline of a uniform stroke, stroked at one width. */
+function centrelinePath(points: ReadonlyArray<NotePoint>): Path2D {
+  const path = new Path2D();
   const last = points.length - 1;
-  ctx.save();
-  prepare(ctx, stroke);
+  path.moveTo(points[0]!.x, points[0]!.y);
+  for (let k = 1; k < last; k++) {
+    const end = mid(points[k]!, points[k + 1]!);
+    path.quadraticCurveTo(points[k]!.x, points[k]!.y, end.x, end.y);
+  }
+  path.lineTo(points[last]!.x + (last === 0 ? 0.01 : 0), points[last]!.y);
+  return path;
+}
+
+interface InkShape {
+  readonly path: Path2D;
+  /** Null for a filled outline; otherwise the line width the centreline is stroked at. */
+  readonly lineWidth: number | null;
+}
+
+/**
+ * Pen strokes with varying pressure fill a tapered outline; uniform ones (line tool, snapped
+ * shapes, agent pages) stay crisp lines; highlighters fill a smoothed, even outline.
+ */
+function inkShape(stroke: NoteStroke): InkShape {
   if (stroke.tool === "highlighter") {
-    // One path stroked once, so overlapping parts of the stroke do not darken.
-    ctx.globalAlpha = HIGHLIGHTER_ALPHA;
-    ctx.lineWidth = stroke.width;
-    ctx.beginPath();
-    ctx.moveTo(points[0]!.x, points[0]!.y);
-    for (let k = 1; k < last; k++) {
-      const end = mid(points[k]!, points[k + 1]!);
-      ctx.quadraticCurveTo(points[k]!.x, points[k]!.y, end.x, end.y);
-    }
-    ctx.lineTo(points[last]!.x + (last === 0 ? 0.01 : 0), points[last]!.y);
-    ctx.stroke();
-  } else if (last === 0) {
-    drawDot(ctx, stroke);
+    return {
+      path: outlinePath(strokeOutline(stroke.points, { size: stroke.width, ...HIGHLIGHTER_INK })),
+      lineWidth: null,
+    };
+  }
+  if (isUniformInk(stroke.points)) {
+    return {
+      path: centrelinePath(stroke.points),
+      lineWidth: strokeWidthAt(stroke, stroke.points[0]!.p),
+    };
+  }
+  return {
+    path: outlinePath(strokeOutline(stroke.points, { size: stroke.width, ...PEN_INK })),
+    lineWidth: null,
+  };
+}
+
+// Committed strokes are immutable, so their outlines are built once per stroke object.
+const inkShapes = new WeakMap<NoteStroke, InkShape>();
+
+function cachedInkShape(stroke: NoteStroke): InkShape {
+  const cached = inkShapes.get(stroke);
+  if (cached) return cached;
+  const shape = inkShape(stroke);
+  inkShapes.set(stroke, shape);
+  return shape;
+}
+
+/** `live` strokes are still growing, so their outline is rebuilt instead of cached. */
+function drawStroke(ctx: CanvasRenderingContext2D, stroke: NoteStroke, live = false): void {
+  const shape = live ? inkShape(stroke) : cachedInkShape(stroke);
+  ctx.save();
+  ctx.fillStyle = stroke.color;
+  ctx.strokeStyle = stroke.color;
+  // A live highlighter is shown through its canvas's opacity instead.
+  if (stroke.tool === "highlighter" && !live) ctx.globalAlpha = HIGHLIGHTER_ALPHA;
+  if (shape.lineWidth === null) {
+    ctx.fill(shape.path);
   } else {
-    for (let k = 1; k < last; k++) drawSegment(ctx, stroke, k);
-    const start = last === 1 ? points[0]! : mid(points[last - 1]!, points[last]!);
-    ctx.lineWidth = strokeWidthAt(stroke, points[last]!.p);
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.lineTo(points[last]!.x, points[last]!.y);
-    ctx.stroke();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.lineWidth = shape.lineWidth;
+    ctx.stroke(shape.path);
   }
   ctx.restore();
 }
@@ -273,23 +325,39 @@ function canvasContext(canvas: HTMLCanvasElement | null, scale: number) {
 }
 
 let measureContext: CanvasRenderingContext2D | null = null;
-const wrappedLines = new WeakMap<NoteTextItem, string[]>();
 
-/** A text item's wrapped lines; cached per item, since items are immutable. */
-function textLines(item: NoteTextItem): string[] {
-  const cached = wrappedLines.get(item);
-  if (cached) return cached;
+const canvasMeasure: MeasureText = (text, font) => {
   measureContext ??= document.createElement("canvas").getContext("2d");
   const ctx = measureContext;
-  let lines: string[];
-  if (ctx) {
-    ctx.font = textItemFont(item.size);
-    lines = wrapText(item.text, item.width, (text) => ctx.measureText(text).width);
-  } else {
-    lines = item.text.split("\n");
+  if (!ctx) return approxMeasure(text, font);
+  if (ctx.font !== font) ctx.font = font;
+  return ctx.measureText(text).width;
+};
+
+const MAX_CACHED_LAYOUTS = 600;
+// Keyed by size, width and text, so moved and re-synced copies of an item reuse the layout.
+const textLayouts = new Map<string, RichTextLayout>();
+
+/** A text item's layout with real canvas widths; cleared once the math fonts change metrics. */
+function textLayout(item: NoteTextItem): RichTextLayout {
+  const key = `${item.size}|${item.width}|${item.text}`;
+  const cached = textLayouts.get(key);
+  if (cached) return cached;
+  const layout = layoutTextItem(item, canvasMeasure);
+  textLayouts.set(key, layout);
+  if (textLayouts.size > MAX_CACHED_LAYOUTS) {
+    textLayouts.delete(textLayouts.keys().next().value as string);
   }
-  wrappedLines.set(item, lines);
-  return lines;
+  return layout;
+}
+
+const pageHasMath = (items: PageItems) =>
+  items.some((item) => item.kind === "text" && hasMath(item.text));
+
+/** Loads the math fonts when a page first needs them; null when there is nothing to wait for. */
+function mathFontsFor(items: PageItems): Promise<void> | null {
+  if (noteMathFontsSettled() || !pageHasMath(items)) return null;
+  return loadNoteMathFonts().then(() => textLayouts.clear());
 }
 
 const itemRect = (item: NoteItem): ItemRect => ({
@@ -297,7 +365,7 @@ const itemRect = (item: NoteItem): ItemRect => ({
   x: item.x,
   y: item.y,
   width: item.width,
-  height: item.kind === "text" ? textItemHeight(textLines(item).length, item.size) : item.height,
+  height: item.kind === "text" ? textLayout(item).height : item.height,
 });
 
 const itemRects = (items: PageItems): ItemRect[] => items.map(itemRect);
@@ -339,23 +407,15 @@ function drawBackground(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap): voi
 }
 
 function drawTextItem(ctx: CanvasRenderingContext2D, item: NoteTextItem): void {
-  const lines = textLines(item);
-  const lineHeight = item.size * TEXT_LINE_HEIGHT;
-  ctx.save();
-  ctx.font = textItemFont(item.size);
-  ctx.fillStyle = item.color;
-  ctx.textBaseline = "middle";
-  lines.forEach((line, k) => ctx.fillText(line, item.x, item.y + lineHeight * (k + 0.5)));
+  const layout = textLayout(item);
+  drawMathOps(ctx, layout.ops, item.x, item.y, item.color);
   if (item.author === "agent") {
+    ctx.save();
+    ctx.fillStyle = item.color;
     ctx.globalAlpha = 0.55;
-    ctx.fillRect(
-      item.x - AGENT_MARK_GAP,
-      item.y,
-      AGENT_MARK_WIDTH,
-      textItemHeight(lines.length, item.size),
-    );
+    ctx.fillRect(item.x - AGENT_MARK_GAP, item.y, AGENT_MARK_WIDTH, layout.height);
+    ctx.restore();
   }
-  ctx.restore();
 }
 
 interface DrawablePage extends PageContent {
@@ -439,6 +499,7 @@ async function renderPage(
   region: PageRegion,
 ): Promise<HTMLCanvasElement> {
   const images = new Map<string, HTMLImageElement | null>();
+  await mathFontsFor(page.items);
   await Promise.all(
     page.items.flatMap((item) =>
       item.kind === "image"
@@ -567,7 +628,9 @@ interface DrawGesture {
   kind: "draw";
   pointerId: number;
   stroke: LiveStroke;
-  drawn: number;
+  /** Mouse and finger have no pressure, so it is simulated from speed and stored in the points. */
+  simulate: boolean;
+  lastTime: number;
   samples: Array<{ x: number; y: number; t: number }>;
   /** Where the pending shape-snap timer was armed; null when none is pending. */
   holdAnchor: NotePoint | null;
@@ -666,6 +729,8 @@ export function NoteSheetPanel(props: {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scaleRef = useRef(1);
   const gestureRef = useRef<Gesture | null>(null);
+  const gesturePointerTypeRef = useRef("");
+  const saveTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const selectionRef = useRef<Selection | null>(null);
@@ -707,6 +772,10 @@ export function NoteSheetPanel(props: {
       paintPage(inkRef.current, scaleRef.current, sheetRef.current, shown, background);
     paint(null);
     const page = currentPage(sheetRef.current);
+    // One repaint once math fonts arrive; a newer redraw supersedes it.
+    void mathFontsFor(page.items)?.then(() => {
+      if (paintTokenRef.current === token) redrawInk(paintView);
+    });
     const pendingImages = page.items.flatMap((item) =>
       item.kind === "image" && !readyImage(item.src) ? [loadImage(item.src)] : [],
     );
@@ -753,6 +822,26 @@ export function NoteSheetPanel(props: {
     return observeResize(scroller, resize);
   }, []);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iPadOS starts text selection and the magnifier from touch events that pointer handlers cannot cancel; only non-passive native listeners can
+  useEffect(() => {
+    const root = rootRef.current;
+    const canvas = liveRef.current;
+    if (!root || !canvas) return;
+    const cancel = (event: Event) => event.preventDefault();
+    const cancelSelection = (event: Event) => {
+      if (!(event.target instanceof HTMLTextAreaElement)) event.preventDefault();
+    };
+    const options = { passive: false } as const;
+    canvas.addEventListener("touchstart", cancel, options);
+    canvas.addEventListener("touchmove", cancel, options);
+    root.addEventListener("selectstart", cancelSelection);
+    return () => {
+      canvas.removeEventListener("touchstart", cancel);
+      canvas.removeEventListener("touchmove", cancel);
+      root.removeEventListener("selectstart", cancelSelection);
+    };
+  }, []);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the module-level PDF background cache which thread's project the background paths are relative to
   useEffect(() => {
     setNotePdfContext(props.threadRef);
@@ -783,17 +872,61 @@ export function NoteSheetPanel(props: {
     [threadKey],
   );
 
-  const commit = (next: NoteSheet, redraw: boolean) => {
+  const writeSheet = () => {
+    const text = saveSheet(threadKey, sheetRef.current);
+    setSerialized(text);
+    return text;
+  };
+
+  /** Writes a save that ink deferred; undefined when nothing was pending. */
+  const flushSave = (): string | null | undefined => {
+    if (saveTimerRef.current === null) return undefined;
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    return writeSheet();
+  };
+
+  /**
+   * `deferSave` (strokes and erasing) leaves serializing, storage and sync until the pen has
+   * rested, so quick strokes do not wait on them; sync takes a pending save before it reloads.
+   */
+  const commit = (next: NoteSheet, redraw: boolean, deferSave = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
     if (selectionRef.current) setSelection(null);
     sheetRef.current = next;
-    setView(sheetView(next));
-    setSerialized(saveSheet(threadKey, next));
+    const nextView = sheetView(next);
+    setView((current) => (sameView(current, nextView) ? current : nextView));
+    if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    if (deferSave) {
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        writeSheet();
+      }, SAVE_IDLE_MS);
+    } else {
+      writeSheet();
+    }
     if (!redraw) return;
     redrawInk();
     if (next.current !== previous.current && scrollerRef.current) scrollerRef.current.scrollTop = 0;
   };
+
+  const flushOnHide = useEffectEvent(() => void flushSave());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a deferred ink save to storage when the page hides or the panel closes
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushOnHide();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushOnHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushOnHide);
+      flushOnHide();
+    };
+  }, []);
 
   /** Drops an in-progress gesture whose page indexes a remote document just invalidated. */
   const abandonGesture = () => {
@@ -814,6 +947,7 @@ export function NoteSheetPanel(props: {
     threadRef: props.threadRef,
     threadKey,
     serialized,
+    takePendingDocument: flushSave,
     onRemoteDocument: (document) => {
       const remote = parseSheet(document);
       if (!remote) return;
@@ -897,7 +1031,7 @@ export function NoteSheetPanel(props: {
     const ctx = context(liveRef.current);
     if (!ctx) return;
     ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-    drawStroke(ctx, stroke);
+    drawStroke(ctx, stroke, true);
   };
 
   /** Fires once the pen has rested; a recognised shape replaces the live stroke. */
@@ -1069,11 +1203,28 @@ export function NoteSheetPanel(props: {
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (gestureRef.current) return;
-    if (event.pointerType === "pen") penSeen = true;
+    if (event.pointerType === "pen") markPenSeen();
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    const active = gestureRef.current;
+    if (active) {
+      const action = pointerDownAction(
+        { pointerId: active.pointerId, pointerType: gesturePointerTypeRef.current },
+        event.pointerType,
+        event.pointerId,
+      );
+      if (action === "ignore") return;
+      // Before the first pen touch a resting palm draws; the pen's arrival shows it was a palm.
+      if (event.pointerType === "pen" && gesturePointerTypeRef.current === "touch") {
+        abandonGesture();
+      } else {
+        // The last stroke's pointerup was lost, or a palm is holding a scroll: finish it first.
+        endGesture(active, null, false);
+      }
+    }
+    gesturePointerTypeRef.current = event.pointerType;
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
+    window.getSelection()?.removeAllRanges();
     // Lets a paste reach the sheet after drawing, without taking focus from the composer.
     if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
     if (!pointerDraws(event.pointerType, penSeen)) {
@@ -1108,12 +1259,13 @@ export function NoteSheetPanel(props: {
       return;
     }
     const highlighter = tool === "highlighter";
+    const simulate = tool === "pen" && event.pointerType !== "pen";
     const stroke = {
       tool: highlighter ? "highlighter" : "pen",
       color: (highlighter ? HIGHLIGHTER_COLORS : NOTE_COLORS)[colorIndex] ?? NOTE_COLORS[0],
       width:
         (NOTE_WIDTHS[widthIndex] ?? NOTE_WIDTHS[1]) * (highlighter ? HIGHLIGHTER_WIDTH_FACTOR : 1),
-      points: [point],
+      points: [simulate ? { ...point, p: SIMULATED_START_PRESSURE } : point],
     } satisfies NoteStroke;
     const live = liveRef.current!;
     live.style.opacity = highlighter ? String(HIGHLIGHTER_ALPHA) : "1";
@@ -1128,16 +1280,13 @@ export function NoteSheetPanel(props: {
       kind: "draw",
       pointerId: event.pointerId,
       stroke,
-      drawn: 0,
+      simulate,
+      lastTime: event.timeStamp,
       samples: [{ x: point.x, y: point.y, t: event.timeStamp }],
       holdAnchor: null,
       shaped: false,
     };
-    const ctx = context(live);
-    if (!ctx) return;
-    ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-    prepare(ctx, stroke);
-    drawDot(ctx, stroke);
+    paintLive(stroke);
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -1193,29 +1342,45 @@ export function NoteSheetPanel(props: {
     const points = gesture.stroke.points;
     const pen = gesture.stroke.tool === "pen";
     for (const entry of events) {
-      const point = toPoint(entry);
+      const raw = toPoint(entry);
       const last = points.at(-1)!;
-      if (Math.abs(point.x - last.x) + Math.abs(point.y - last.y) >= 0.5) points.push(point);
-      if (pen) gesture.samples.push({ x: point.x, y: point.y, t: entry.timeStamp });
+      if (Math.abs(raw.x - last.x) + Math.abs(raw.y - last.y) >= 0.5) {
+        const p = gesture.simulate
+          ? simulatedPressure({ ...last, t: gesture.lastTime }, { ...raw, t: entry.timeStamp })
+          : raw.p;
+        points.push({ ...raw, p });
+        gesture.lastTime = entry.timeStamp;
+      }
+      if (pen) gesture.samples.push({ x: raw.x, y: raw.y, t: entry.timeStamp });
     }
     if (pen) armHoldTimer(gesture);
-    const ctx = context(liveRef.current);
-    if (!ctx) return;
-    prepare(ctx, gesture.stroke);
-    for (let k = gesture.drawn + 1; k <= points.length - 2; k++)
-      drawSegment(ctx, gesture.stroke, k);
-    gesture.drawn = Math.max(gesture.drawn, points.length - 2);
+    paintLive(gesture.stroke);
   };
 
   const finishGesture = (event: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
     const gesture = gestureRef.current;
+    // Another pointer's up or cancel (a palm) never ends this gesture.
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    endGesture(gesture, toPoint(event.nativeEvent), cancelled);
+    // Safari can still leave a highlight from a stroke that crossed the toolbar; clear it.
+    const selected = window.getSelection();
+    if (
+      selected &&
+      !selected.isCollapsed &&
+      !(document.activeElement instanceof HTMLTextAreaElement)
+    ) {
+      selected.removeAllRanges();
+    }
+  };
+
+  /** Ends a gesture; `end` is null when a newer pointer forced it, which never opens a text box. */
+  const endGesture = (gesture: Gesture, end: NotePoint | null, cancelled: boolean) => {
     gestureRef.current = null;
     stopHoldTimer();
     if (gesture.kind === "text") {
-      const end = toPoint(event.nativeEvent);
+      if (end === null || cancelled) return;
       const moved = Math.hypot(end.x - gesture.start.x, end.y - gesture.start.y);
-      if (!cancelled && moved <= TAP_DISTANCE) startEditing(gesture.start);
+      if (moved <= TAP_DISTANCE) startEditing(gesture.start);
       return;
     }
     if (gesture.kind === "transform") {
@@ -1242,13 +1407,15 @@ export function NoteSheetPanel(props: {
         commit(
           updateCurrentPage(sheetRef.current, (page) => editPage(page, gesture.strokes)),
           false,
+          true,
         );
       }
       return;
     }
     if (gesture.kind !== "draw" && gesture.kind !== "line") return;
     clearLive();
-    if (cancelled) return;
+    // iPadOS can cancel the pen mid-stroke (a system gesture); keep the ink drawn so far.
+    if (cancelled && gesture.stroke.points.length < 2) return;
     if (gesture.kind === "line") {
       const [from, to] = gesture.stroke.points;
       if (!from || !to || Math.hypot(to.x - from.x, to.y - from.y) < 2) return;
@@ -1262,6 +1429,7 @@ export function NoteSheetPanel(props: {
         editPage(page, [...page.strokes, gesture.stroke]),
       ),
       hasText,
+      true,
     );
   };
 
@@ -1540,7 +1708,7 @@ export function NoteSheetPanel(props: {
     <div
       ref={rootRef}
       tabIndex={-1}
-      className="flex h-full min-h-0 flex-col bg-background outline-none"
+      className="flex h-full min-h-0 flex-col bg-background outline-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
       onPaste={onPaste}
     >
       <NoteSheetToolbar
@@ -1571,7 +1739,10 @@ export function NoteSheetPanel(props: {
           if (file) insertImage(file);
         }}
       />
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted">
+      <div
+        ref={scrollerRef}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
+      >
         <div ref={pageRef} className="@container relative bg-white">
           <canvas ref={inkRef} className="absolute inset-0 size-full" />
           <canvas
@@ -1592,7 +1763,7 @@ export function NoteSheetPanel(props: {
               defaultValue={editing.text}
               rows={1}
               maxLength={MAX_TEXT_CHARS}
-              className="absolute z-10 resize-none overflow-hidden rounded-sm border-0 bg-transparent p-0 outline-1 outline-primary outline-dashed [overflow-wrap:anywhere]"
+              className="absolute z-10 resize-none overflow-hidden rounded-sm border-0 bg-transparent p-0 outline-1 outline-primary outline-dashed select-text [-webkit-user-select:text] [overflow-wrap:anywhere]"
               style={{
                 left: percent(editing.x, PAGE_WIDTH),
                 top: percent(editing.y, PAGE_HEIGHT),

@@ -9,6 +9,7 @@ import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOver
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import { useNoteSheetAgentPages } from "./notes/noteSheetAgentPages";
+import { useRemoteUiCommands } from "../speech/remoteUiCommands";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   announcedRun,
@@ -565,6 +566,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
   useNoteSheetAgentPages(routeThreadDetailRef, serverProjection !== null, serverVisibleTurnItems);
+  useRemoteUiCommands(routeThreadDetailRef);
   const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
   const threadHistoryControls = (() => {
     if (routeThreadDetailRef === null || !shouldShowLoadEarlierControl(serverThreadHistory)) {

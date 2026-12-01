@@ -15,6 +15,7 @@ const CHUNK_CHARS = 36000; // ~9k tokens, leaves room for the task and answer in
 const MAX_INPUT_CHARS = 400000;
 const LOG_DIR = `${NodeOS.homedir()}/.kotrai-local`;
 const LOG = `${LOG_DIR}/jobs.jsonl`;
+const RESULTS_DIR = `${LOG_DIR}/results`;
 const KINDS = ["summarize", "search", "extract", "classify", "vision", "draft", "rewrite", "other"];
 
 const SYSTEM = `You are a small local model helping a bigger AI agent save credits.
@@ -31,7 +32,7 @@ const ASK = {
     "summarizing or searching long logs, files, transcripts, pages; reading screenshots; classifying, tagging, " +
     "extracting fields; rewrites and first drafts. Weak at: code changes, multi-step reasoning, security, final calls. " +
     "Give explicit instructions and the output format. Use wait:false to run it in the background and keep working, " +
-    "then collect with local_result. 'ESCALATE: ...' means do it yourself.",
+    "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself.",
   inputSchema: {
     type: "object",
     properties: {
@@ -207,6 +208,10 @@ function startJob(args) {
       job.status = "failed";
     }
     job.secs = Math.round((Date.now() - started) / 1000);
+    // Kept on disk so a later turn, served by a new process, can still collect the answer.
+    await NodeFSP.mkdir(RESULTS_DIR, { recursive: true })
+      .then(() => NodeFSP.writeFile(`${RESULTS_DIR}/${jobId}.json`, JSON.stringify(job)))
+      .catch(() => {});
     await log({
       id: jobId,
       kind: args.kind ?? "other",
@@ -258,11 +263,20 @@ async function handle(msg) {
         verdict,
         ...(note ? { note: String(note).slice(0, 200) } : {}),
       }).catch(() => {});
-    const job = jobs.get(jobId);
+    const job =
+      jobs.get(jobId) ??
+      (/^[0-9a-f]{8}$/.test(String(jobId))
+        ? await NodeFSP.readFile(`${RESULTS_DIR}/${jobId}.json`, "utf8").then(
+            JSON.parse,
+            () => undefined,
+          )
+        : undefined);
     if (!job)
       return text(
         id,
-        verdict ? `Rated ${jobId} ${verdict}.` : `No job ${jobId} in this session.`,
+        verdict
+          ? `Rated ${jobId} ${verdict}.`
+          : `No finished job ${jobId}. It may still be running in another session or was lost; do it yourself.`,
         !verdict,
       );
     if (job.status === "running")

@@ -1,10 +1,7 @@
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
-import { openNoteSheet } from "../components/chat/ComposerNotesButton";
-import { runNoteSheetCommand } from "../components/notes/noteSheetCommands";
 import { toastManager } from "../components/ui/toast";
-import { rightPanelHostRef, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { routeSpokenViewCommand } from "./remoteUiCommands";
 import { matchVoiceCommand } from "./voiceCommands.logic";
 
 type ComposerVoiceCommandContext = {
@@ -20,11 +17,6 @@ export function composerVoiceCommand(transcript: string, context: ComposerVoiceC
   const match = matchVoiceCommand(transcript);
   if (!match) return null;
   const { command, feedback } = match;
-  const notesOpen = () =>
-    selectActiveRightPanel(
-      useRightPanelStore.getState().byThreadKey,
-      rightPanelHostRef(context.threadRef),
-    ) === "notes";
   const sendAfterRender = () => {
     // The replaced draft reaches the send path's state on the next commit.
     window.setTimeout(context.send, 0);
@@ -43,17 +35,11 @@ export function composerVoiceCommand(transcript: string, context: ComposerVoiceC
         if (!helpers.undoLastDictation()) title = "Nothing to clear";
         break;
       case "open-notes":
-        if (!notesOpen()) openNoteSheet(context.threadRef);
-        break;
       case "close-notes":
-        if (notesOpen()) useRightPanelStore.getState().toggle(context.threadRef, "notes");
+        title = routeSpokenViewCommand(context.threadRef, command.kind);
         break;
       case "sheet":
-        if (!runNoteSheetCommand(scopedThreadKey(context.threadRef), command.command)) {
-          // No open sheet to act on: open one and leave the command there.
-          if (!notesOpen()) openNoteSheet(context.threadRef);
-          title = "Notes";
-        }
+        title = routeSpokenViewCommand(context.threadRef, command.command);
         break;
       case "message": {
         const draft = context.readDraft().trimEnd();
