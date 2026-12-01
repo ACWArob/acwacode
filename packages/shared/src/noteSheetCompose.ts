@@ -29,6 +29,11 @@ const MAX_PAGE_ITEMS = 200;
 type NoteTextStyle = "heading" | "body" | "step" | "note";
 type NoteSpaceHeight = "small" | "medium" | "large";
 type NotePoint = readonly [x: number, y: number];
+// A plain number array, not a tuple: Gemini rejects tool schemas whose arrays have no `items`.
+type SpecPoint = ReadonlyArray<number>;
+const isPair = (point: SpecPoint) => point.length === 2;
+const px = (point: SpecPoint) => point[0] ?? 0;
+const py = (point: SpecPoint) => point[1] ?? 0;
 
 type NoteDiagramShape =
   | {
@@ -48,17 +53,17 @@ type NoteDiagramShape =
     }
   | {
       readonly type: "arrow";
-      readonly from: NotePoint;
-      readonly to: NotePoint;
+      readonly from: SpecPoint;
+      readonly to: SpecPoint;
       readonly label?: string | undefined;
     }
-  | { readonly type: "line"; readonly from: NotePoint; readonly to: NotePoint }
+  | { readonly type: "line"; readonly from: SpecPoint; readonly to: SpecPoint }
   | {
       readonly type: "axes";
       readonly xLabel?: string | undefined;
       readonly yLabel?: string | undefined;
     }
-  | { readonly type: "points"; readonly points: ReadonlyArray<NotePoint> };
+  | { readonly type: "points"; readonly points: ReadonlyArray<SpecPoint> };
 
 type NoteBlock =
   | { readonly type: "text"; readonly text: string; readonly style?: NoteTextStyle | undefined }
@@ -347,6 +352,13 @@ function specProblem(spec: NotePageSpec): string | null {
           if (shape.type === "points" && shape.points.length > NOTE_COMPOSE_MAX_POINTS) {
             return `${at} has a points shape over ${NOTE_COMPOSE_MAX_POINTS} points.`;
           }
+          const pairs =
+            shape.type === "points"
+              ? shape.points
+              : shape.type === "arrow" || shape.type === "line"
+                ? [shape.from, shape.to]
+                : [];
+          if (!pairs.every(isPair)) return `${at} has a point that is not [x, y].`;
           const labels =
             shape.type === "axes"
               ? [shape.xLabel, shape.yLabel]
@@ -645,8 +657,8 @@ export function composeNotePage(
               break;
             }
             case "arrow": {
-              const from: NotePoint = [sx(shape.from[0]), sy(shape.from[1])];
-              const to: NotePoint = [sx(shape.to[0]), sy(shape.to[1])];
+              const from: NotePoint = [sx(px(shape.from)), sy(py(shape.from))];
+              const to: NotePoint = [sx(px(shape.to)), sy(py(shape.to))];
               page.s.push(...arrowStrokes(from, to));
               label(shape.label, (from[0] + to[0]) / 2, (from[1] + to[1]) / 2 - 24);
               break;
@@ -654,8 +666,8 @@ export function composeNotePage(
             case "line":
               page.s.push(
                 polyline([
-                  [sx(shape.from[0]), sy(shape.from[1])],
-                  [sx(shape.to[0]), sy(shape.to[1])],
+                  [sx(px(shape.from)), sy(py(shape.from))],
+                  [sx(px(shape.to)), sy(py(shape.to))],
                 ]),
               );
               break;
@@ -676,8 +688,8 @@ export function composeNotePage(
               break;
             }
             case "points":
-              for (const [x, value] of shape.points) {
-                page.s.push(polyline(circlePoints(sx(x), sy(value), POINT_RADIUS)));
+              for (const point of shape.points) {
+                page.s.push(polyline(circlePoints(sx(px(point)), sy(py(point)), POINT_RADIUS)));
               }
               break;
           }

@@ -135,6 +135,33 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 
+const arraysWithoutItems = (schema: unknown, path: string): ReadonlyArray<string> => {
+  if (Array.isArray(schema)) {
+    return schema.flatMap((child, index) => arraysWithoutItems(child, `${path}[${index}]`));
+  }
+  if (typeof schema !== "object" || schema === null) return [];
+  const node = schema as Record<string, unknown>;
+  const here =
+    node["type"] === "array" && (typeof node["items"] !== "object" || node["items"] === null)
+      ? [path]
+      : [];
+  return [
+    ...here,
+    ...Object.entries(node).flatMap(([key, child]) => arraysWithoutItems(child, `${path}.${key}`)),
+  ];
+};
+
+// Gemini rejects the whole request, every tool included, when one array schema lacks `items`
+// (a tuple does), so a single tool can break every Antigravity turn.
+it.effect("every array in a tool's input schema declares its items", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    expect(
+      mcp.tools.flatMap(({ tool }) => arraysWithoutItems(tool.inputSchema, tool.name)),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
 // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
 // needs the agent-context-increase label. Lower the values when the text shrinks.
 it.effect("agent context matches the committed budget", () =>

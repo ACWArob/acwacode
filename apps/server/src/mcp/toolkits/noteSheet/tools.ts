@@ -8,7 +8,8 @@ import * as NoteSheets from "../../../noteSheets/NoteSheets.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-const Point = Schema.Tuple([Schema.Finite, Schema.Finite]);
+// [x, y] as a plain array: a tuple's JSON Schema has no `items`, which Gemini rejects for the whole tool list.
+const Point = Schema.Array(Schema.Finite).annotate({ description: "[x, y]" });
 const Label = Schema.optional(Schema.String);
 
 const Shape = Schema.Union([
