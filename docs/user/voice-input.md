@@ -112,6 +112,8 @@ Voice commands**.
 - **send** or **send it** sends the draft; **clear** or **scratch that** removes the text you
   just dictated.
 - **open notes** or **start study mode** opens the note sheet; **close notes** hides it.
+- **focus mode** hides the sidebar and top bar on this device; **exit focus mode** brings them
+  back.
 - **next page**, **previous page** (or **page back**), **new page**, **undo**, **redo**,
   **ask about this page**, and **save PDF** act on the open note sheet.
 - Study requests are sent to the agent as a message: **give me an example**, **work it out**,

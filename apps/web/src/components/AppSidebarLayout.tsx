@@ -66,6 +66,12 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
+import {
+  setStudyFocusMode,
+  studyFocusModeAvailableHere,
+  toggleStudyFocusMode,
+  useStudyFocusModeActive,
+} from "../studyFocusMode";
 
 const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 
@@ -222,6 +228,23 @@ function registerPullRequestsEscapeCommand(router: AnyRouter): () => void {
   );
 }
 
+function registerStudyFocusModeCommand(router: AnyRouter): () => void {
+  return registerCommands(
+    {
+      "focusMode.toggle": (event) => {
+        if (!studyFocusModeAvailableHere()) return false;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat) toggleStudyFocusMode();
+      },
+    },
+    {
+      when: (event) => !isKeybindingCaptureTarget(event),
+      context: () => readRoutePanelsOpen(router),
+    },
+  );
+}
+
 const MODIFIER_KEYS = new Set(["Alt", "Control", "Meta", "Shift"]);
 
 // A held key undoes once. Module state: undoing an archive navigates, and the
@@ -304,6 +327,7 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
     registerNavigationHistoryCommands(router),
     registerWorkspaceFocusCommands(router),
     registerPullRequestsEscapeCommand(router),
+    registerStudyFocusModeCommand(router),
     registerMenuAction("open-settings", () => {
       if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
         void router.navigate({ to: "/settings" });
@@ -314,11 +338,24 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+function SidebarControl({
+  showSidebar,
+  studyFocusMode = false,
+}: {
+  readonly showSidebar: boolean;
+  /** Focus mode hides the trigger; its shortcut leaves focus mode and shows the sidebar. */
+  readonly studyFocusMode?: boolean;
+}) {
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const { toggleSidebar } = useSidebar();
+  const { toggleSidebar: toggleSidebarState, setOpen } = useSidebar();
+  const toggleSidebar = studyFocusMode
+    ? () => {
+        setStudyFocusMode(false);
+        setOpen(true);
+      }
+    : toggleSidebarState;
   const mobileSidebarSheetMounted = useMobileSidebarSheetMounted();
   const isSidebarVisible = useSidebarVisibility();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -386,7 +423,7 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       className={cn("flex shrink-0 items-center", mobileSidebarSheetMounted && "hidden")}
       data-sidebar-control=""
     >
-      {showSidebar ? (
+      {showSidebar && !studyFocusMode ? (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -426,6 +463,7 @@ export function AppSidebarLayout({
   const panelAnimationsSuppressed = usePanelNavigationSuppression(pathname);
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
+  const studyFocusMode = useStudyFocusModeActive() && showSidebar;
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
@@ -455,6 +493,15 @@ export function AppSidebarLayout({
     // The sidebar toggle lives in the top bar, so headers no longer clear a floating control.
     "--workspace-titlebar-content-left": "var(--workspace-gutter-start)",
     ...windowControlsInsetStyle,
+    // Without the top bar, fixed header controls move up and headers clear the traffic lights.
+    ...(studyFocusMode
+      ? {
+          "--workspace-controls-top": "env(titlebar-area-y, 0px)",
+          ...(isMacosDesktop && !isWindowFullscreen
+            ? { "--workspace-titlebar-content-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
+            : {}),
+        }
+      : {}),
   } as CSSProperties;
 
   return (
@@ -463,9 +510,13 @@ export function AppSidebarLayout({
         className="h-dvh! min-h-0! flex-col"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
+        forceCollapsed={studyFocusMode}
+        data-study-focus-mode={studyFocusMode ? "" : undefined}
         style={sidebarProviderStyle}
       >
-        {showSidebar ? <TopBar leading={<SidebarControl showSidebar />} /> : null}
+        {showSidebar && !studyFocusMode ? (
+          <TopBar leading={<SidebarControl showSidebar />} />
+        ) : null}
         <div className="flex min-h-0 min-w-0 flex-1">
           {showSidebar ? (
             <>
@@ -498,6 +549,7 @@ export function AppSidebarLayout({
         </div>
         <BackgroundThreadAnnouncer />
         {showSidebar ? null : <SidebarControl showSidebar={false} />}
+        {studyFocusMode ? <SidebarControl showSidebar studyFocusMode /> : null}
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>

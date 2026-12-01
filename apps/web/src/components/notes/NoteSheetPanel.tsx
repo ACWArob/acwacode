@@ -20,6 +20,7 @@ import {
   addItems,
   addPage,
   addPdfPages,
+  appendPage,
   buildJpegPdf,
   clearPage,
   contentVerticalRange,
@@ -42,6 +43,7 @@ import {
   type ItemRect,
   MAX_PAGE_ITEMS,
   MAX_TEXT_CHARS,
+  movePage,
   NOTE_COLORS,
   NOTE_SHEET_TYPED_NOTES_PROMPT,
   NOTE_WIDTHS,
@@ -62,6 +64,7 @@ import {
   type PageItems,
   type PageStrokes,
   pagesToAttach,
+  pageShowsDark,
   type PaperStyle,
   paperGeometry,
   parseSheet,
@@ -71,6 +74,7 @@ import {
   sameView,
   scaleItems,
   serializeSheet,
+  setDarkPaper,
   sheetView,
   snapShape,
   snapToPaper,
@@ -108,10 +112,34 @@ import {
   strokeOutline,
 } from "./noteInk.logic";
 import { isHoldGesture, recognizeShape, shapeToPoints } from "./noteShapes.logic";
+import { displayInkColor, PAPER_COLORS } from "./noteDark.logic";
+import {
+  NotePageStrip,
+  readPageStripOpen,
+  type RenderThumbnail,
+  writePageStripOpen,
+} from "./NotePageStrip";
+import { sameStripEntries, stripEntries, thumbnailKey } from "./notePageStrip.logic";
+import {
+  clearNoteSheetJump,
+  type NoteSheetJumpRequest,
+  useNoteSheetJump,
+} from "../chat/noteSheetJump";
 import { NotePdfImportButton } from "./NotePdfImportButton";
+import { NoteStudyBar } from "./NoteStudyBar";
+import {
+  type NoteSheetAttachOptions,
+  type NoteSheetAttachPages,
+  studyPrompt,
+  type StudyAction,
+} from "./noteStudy.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type NoteSheetCommand, registerNoteSheetCommands } from "./noteSheetCommands";
-import { getNotePageBackground, setNotePdfContext } from "./notePdfSource";
+import {
+  getNotePageBackground,
+  renderNotePageThumbnailBackground,
+  setNotePdfContext,
+} from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
 import { fingerprintStrokes, registerNoteSheetPageSource } from "./noteSheetPageSource";
 import { NoteSheetToolbar } from "./NoteSheetToolbar";
@@ -142,6 +170,8 @@ const IMAGE_ENCODINGS: ReadonlyArray<readonly [maxSide: number, quality: number]
   [800, 0.6],
 ];
 const MAX_CACHED_IMAGES = 48;
+/** How long the pen rests before the current page's thumbnail is redrawn. */
+const STRIP_IDLE_MS = 900;
 
 // Palm rejection holds for the rest of the tab's life once a pen touches any sheet.
 let penSeen = false;
@@ -249,11 +279,17 @@ function cachedInkShape(stroke: NoteStroke): InkShape {
 }
 
 /** `live` strokes are still growing, so their outline is rebuilt instead of cached. */
-function drawStroke(ctx: CanvasRenderingContext2D, stroke: NoteStroke, live = false): void {
+function drawStroke(
+  ctx: CanvasRenderingContext2D,
+  stroke: NoteStroke,
+  dark: boolean,
+  live = false,
+): void {
   const shape = live ? inkShape(stroke) : cachedInkShape(stroke);
+  const color = displayInkColor(stroke.color, dark);
   ctx.save();
-  ctx.fillStyle = stroke.color;
-  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
   // A live highlighter is shown through its canvas's opacity instead.
   if (stroke.tool === "highlighter" && !live) ctx.globalAlpha = HIGHLIGHTER_ALPHA;
   if (shape.lineWidth === null) {
@@ -267,14 +303,21 @@ function drawStroke(ctx: CanvasRenderingContext2D, stroke: NoteStroke, live = fa
   ctx.restore();
 }
 
-function drawPaper(ctx: CanvasRenderingContext2D, paper: PaperStyle, top: number, bottom: number) {
+function drawPaper(
+  ctx: CanvasRenderingContext2D,
+  paper: PaperStyle,
+  top: number,
+  bottom: number,
+  dark: boolean,
+) {
   const geometry = paperGeometry(paper);
   if (geometry.kind === "blank") return;
+  const colors = dark ? PAPER_COLORS.dark : PAPER_COLORS.light;
   const { step } = geometry;
   const firstRow = Math.max(step, Math.ceil(top / step) * step);
   ctx.save();
   if (geometry.kind === "dots") {
-    ctx.fillStyle = "#cbd5e1";
+    ctx.fillStyle = colors.rule;
     ctx.beginPath();
     for (let y = firstRow; y < bottom; y += step) {
       for (let x = step; x < PAGE_WIDTH; x += step) {
@@ -289,7 +332,7 @@ function drawPaper(ctx: CanvasRenderingContext2D, paper: PaperStyle, top: number
   const left = geometry.kind === "ruled" ? geometry.left : 0;
   const rowsEnd = geometry.kind === "ruled" ? Math.min(bottom, geometry.bottom) : bottom;
   ctx.lineWidth = 1.5;
-  ctx.strokeStyle = geometry.kind === "grid" ? "#e2e8f0" : "#cbd5e1";
+  ctx.strokeStyle = geometry.kind === "grid" ? colors.grid : colors.rule;
   ctx.beginPath();
   for (let y = firstRow; y < rowsEnd; y += step) {
     ctx.moveTo(left, y);
@@ -304,7 +347,7 @@ function drawPaper(ctx: CanvasRenderingContext2D, paper: PaperStyle, top: number
   ctx.stroke();
   if (geometry.kind === "ruled" && geometry.cornell) {
     ctx.lineWidth = 2;
-    ctx.strokeStyle = "#94a3b8";
+    ctx.strokeStyle = colors.margin;
     ctx.beginPath();
     ctx.moveTo(geometry.left, 0);
     ctx.lineTo(geometry.left, geometry.bottom);
@@ -406,12 +449,13 @@ function drawBackground(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap): voi
   ctx.drawImage(bitmap, 0, Math.max(0, (PAGE_HEIGHT - height) / 2), PAGE_WIDTH, height);
 }
 
-function drawTextItem(ctx: CanvasRenderingContext2D, item: NoteTextItem): void {
+function drawTextItem(ctx: CanvasRenderingContext2D, item: NoteTextItem, dark: boolean): void {
   const layout = textLayout(item);
-  drawMathOps(ctx, layout.ops, item.x, item.y, item.color);
+  const color = displayInkColor(item.color, dark);
+  drawMathOps(ctx, layout.ops, item.x, item.y, color);
   if (item.author === "agent") {
     ctx.save();
-    ctx.fillStyle = item.color;
+    ctx.fillStyle = color;
     ctx.globalAlpha = 0.55;
     ctx.fillRect(item.x - AGENT_MARK_GAP, item.y, AGENT_MARK_WIDTH, layout.height);
     ctx.restore();
@@ -425,6 +469,8 @@ interface DrawablePage extends PageContent {
 interface DrawOptions {
   /** Null skips the paper (a floating selection). */
   readonly paper: PaperStyle | null;
+  /** Dark paper with display ink colours; exports always pass false. */
+  readonly dark: boolean;
   readonly top: number;
   readonly bottom: number;
   readonly background: ImageBitmap | null;
@@ -437,7 +483,7 @@ function drawPageContent(ctx: CanvasRenderingContext2D, page: DrawablePage, opti
   if (page.background) {
     if (options.background) drawBackground(ctx, options.background);
   } else if (options.paper) {
-    drawPaper(ctx, options.paper, options.top, options.bottom);
+    drawPaper(ctx, options.paper, options.top, options.bottom, options.dark);
   }
   const hidden = options.hidden;
   for (const item of page.items) {
@@ -445,9 +491,9 @@ function drawPageContent(ctx: CanvasRenderingContext2D, page: DrawablePage, opti
     const image = options.image(item.src);
     if (image) ctx.drawImage(image, item.x, item.y, item.width, item.height);
   }
-  for (const stroke of page.strokes) drawStroke(ctx, stroke);
+  for (const stroke of page.strokes) drawStroke(ctx, stroke, options.dark);
   for (const item of page.items) {
-    if (item.kind === "text" && !hidden?.has(item.id)) drawTextItem(ctx, item);
+    if (item.kind === "text" && !hidden?.has(item.id)) drawTextItem(ctx, item, options.dark);
   }
 }
 
@@ -473,6 +519,7 @@ function paintPage(
     { ...page, strokes: view.strokes ?? page.strokes },
     {
       paper: sheet.paper,
+      dark: pageShowsDark(sheet, page),
       top: 0,
       bottom: PAGE_HEIGHT,
       background,
@@ -491,13 +538,27 @@ interface PageRegion {
 
 const FULL_PAGE: PageRegion = { x: 0, y: 0, width: PAGE_WIDTH, height: PAGE_HEIGHT };
 
-/** A white page (or a region of it) at `scale` pixels per unit, for export. */
+interface RenderLook {
+  readonly dark: boolean;
+  /** A strip thumbnail, whose PDF background is rendered apart from the open page's cache. */
+  readonly thumbnail: boolean;
+}
+
+/**
+ * Exports (chat attachments, copies, the PDF) always use this: models and printers read dark ink
+ * on light paper best, so they get light paper and the stored colours even on dark paper.
+ */
+const EXPORT_LOOK: RenderLook = { dark: false, thumbnail: false };
+
+/** A page (or a region of it) at `scale` pixels per unit. */
 async function renderPage(
   page: DrawablePage,
   paper: PaperStyle,
   scale: number,
   region: PageRegion,
+  look: RenderLook,
 ): Promise<HTMLCanvasElement> {
+  const { dark } = look;
   const images = new Map<string, HTMLImageElement | null>();
   await mathFontsFor(page.items);
   await Promise.all(
@@ -507,25 +568,30 @@ async function renderPage(
         : [],
     ),
   );
-  const background = page.background
-    ? await getNotePageBackground(page.background, Math.round(PAGE_WIDTH * scale))
-    : null;
-  // The bitmap is shared and may be closed later, so it is drawn before anything else awaits.
+  const backgroundWidth = Math.round(PAGE_WIDTH * scale);
+  const background = !page.background
+    ? null
+    : look.thumbnail
+      ? await renderNotePageThumbnailBackground(page.background, backgroundWidth)
+      : await getNotePageBackground(page.background, backgroundWidth);
+  // A cached bitmap is shared and may be closed later, so it is drawn before anything else awaits.
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(region.width * scale));
   canvas.height = Math.max(1, Math.round(region.height * scale));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas is unavailable.");
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = dark ? PAPER_COLORS.dark.page : PAPER_COLORS.light.page;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(scale, 0, 0, scale, -region.x * scale, -region.y * scale);
   drawPageContent(ctx, page, {
     paper,
+    dark,
     top: region.y,
     bottom: region.y + region.height,
     background,
     image: (src) => images.get(src) ?? null,
   });
+  if (look.thumbnail) background?.close();
   return canvas;
 }
 
@@ -554,7 +620,7 @@ function contentRegion(page: DrawablePage): PageRegion {
 
 /** The page cropped to its content (or to `region`), as attached to the chat and copied. */
 const pagePng = async (page: DrawablePage, paper: PaperStyle, region = contentRegion(page)) =>
-  canvasBlob(await renderPage(page, paper, 1, region), "image/png");
+  canvasBlob(await renderPage(page, paper, 1, region, EXPORT_LOOK), "image/png");
 
 async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
   const blob = await pagePng(sheet.pages[index]!, sheet.paper);
@@ -564,7 +630,13 @@ async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
 async function renderSheetPdf(sheet: NoteSheet): Promise<Uint8Array> {
   const pages = [];
   for (const index of inkedPageIndexes(sheet)) {
-    const canvas = await renderPage(sheet.pages[index]!, sheet.paper, PDF_SCALE, FULL_PAGE);
+    const canvas = await renderPage(
+      sheet.pages[index]!,
+      sheet.paper,
+      PDF_SCALE,
+      FULL_PAGE,
+      EXPORT_LOOK,
+    );
     const size = { width: canvas.width, height: canvas.height };
     const blob = await canvasBlob(canvas, "image/jpeg", 0.9);
     pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), ...size });
@@ -706,7 +778,7 @@ export function NoteSheetPanel(props: {
   readonly threadRef: ScopedThreadRef;
   readonly threadKey: string;
   readonly threadTitle: string;
-  readonly onAttachPages: (files: File[], prompt?: string) => void;
+  readonly onAttachPages: NoteSheetAttachPages;
 }) {
   const { threadKey } = props;
   const [initialSheet] = useState(() => loadSheet(threadKey));
@@ -739,6 +811,10 @@ export function NoteSheetPanel(props: {
   const [editing, setEditingState] = useState<NoteTextItem | null>(null);
   const [selection, setSelectionState] = useState<Selection | null>(null);
   const [transforming, setTransforming] = useState(false);
+  const [stripOpen, setStripOpen] = useState(readPageStripOpen);
+  const stripOpenRef = useRef(stripOpen);
+  const stripTimerRef = useRef<number | null>(null);
+  const [strip, setStrip] = useState(() => (stripOpen ? stripEntries(initialSheet) : []));
 
   const setSelection = (next: Selection | null) => {
     selectionRef.current = next;
@@ -848,10 +924,11 @@ export function NoteSheetPanel(props: {
     return () => setNotePdfContext(null);
   }, [props.threadRef]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels a pending shape-snap timer when the panel unmounts
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels pending shape-snap and thumbnail timers when the panel unmounts
   useEffect(
     () => () => {
       if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+      if (stripTimerRef.current !== null) window.clearTimeout(stripTimerRef.current);
     },
     [],
   );
@@ -871,6 +948,40 @@ export function NoteSheetPanel(props: {
       }),
     [threadKey],
   );
+
+  const refreshStrip = () => {
+    if (stripTimerRef.current !== null) window.clearTimeout(stripTimerRef.current);
+    stripTimerRef.current = null;
+    if (!stripOpenRef.current) return;
+    const next = stripEntries(sheetRef.current);
+    setStrip((current) => (sameStripEntries(current, next) ? current : next));
+  };
+
+  /** Ink waits until the pen rests, so only the edited page's thumbnail redraws, and only once. */
+  const scheduleStrip = (afterIdle: boolean) => {
+    if (!stripOpenRef.current) return;
+    if (!afterIdle) {
+      refreshStrip();
+      return;
+    }
+    if (stripTimerRef.current !== null) window.clearTimeout(stripTimerRef.current);
+    stripTimerRef.current = window.setTimeout(refreshStrip, STRIP_IDLE_MS);
+  };
+
+  const renderThumbnail: RenderThumbnail = async (index, widthPx) => {
+    const sheet = sheetRef.current;
+    const page = sheet.pages[index];
+    if (!page) return null;
+    const key = thumbnailKey(sheet, page);
+    const canvas = await renderPage(page, sheet.paper, widthPx / PAGE_WIDTH, FULL_PAGE, {
+      dark: pageShowsDark(sheet, page),
+      thumbnail: true,
+    });
+    const image = await createImageBitmap(canvas).catch(() => null);
+    canvas.width = 0;
+    canvas.height = 0;
+    return image && { key, image };
+  };
 
   const writeSheet = () => {
     const text = saveSheet(threadKey, sheetRef.current);
@@ -897,6 +1008,7 @@ export function NoteSheetPanel(props: {
     sheetRef.current = next;
     const nextView = sheetView(next);
     setView((current) => (sameView(current, nextView) ? current : nextView));
+    scheduleStrip(deferSave);
     if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = null;
     if (deferSave) {
@@ -909,7 +1021,9 @@ export function NoteSheetPanel(props: {
     }
     if (!redraw) return;
     redrawInk();
-    if (next.current !== previous.current && scrollerRef.current) scrollerRef.current.scrollTop = 0;
+    // Moving the current page changes its index but not the page, which keeps its scroll.
+    const turned = next.current !== previous.current && currentPage(next) !== currentPage(previous);
+    if (turned && scrollerRef.current) scrollerRef.current.scrollTop = 0;
   };
 
   const flushOnHide = useEffectEvent(() => void flushSave());
@@ -1031,7 +1145,8 @@ export function NoteSheetPanel(props: {
     const ctx = context(liveRef.current);
     if (!ctx) return;
     ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-    drawStroke(ctx, stroke, true);
+    const sheet = sheetRef.current;
+    drawStroke(ctx, stroke, pageShowsDark(sheet, currentPage(sheet)), true);
   };
 
   /** Fires once the pen has rested; a recognised shape replaces the live stroke. */
@@ -1083,7 +1198,14 @@ export function NoteSheetPanel(props: {
               strokes: current.indexes.map((index) => page.strokes[index]!),
               items: selectedItems(page, current),
             },
-            { paper: null, top: 0, bottom: PAGE_HEIGHT, background: null, image: readyImage },
+            {
+              paper: null,
+              dark: pageShowsDark(sheetRef.current, page),
+              top: 0,
+              bottom: PAGE_HEIGHT,
+              background: null,
+              image: readyImage,
+            },
           );
         }
         redrawInk({
@@ -1421,9 +1543,10 @@ export function NoteSheetPanel(props: {
       if (!from || !to || Math.hypot(to.x - from.x, to.y - from.y) < 2) return;
     }
     // Text sits above ink, so a page with text is repainted instead of drawing the stroke on top.
-    const hasText = currentPage(sheetRef.current).items.some((item) => item.kind === "text");
+    const page = currentPage(sheetRef.current);
+    const hasText = page.items.some((item) => item.kind === "text");
     const ctx = hasText ? null : context(inkRef.current);
-    if (ctx) drawStroke(ctx, gesture.stroke);
+    if (ctx) drawStroke(ctx, gesture.stroke, pageShowsDark(sheetRef.current, page));
     commit(
       updateCurrentPage(sheetRef.current, (page) =>
         editPage(page, [...page.strokes, gesture.stroke]),
@@ -1440,13 +1563,20 @@ export function NoteSheetPanel(props: {
       .then(() => setBusy(false));
   };
 
-  const attach = (indexes: number[], leftOut: number, prompt?: string) => {
+  const attach = (
+    indexes: number[],
+    leftOut: number,
+    prompt?: string,
+    options?: NoteSheetAttachOptions,
+  ) => {
     if (indexes.length === 0) return;
     const sheet = sheetRef.current;
     runBusy(async () => {
-      props.onAttachPages(
+      // Busy (and the study buttons disabled) until the composer has the pages and has sent.
+      await props.onAttachPages(
         await Promise.all(indexes.map((index) => pageFile(sheet, index))),
         prompt,
+        options,
       );
       if (leftOut > 0) {
         toastManager.add({
@@ -1655,6 +1785,18 @@ export function NoteSheetPanel(props: {
     onRedo: () => commit(updateCurrentPage(sheet(), redoPage), true),
     onPage: (delta: -1 | 1) => commit(goToPage(sheet(), sheet().current + delta), true),
     onAddPage: () => commit(addPage(sheet()), true),
+    onAppendPage: () => commit(appendPage(sheet()), true),
+    onGoToPage: (index: number) => commit(goToPage(sheet(), index), true),
+    onMovePage: (delta: -1 | 1) =>
+      commit(movePage(sheet(), sheet().current, sheet().current + delta), true),
+    onDarkPaper: (dark: boolean) => commit(setDarkPaper(sheet(), dark), true),
+    onTogglePageStrip: () => {
+      const open = !stripOpenRef.current;
+      stripOpenRef.current = open;
+      writePageStripOpen(open);
+      setStripOpen(open);
+      refreshStrip();
+    },
     onDuplicatePage: () => commit(duplicatePage(sheet()), true),
     onDeletePage: () => {
       void confirmed(
@@ -1679,6 +1821,21 @@ export function NoteSheetPanel(props: {
     },
     onSavePdf: savePdf,
   };
+
+  const study = (action: StudyAction, onPaper: boolean) =>
+    attach([sheet().current], 0, studyPrompt(action, onPaper), { send: true });
+
+  const jump = useNoteSheetJump(threadKey);
+  const applyJump = useEffectEvent((request: NoteSheetJumpRequest) => {
+    if (sheetRef.current.pages.length <= request.pageIndex) return;
+    commit(goToPage(sheetRef.current, request.pageIndex), true);
+    clearNoteSheetJump(threadKey, request);
+  });
+  const pageCount = view.count;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the chat chip's page request, held outside React until this sheet has that page (re-checked when pages arrive)
+  useEffect(() => {
+    if (jump !== null && pageCount > jump.pageIndex) applyJump(jump);
+  }, [jump, pageCount]);
 
   const runVoiceCommand = useStableCallback((command: NoteSheetCommand) => {
     if (command === "next-page") actions.onPage(1);
@@ -1719,6 +1876,7 @@ export function NoteSheetPanel(props: {
         colorIndex={colorIndex}
         widthIndex={widthIndex}
         busy={busy}
+        pageStripOpen={stripOpen}
         actions={actions}
         pdfImport={
           <NotePdfImportButton
@@ -1728,6 +1886,7 @@ export function NoteSheetPanel(props: {
           />
         }
       />
+      <NoteStudyBar disabled={!view.hasInk || busy} onStudy={study} />
       <input
         ref={imageInputRef}
         type="file"
@@ -1743,7 +1902,13 @@ export function NoteSheetPanel(props: {
         ref={scrollerRef}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
       >
-        <div ref={pageRef} className="@container relative bg-white">
+        <div
+          ref={pageRef}
+          className="@container relative"
+          style={{
+            backgroundColor: view.pageDark ? PAPER_COLORS.dark.page : PAPER_COLORS.light.page,
+          }}
+        >
           <canvas ref={inkRef} className="absolute inset-0 size-full" />
           <canvas
             ref={liveRef}
@@ -1771,7 +1936,7 @@ export function NoteSheetPanel(props: {
                 fontSize: `${(editing.size / PAGE_WIDTH) * 100}cqw`,
                 lineHeight: TEXT_LINE_HEIGHT,
                 fontFamily: TEXT_FONT_FAMILY,
-                color: editing.color,
+                color: displayInkColor(editing.color, view.pageDark),
               }}
               onInput={(event) => fitTextarea(event.currentTarget)}
               onBlur={finishEditing}
@@ -1806,6 +1971,16 @@ export function NoteSheetPanel(props: {
           ) : null}
         </div>
       </div>
+      {stripOpen ? (
+        <NotePageStrip
+          entries={strip}
+          current={view.current}
+          canAdd={view.canAddPage}
+          render={renderThumbnail}
+          onSelect={actions.onGoToPage}
+          onAdd={actions.onAppendPage}
+        />
+      ) : null}
     </div>
   );
 }

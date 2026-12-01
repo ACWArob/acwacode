@@ -182,6 +182,9 @@ seconds after the latest action. Right after an action, the shortcut works even
 in a text field such as the composer. Once you type or press another key, the
 field gets its own undo back. Terminals always keep their native shortcut.
 
+`focusMode.toggle` (`mod+shift+.` by default) hides or shows the sidebar and top bar in a
+thread so the chat and the right panel get more room. Escape does not leave focus mode.
+
 `navigation.back` (`mod+[` by default) and `navigation.forward` (`mod+]`) move
 through the pages you have visited, like a browser's back and forward buttons.
 

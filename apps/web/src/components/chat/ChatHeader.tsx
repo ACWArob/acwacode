@@ -48,6 +48,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { ThreadHeaderChips } from "../../cabinet/board/cards/ThreadHeaderChips";
 import { GuestShareIndicator } from "./GuestShareControls";
+import { StudyFocusModeButton } from "./StudyFocusModeButton";
 import { settleSuggestionLabel } from "./settleSuggestion.logic";
 import { useThreadActions } from "../../hooks/useThreadActions";
 import { settleAndAdvance } from "../../settleAndAdvance";
@@ -546,6 +547,7 @@ export const ChatHeader = memo(function ChatHeader({
       ) : null}
       {isServerThread ? <ThreadHeaderChips threadRef={activeThreadRef} /> : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      <StudyFocusModeButton threadRef={activeThreadRef} />
     </div>
   );
 });

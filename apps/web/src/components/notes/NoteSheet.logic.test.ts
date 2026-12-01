@@ -4,6 +4,7 @@ import {
   addItems,
   addPage,
   addPdfPages,
+  appendPage,
   buildJpegPdf,
   clearPage,
   currentPage,
@@ -20,6 +21,7 @@ import {
   itemAt,
   MAX_PAGE_ITEMS,
   MAX_STORED_CHARS,
+  movePage,
   type NoteImageItem,
   type NoteSheet,
   type NoteStroke,
@@ -27,7 +29,9 @@ import {
   noteSheetPdfName,
   PAGE_HEIGHT,
   pageExtrasFingerprint,
+  pageHasAgentContent,
   pageOf,
+  pageShowsDark,
   pagesToAttach,
   PAPER_STYLES,
   paperGeometry,
@@ -38,6 +42,7 @@ import {
   redoPage,
   scaleItems,
   serializeSheet,
+  setDarkPaper,
   sheetView,
   snapShape,
   snapToPaper,
@@ -150,6 +155,34 @@ describe("page list", () => {
     expect(currentPage(sheet).strokes).toEqual([]);
     expect(currentPage(updateCurrentPage(sheet, undoPage)).strokes).toHaveLength(1);
     expect(clearPage(sheet)).toBe(sheet);
+  });
+
+  it.each<[name: string, current: number, from: number, to: number, order: string, after: number]>([
+    ["moves the current page right", 0, 0, 1, "bac", 1],
+    ["moves the current page left", 2, 2, 1, "acb", 1],
+    ["keeps the current page when another moves past it", 1, 0, 2, "bca", 0],
+    ["moves a page to the front", 0, 2, 0, "cab", 1],
+    ["ignores a move off the end", 2, 2, 3, "abc", 2],
+    ["ignores a move off the start", 0, 0, -1, "abc", 0],
+    ["ignores a move onto itself", 1, 1, 1, "abc", 1],
+  ])("%s", (_, current, from, to, order, after) => {
+    const sheet = { ...sheetOf([], [], []), current };
+    const named = {
+      ...sheet,
+      pages: sheet.pages.map((page, index) => ({ ...page, title: "abc"[index]! })),
+    };
+    const moved = movePage(named, from, to);
+    expect(moved.pages.map((page) => page.title).join("")).toBe(order);
+    expect(moved.current).toBe(after);
+    if (order === "abc") expect(moved).toBe(named);
+  });
+
+  it("appends a page at the end and moves to it", () => {
+    const sheet = appendPage(sheetOf([stroke([[1, 1]])], [stroke([[2, 2]])]));
+    expect(sheet.pages).toHaveLength(3);
+    expect(sheet.current).toBe(2);
+    expect(sheet.pages[2]!.strokes).toEqual([]);
+    expect(sheetView(sheet).canAddPage).toBe(true);
   });
 
   it("deletes a middle page and keeps the index in range", () => {
@@ -295,6 +328,41 @@ describe("storage", () => {
     for (const paper of PAPER_STYLES) {
       expect(parseSheet(serializeSheet({ ...sheetOf([]), paper }))?.paper).toBe(paper);
     }
+  });
+
+  it("stores dark paper as an optional key that old documents lack", () => {
+    const light = sheetOf([stroke([[1, 1]])]);
+    const lightText = serializeSheet(light)!;
+    expect(JSON.parse(lightText)).not.toHaveProperty("dark");
+    const dark = setDarkPaper(light, true);
+    expect(dark.dark).toBe(true);
+    expect(parseSheet(serializeSheet(dark))?.dark).toBe(true);
+    expect(setDarkPaper(dark, true)).toBe(dark);
+    // Back to light writes exactly what a sheet without the key wrote.
+    expect(serializeSheet(setDarkPaper(dark, false))).toBe(lightText);
+    expect(sheetView(dark)).toMatchObject({ dark: true, pageDark: true });
+  });
+
+  it.each<[stored: unknown, dark: boolean]>([
+    [undefined, false],
+    [true, true],
+    [false, false],
+    ["true", false],
+    [1, false],
+    [null, false],
+  ])("reads a stored dark flag of %j as %s", (stored, dark) => {
+    const raw = JSON.stringify({ v: 1, current: 0, paper: "lined", dark: stored, pages: [[]] });
+    const parsed = parseSheet(raw);
+    expect(parsed?.dark === true).toBe(dark);
+    if (!dark) expect(parsed).not.toHaveProperty("dark");
+  });
+
+  it("keeps PDF pages light on dark paper", () => {
+    const dark = setDarkPaper(sheetOf([]), true);
+    const pdf = pageOf([], { background: { kind: "pdf", path: "notes/a.pdf", page: 1 } });
+    expect(pageShowsDark(dark, dark.pages[0]!)).toBe(true);
+    expect(pageShowsDark(dark, pdf)).toBe(false);
+    expect(pageShowsDark(sheetOf([]), pageOf())).toBe(false);
   });
 
   it("refuses to store a sheet over the size cap", () => {
@@ -484,6 +552,15 @@ describe("items", () => {
     expect(contentVerticalRange([], rects, 10)).toEqual({ top: 0, bottom: 160 });
     expect(contentVerticalRange([], [], 10)).toBeNull();
     expect(contentVerticalRange([stroke([[0, 400]])], rects, 10)?.bottom).toBe(414);
+  });
+
+  it.each<[name: string, page: ReturnType<typeof pageOf>, agent: boolean]>([
+    ["an empty page", pageOf(), false],
+    ["my text and ink", pageOf([stroke([[1, 1]])], { items: [text("t")] }), false],
+    ["agent text", pageOf([], { items: [text("t", { author: "agent" })] }), true],
+    ["ink in the agent's colour", pageOf([{ ...stroke([[1, 1]]), color: "#7c3aed" }]), true],
+  ])("marks agent content: %s", (_, page, agent) => {
+    expect(pageHasAgentContent(page)).toBe(agent);
   });
 
   it("fingerprints items and backgrounds, and nothing for ink-only pages", () => {

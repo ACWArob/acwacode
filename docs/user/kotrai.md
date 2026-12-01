@@ -323,15 +323,36 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   or picture to select just that. Drag the selection to move it, or drag its corner handle to
   resize it. The bar below it can duplicate, delete, copy, or **Ask** about just the selection.
 - Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Convert
-  to typed notes, Attach all pages, Duplicate, Clear, Delete, and the paper style (blank, narrow,
-  lined, wide, grid, dots, Cornell).
+  to typed notes, Attach all pages, Duplicate, Move page left or right, Clear, Delete, and the
+  paper style (blank, narrow, lined, wide, grid, dots, Cornell).
+- The pages button next to **Add page** shows a strip of page thumbnails under the sheet. Tap one
+  to go to that page, or **+** to add a page at the end. A dot marks pages an agent wrote on. The
+  strip stays open or closed on each device.
+- **Dark paper** in the paper section of the **⋯** menu turns the sheet dark and shows your ink in
+  lighter colours. Only the screen changes: pages sent to the chat, copies, and **Save PDF** always
+  use light paper and your original colours, which models and printers read best. PDF pages keep
+  their own light look.
 - The PDF button next to **Add page** opens a PDF, such as lecture slides, as one sheet page per
   PDF page so you can write on top. The PDF is saved in the project's `notes/` folder.
 - **Ask about this page** attaches the page to your message as an image. Type your question and
   send it yourself. **Convert to typed notes** attaches the page with a transcription request.
+- **Hint**, **Check**, and **Solution** under the toolbar send the current page right away with
+  "Give me a hint.", "Check my work.", or "Work it out.", and the answer comes in the chat. Anything
+  you had already typed is sent with it. To have the agent write on the sheet instead, use the
+  arrow beside **Hint** or **Solution** and pick **on the note sheet**.
 - **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.
 - Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
   the project's `notes/` folder.
+- When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap
+  it to open the sheet on that page.
+
+### Focus mode
+
+Focus mode hides the sidebar and the top bar so the chat and the note sheet get the whole screen.
+Turn it on with the expand button in the thread header, **Toggle focus mode** in the command
+palette, `mod+shift+.`, or by saying **focus mode**. The same button (or **exit focus mode**)
+turns it off; Escape does not. The choice is saved per device. Phones keep their own layout, so
+focus mode is not offered there.
 
 ## Install as a Mac app
 

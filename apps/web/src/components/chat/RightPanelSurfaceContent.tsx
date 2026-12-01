@@ -26,6 +26,7 @@ import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavail
 import { ThreadPullRequestsPanel } from "../pullRequest/ThreadPullRequestsPanel";
 import { APP_BASE_NAME } from "~/branding";
 import { NoteSheetPanel } from "../notes/NoteSheetPanel";
+import type { NoteSheetAttachPages } from "../notes/noteStudy.logic";
 
 const PreviewPanel = lazy(() =>
   import("../preview/PreviewPanel").then((module) => ({ default: module.PreviewPanel })),
@@ -80,7 +81,7 @@ export function RightPanelSurfaceContent(props: {
   readonly sideChatParentPanel: SideChatParentPanel;
   readonly notes: {
     readonly threadTitle: string;
-    readonly onAttachPages: (files: File[], prompt?: string) => void;
+    readonly onAttachPages: NoteSheetAttachPages;
   };
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;

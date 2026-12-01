@@ -7,11 +7,14 @@ import {
   EraserIcon,
   FileDownIcon,
   FilePlus2Icon,
+  GalleryHorizontalEndIcon,
   HighlighterIcon,
   ImagePlusIcon,
   LassoSelectIcon,
   LetterTextIcon,
   MessageSquarePlusIcon,
+  MoveLeftIcon,
+  MoveRightIcon,
   PaperclipIcon,
   PenLineIcon,
   Redo2Icon,
@@ -82,6 +85,9 @@ export interface NoteSheetActions {
   readonly onRedo: () => void;
   readonly onPage: (delta: -1 | 1) => void;
   readonly onAddPage: () => void;
+  readonly onMovePage: (delta: -1 | 1) => void;
+  readonly onTogglePageStrip: () => void;
+  readonly onDarkPaper: (dark: boolean) => void;
   readonly onDuplicatePage: () => void;
   readonly onDeletePage: () => void;
   readonly onClearPage: () => void;
@@ -125,6 +131,7 @@ export function NoteSheetToolbar(props: {
   readonly colorIndex: number;
   readonly widthIndex: number;
   readonly busy: boolean;
+  readonly pageStripOpen: boolean;
   readonly actions: NoteSheetActions;
   /** The PDF import button, shown beside Add page. */
   readonly pdfImport?: ReactNode;
@@ -221,6 +228,13 @@ export function NoteSheetToolbar(props: {
         <ToolButton label="Add page" onClick={actions.onAddPage}>
           <FilePlus2Icon />
         </ToolButton>
+        <ToolButton
+          label={props.pageStripOpen ? "Hide pages" : "Show pages"}
+          pressed={props.pageStripOpen}
+          onClick={actions.onTogglePageStrip}
+        >
+          <GalleryHorizontalEndIcon />
+        </ToolButton>
         {props.pdfImport}
         <Menu>
           <MenuTrigger
@@ -259,6 +273,22 @@ export function NoteSheetToolbar(props: {
               <CopyPlusIcon />
               Duplicate page
             </MenuItem>
+            <MenuItem
+              density="touch"
+              onClick={() => actions.onMovePage(-1)}
+              disabled={view.current === 0}
+            >
+              <MoveLeftIcon />
+              Move page left
+            </MenuItem>
+            <MenuItem
+              density="touch"
+              onClick={() => actions.onMovePage(1)}
+              disabled={view.current >= view.count - 1}
+            >
+              <MoveRightIcon />
+              Move page right
+            </MenuItem>
             <MenuItem density="touch" onClick={actions.onClearPage} disabled={!view.canClear}>
               <EraserIcon />
               Clear page
@@ -281,6 +311,9 @@ export function NoteSheetToolbar(props: {
                   </MenuRadioItem>
                 ))}
               </MenuRadioGroup>
+              <MenuCheckboxItem checked={view.dark} onCheckedChange={actions.onDarkPaper}>
+                Dark paper
+              </MenuCheckboxItem>
             </MenuGroup>
           </MenuPopup>
         </Menu>

@@ -1,3 +1,5 @@
+import { NOTE_SHEET_AGENT_INK } from "@t3tools/shared/noteSheetCompose";
+
 import {
   approxMeasure,
   layoutRichText,
@@ -112,6 +114,8 @@ export interface NoteSheet {
   readonly pages: ReadonlyArray<NotePage>;
   readonly current: number;
   readonly paper: PaperStyle;
+  /** Dark paper is a display preference stored with the sheet; absent means light. */
+  readonly dark?: boolean;
 }
 
 export const pageOf = (
@@ -202,6 +206,38 @@ function insertAfterCurrent(sheet: NoteSheet, page: NotePage): NoteSheet {
 
 export const addPage = (sheet: NoteSheet): NoteSheet => insertAfterCurrent(sheet, pageOf());
 
+/** A blank page after the last one, which becomes current. */
+export function appendPage(sheet: NoteSheet): NoteSheet {
+  if (sheet.pages.length >= MAX_PAGES) return sheet;
+  return { ...sheet, pages: [...sheet.pages, pageOf()], current: sheet.pages.length };
+}
+
+/** Moves a page to another position; the current page stays current wherever it lands. */
+export function movePage(sheet: NoteSheet, from: number, to: number): NoteSheet {
+  const count = sheet.pages.length;
+  if (from < 0 || from >= count || to < 0 || to >= count || from === to) return sheet;
+  const pages = [...sheet.pages];
+  const [moved] = pages.splice(from, 1);
+  pages.splice(to, 0, moved!);
+  const current = sheet.pages[sheet.current];
+  return { ...sheet, pages, current: Math.max(0, pages.indexOf(current!)) };
+}
+
+export const setDarkPaper = (sheet: NoteSheet, dark: boolean): NoteSheet => {
+  if ((sheet.dark === true) === dark) return sheet;
+  const { dark: _old, ...rest } = sheet;
+  return dark ? { ...rest, dark: true } : rest;
+};
+
+/** A PDF page keeps its own light look, so ink on it is never mapped for dark paper. */
+export const pageShowsDark = (sheet: Pick<NoteSheet, "dark">, page: NotePage): boolean =>
+  sheet.dark === true && page.background === undefined;
+
+/** Whether an agent wrote on the page: its text, or ink in the agent's colour. */
+export const pageHasAgentContent = (page: NotePage): boolean =>
+  page.items.some((item) => item.kind === "text" && item.author === "agent") ||
+  page.strokes.some((stroke) => stroke.color === NOTE_SHEET_AGENT_INK);
+
 export const duplicatePage = (sheet: NoteSheet): NoteSheet => {
   const page = currentPage(sheet);
   return insertAfterCurrent(sheet, pageOf(page.strokes, page));
@@ -262,11 +298,14 @@ export function sheetView(sheet: NoteSheet) {
     current: sheet.current,
     count: sheet.pages.length,
     paper: sheet.paper,
+    dark: sheet.dark === true,
+    pageDark: pageShowsDark(sheet, page),
     title: page.title ?? "",
     canUndo: page.past.length > 0,
     canRedo: page.future.length > 0,
     canClear: page.strokes.length > 0 || page.items.length > 0,
     hasInk: pageHasContent(page),
+    canAddPage: sheet.pages.length < MAX_PAGES,
     anyInk: sheet.pages.some(pageHasContent),
   };
 }
@@ -680,6 +719,7 @@ export function serializeSheet(sheet: NoteSheet, maxChars = MAX_STORED_CHARS): s
     v: STORAGE_VERSION,
     current: sheet.current,
     paper: sheet.paper,
+    ...(sheet.dark ? { dark: true } : {}),
     pages: sheet.pages.map(serializePage),
   });
   return text.length > maxChars ? null : text;
@@ -791,7 +831,7 @@ export function parseSheet(raw: string | null): NoteSheet | null {
     return null;
   }
   if (!value || typeof value !== "object") return null;
-  const { v, current, paper, pages } = value as Record<string, unknown>;
+  const { v, current, paper, dark, pages } = value as Record<string, unknown>;
   if (v !== STORAGE_VERSION || !Array.isArray(pages) || pages.length === 0) return null;
   if (pages.length > MAX_PAGES) return null;
   const parsedPages: NotePage[] = [];
@@ -806,6 +846,7 @@ export function parseSheet(raw: string | null): NoteSheet | null {
       ? Math.max(0, Math.min(parsedPages.length - 1, current as number))
       : 0,
     paper: PAPER_STYLES.find((style) => style === paper) ?? "lined",
+    ...(dark === true ? { dark: true } : {}),
   };
 }
 

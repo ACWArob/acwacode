@@ -63,6 +63,7 @@ import {
   ChevronRightIcon,
   CirclePlayIcon,
   CornerLeftUpIcon,
+  ExpandIcon,
   FileSearchIcon,
   FileTextIcon,
   FolderGit2Icon,
@@ -117,6 +118,9 @@ import {
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
 import { useFollowFinishedTasks } from "../cabinet/dashboard/followFinishedTasks";
+import { toggleStudyFocusMode, useStudyFocusModeEnabled } from "../studyFocusMode";
+import { STUDY_FOCUS_MODE_MIN_WIDTH_PX } from "../studyFocusMode.logic";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -477,6 +481,8 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [followFinishedTasks, setFollowFinishedTasks] = useFollowFinishedTasks();
+  const studyFocusModeEnabled = useStudyFocusModeEnabled();
+  const studyFocusModeAvailable = useMediaQuery({ min: STUDY_FOCUS_MODE_MIN_WIDTH_PX });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
   // mount, and closing must not change what the closing palette shows.
@@ -1851,6 +1857,29 @@ function OpenCommandPaletteDialog(props: {
       setFollowFinishedTasks(!followFinishedTasks);
     },
   });
+
+  if (studyFocusModeAvailable) {
+    actionItems.push({
+      kind: "action",
+      value: "action:focus-mode",
+      searchTerms: [
+        "focus",
+        "study",
+        "distraction",
+        "hide sidebar",
+        "full screen",
+        "chrome",
+        "zen",
+      ],
+      title: "Toggle focus mode",
+      description: studyFocusModeEnabled ? "On. Select to turn off" : "Off. Select to turn on",
+      icon: <ExpandIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "focusMode.toggle",
+      run: async () => {
+        toggleStudyFocusMode();
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

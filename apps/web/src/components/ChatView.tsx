@@ -50,6 +50,7 @@ import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { NOTE_SHEET_DEFAULT_PROMPT } from "./notes/NoteSheet.logic";
+import type { NoteSheetAttachOptions } from "./notes/noteStudy.logic";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -3294,15 +3295,18 @@ export default function ChatView(props: ChatViewProps) {
     (files: Parameters<ChatComposerHandle["addDroppedFiles"]>[0]) =>
       composerRef.current?.addDroppedFiles(files),
   );
-  const attachNotePagesToComposer = useStableCallback((files: File[], prompt?: string) => {
-    const composer = composerRef.current;
-    if (!composer) return;
-    if (composer.readSnapshot().value.trim() === "") {
-      composer.insertTextAtEnd(prompt ?? NOTE_SHEET_DEFAULT_PROMPT);
-    }
-    composer.addDroppedFiles(files);
-    composer.focusAtEnd();
-  });
+  const attachNotePagesToComposer = useStableCallback(
+    (files: File[], prompt?: string, options?: NoteSheetAttachOptions) => {
+      const composer = composerRef.current;
+      if (!composer) return;
+      if (options?.send) return composer.appendAndSend(prompt ?? NOTE_SHEET_DEFAULT_PROMPT, files);
+      if (composer.readSnapshot().value.trim() === "") {
+        composer.insertTextAtEnd(prompt ?? NOTE_SHEET_DEFAULT_PROMPT);
+      }
+      composer.addDroppedFiles(files);
+      composer.focusAtEnd();
+    },
+  );
   const addDroppedFoldersToComposer = useStableCallback(
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),

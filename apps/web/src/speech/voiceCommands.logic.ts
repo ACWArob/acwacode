@@ -12,6 +12,7 @@ export type VoiceCommand =
   | { readonly kind: "clear" }
   | { readonly kind: "open-notes" }
   | { readonly kind: "close-notes" }
+  | { readonly kind: "focus-mode"; readonly enabled: boolean }
   | { readonly kind: "sheet"; readonly command: NoteSheetCommand }
   | { readonly kind: "message"; readonly text: string };
 
@@ -41,6 +42,16 @@ export const VOICE_COMMANDS: ReadonlyArray<VoiceCommandEntry> = [
     phrases: ["close notes", "close the notes"],
     command: { kind: "close-notes" },
     feedback: "Notes closed",
+  },
+  {
+    phrases: ["focus mode", "enter focus mode", "start focus mode", "turn on focus mode"],
+    command: { kind: "focus-mode", enabled: true },
+    feedback: "Focus mode on",
+  },
+  {
+    phrases: ["exit focus mode", "leave focus mode", "stop focus mode", "turn off focus mode"],
+    command: { kind: "focus-mode", enabled: false },
+    feedback: "Focus mode off",
   },
   { phrases: ["next page"], command: sheet("next-page"), feedback: "Next page" },
   {

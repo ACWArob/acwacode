@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { toastManager } from "../components/ui/toast";
+import { setStudyFocusMode, studyFocusModeAvailableHere } from "../studyFocusMode";
 import { routeSpokenViewCommand } from "./remoteUiCommands";
 import { matchVoiceCommand } from "./voiceCommands.logic";
 
@@ -40,6 +41,11 @@ export function composerVoiceCommand(transcript: string, context: ComposerVoiceC
         break;
       case "sheet":
         title = routeSpokenViewCommand(context.threadRef, command.command);
+        break;
+      case "focus-mode":
+        // This device's layout only; phones keep their own chrome.
+        if (studyFocusModeAvailableHere()) setStudyFocusMode(command.enabled);
+        else title = "Focus mode needs a wider screen";
         break;
       case "message": {
         const draft = context.readDraft().trimEnd();

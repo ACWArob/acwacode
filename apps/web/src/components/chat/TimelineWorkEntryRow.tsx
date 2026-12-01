@@ -24,6 +24,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
+import { noteSheetPagesFromToolItem } from "@t3tools/shared/toolOutput";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import {
   workEntryDisplayIndicatesToolFailure,
@@ -49,6 +50,7 @@ import { cn } from "~/lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
+import { NoteSheetPagesChip } from "./NoteSheetPagesChip";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
@@ -221,6 +223,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const notifiedSubagentThreadId =
     workEntry.projectedItem?.item.type === "notification"
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
+      : undefined;
+  const toolItem = workEntry.projectedItem?.item;
+  const noteSheetPages =
+    toolItem?.type === "dynamic_tool" && toolItem.status === "completed"
+      ? noteSheetPagesFromToolItem(toolItem)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
   const [expanded, setExpanded] = useState(
@@ -517,6 +524,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       }
       trailing={
         <>
+          {noteSheetPages ? (
+            <NoteSheetPagesChip
+              environmentId={ctx.activeThreadEnvironmentId}
+              pages={noteSheetPages}
+            />
+          ) : null}
           {createdThread ? (
             <button
               type="button"

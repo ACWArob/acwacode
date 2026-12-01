@@ -339,6 +339,8 @@ export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   addDroppedFiles: (files: File[]) => void;
+  /** Appends `text` after any unsent draft, adds the files, then sends like a spoken message. */
+  appendAndSend: (text: string, files: File[]) => Promise<void>;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
   insertTextAtEnd: (
@@ -3344,6 +3346,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         void addComposerAttachments(files).then((inserted) => {
           if (!inserted) focusComposer();
         });
+      },
+      appendAndSend: async (text: string, files: File[]) => {
+        const draft = promptRef.current.trimEnd();
+        applyPromptReplacementStable(
+          0,
+          promptRef.current.length,
+          draft ? `${draft}\n\n${text}` : text,
+        );
+        if (files.length > 0) await addComposerAttachments(files);
+        // The replaced draft reaches the send path's state on the next commit.
+        window.setTimeout(() => submitComposerRef.current(), 0);
       },
       addDroppedFolders: addComposerFoldersStable,
       hasPendingAttachments: () =>

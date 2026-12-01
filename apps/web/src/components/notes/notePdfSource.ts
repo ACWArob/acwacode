@@ -132,34 +132,57 @@ export function getNotePageBackground(
   let pending: Promise<ImageBitmap | null> | undefined;
   pending = (async (): Promise<ImageBitmap | null> => {
     try {
-      const document = await loadDocument(threadRef, background.path);
-      if (document === null || background.page > document.numPages) return null;
-      const { renderPdfPageToCanvas } = await loadPdfModule();
-      const render = renderQueue.then(() =>
-        renderPdfPageToCanvas(document, background.page, width),
-      );
-      renderQueue = render.catch(() => undefined);
-      const canvas = await render;
-      try {
-        const bitmap = await createImageBitmap(canvas);
-        if (rendering.get(key) !== pending) {
-          bitmap.close();
-          return null;
-        }
-        bitmaps.set(key, bitmap);
-        return bitmap;
-      } finally {
-        canvas.width = 0;
-        canvas.height = 0;
+      const bitmap = await renderBitmap(threadRef, background, width);
+      if (bitmap === null) return null;
+      if (rendering.get(key) !== pending) {
+        bitmap.close();
+        return null;
       }
-    } catch {
-      return null;
+      bitmaps.set(key, bitmap);
+      return bitmap;
     } finally {
       if (rendering.get(key) === pending) rendering.delete(key);
     }
   })();
   rendering.set(key, pending);
   return pending;
+}
+
+/**
+ * A small one-off render of the PDF page for a thumbnail, kept out of the shared cache so the
+ * page strip never evicts the open page's bitmap. The caller owns the bitmap and closes it.
+ */
+export function renderNotePageThumbnailBackground(
+  background: { readonly kind: "pdf"; readonly path: string; readonly page: number },
+  widthPx: number,
+): Promise<ImageBitmap | null> {
+  const threadRef = context;
+  if (threadRef === null || background.kind !== "pdf" || !(background.page >= 1))
+    return Promise.resolve(null);
+  return renderBitmap(threadRef, background, widthBucket(widthPx));
+}
+
+async function renderBitmap(
+  threadRef: ScopedThreadRef,
+  background: { readonly path: string; readonly page: number },
+  width: number,
+): Promise<ImageBitmap | null> {
+  try {
+    const document = await loadDocument(threadRef, background.path);
+    if (document === null || background.page > document.numPages) return null;
+    const { renderPdfPageToCanvas } = await loadPdfModule();
+    const render = renderQueue.then(() => renderPdfPageToCanvas(document, background.page, width));
+    renderQueue = render.catch(() => undefined);
+    const canvas = await render;
+    try {
+      return await createImageBitmap(canvas);
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+  } catch {
+    return null;
+  }
 }
 
 async function pageSizes(document: PDFDocumentProxy) {
