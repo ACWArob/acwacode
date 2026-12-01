@@ -97,7 +97,7 @@ describe("autoRoute", () => {
       "claude-haiku-5-5",
     ]),
     entry("codex", "codex", ["gpt-6-astra", "gpt-6.2-sol"]),
-    entry("antigravity", "antigravity", ["antigravity-default"]),
+    entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash"]),
     entry("opencode", "acpRegistry", [
       "openrouter/qwen/qwen3",
       "openrouter/deepseek/deepseek-v4.1-flash",
@@ -110,15 +110,15 @@ describe("autoRoute", () => {
 
   it.each([
     ["fix the failing test in the parser", "gpt-6.2-sol"],
-    ["what's the latest news on humanoid robots", "antigravity-default"],
+    ["what's the latest news on humanoid robots", "gemini-3.8-flash"],
     ["scrape the prices off this website", null],
     ["help me plan the semester project", null],
     ["thanks!", null],
     [`hello there\n\n${VOICE_CALL_HINT}`, null],
-    ["Gemini, what do you think about this plan?", "antigravity-default"],
+    ["Gemini, what do you think about this plan?", "gemini-3.8-flash"],
     ["hey chatgpt how would you name it", "gpt-6.2-sol"],
     ["ok so ask Claude to fix the bug", "claude-opus-5-5"],
-    ["compare gemini pricing plans", "antigravity-default"],
+    ["compare gemini pricing plans", "gemini-3.8-flash"],
   ])("%s → %s", (prompt, topic) => {
     expect(pick(prompt).topic).toBe(topic);
   });
@@ -145,6 +145,15 @@ describe("autoRoute", () => {
       '{providerInstanceId:"acpRegistry_opencode", model:"opencode/deepseek-v4.1-flash-free"}',
     );
     expect(teamDispatch("@all what do you all think?", entries)).toBeNull();
+  });
+
+  it("falls back to Gemini Flash, not the channel's larger Gemini model, when Opus is out", () => {
+    const argon = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-argon",
+    };
+    const withoutClaude = entries.filter((candidate) => candidate.driverKind !== "claudeAgent");
+    expect(autoRoute("its there", withoutClaude, argon).general?.model).toBe("gemini-3.8-flash");
   });
 
   it("sends everything else to Opus", () => {

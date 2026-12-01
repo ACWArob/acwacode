@@ -118,9 +118,12 @@ const addressed = (names: string) =>
     "i",
   );
 
+// Antigravity rejects its larger models on some plans, which fails the run; Flash is always accepted.
+const GEMINI_FLASH = /flash$/i;
+
 const NAMED_AGENTS = [
   { label: "Claude", driver: "claudeAgent", model: /opus/i, names: addressed("claude|opus") },
-  { label: "Gemini", driver: "antigravity", model: null, names: addressed("gemini") },
+  { label: "Gemini", driver: "antigravity", model: GEMINI_FLASH, names: addressed("gemini") },
   { label: "ChatGPT", driver: "codex", model: /\bsol\b/i, names: addressed("chat ?gpt|gpt|codex") },
 ] as const;
 
@@ -144,7 +147,7 @@ const TOPIC_ROUTES: ReadonlyArray<{
   {
     reason: "research",
     driver: "antigravity",
-    model: null,
+    model: GEMINI_FLASH,
     matches: (prompt) =>
       /\b(research|latest|news|search|look up|find out|compare|sources|papers?|summari[sz]e)\b/i.test(
         prompt,
@@ -288,5 +291,9 @@ export function autoRoute(
 const generalRoute = (entries: ReadonlyArray<RouteEntry>, fallback: ModelSelection) =>
   pickModel(entries, "claudeAgent", /opus/i) ??
   (entries.some((entry) => entry.instanceId === fallback.instanceId && entry.isAvailable)
-    ? fallback
+    ? (pickModel(
+        entries,
+        (entry) => entry.instanceId === fallback.instanceId && entry.driverKind === "antigravity",
+        GEMINI_FLASH,
+      ) ?? fallback)
     : null);
