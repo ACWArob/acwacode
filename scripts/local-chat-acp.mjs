@@ -40,8 +40,8 @@ const DEEP_LOAD_TIMEOUT_MS = 300000;
 const DEEP_COMPLETION_TIMEOUT_MS = 600000;
 const DEEP_LOOKUP_TTL_MS = 30000;
 const VISION_LOOKUP_TTL_MS = 60000;
-// Deep is the main model, so it stays loaded for an hour; Gemma is the fallback.
-const DEEP_TTL_SECONDS = 3600;
+// Deep leaves soon after a job: left loaded, it pushed a 24 GB Mac steadily into swap.
+const DEEP_TTL_SECONDS = 300;
 const FAST_TTL_SECONDS = 600;
 // vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
 const DEEP_MIN_FREE_PERCENT = 25;
@@ -288,7 +288,13 @@ export const loadRefused = (text) => /insufficient system resources/i.test(Strin
  * Whether deep may load. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms;
  * `freePercent` is undefined when memory_pressure can't be read. Unknown on both counts is allowed.
  */
-export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now() }) {
+export function judgeDeepFit({
+  estimate,
+  freePercent,
+  refusedAt,
+  now = Date.now(),
+  totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
+}) {
   if (refusedAt !== undefined && now - refusedAt < DEEP_REFUSAL_BACKOFF_MS)
     return { ok: false, reason: "LM Studio refused to load it in the last 5 minutes" };
   if (estimate !== undefined) {
@@ -297,8 +303,16 @@ export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now(
     if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
     if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
   }
-  if (freePercent !== undefined && freePercent < DEEP_MIN_FREE_PERCENT)
-    return { ok: false, reason: `memory ${freePercent}% free < ${DEEP_MIN_FREE_PERCENT}%` };
+  if (freePercent === undefined) return { ok: true, reason: "" };
+  // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
+  const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
+  const after =
+    needGiB === undefined ? freePercent : Math.round(freePercent - (needGiB / totalGiB) * 100);
+  if (after < DEEP_MIN_FREE_PERCENT)
+    return {
+      ok: false,
+      reason: `memory would drop to ${after}% free (need ${DEEP_MIN_FREE_PERCENT}%); close apps or use the fast model`,
+    };
   return { ok: true, reason: "" };
 }
 

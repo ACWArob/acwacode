@@ -19,7 +19,7 @@ const MODELS = {
   // chunk: ~9k tokens, leaves room for the task and answer in a 16k window
   fast: { context: 16384, chunk: 36000, timeout: 240000, extraTokens: 0, ttl: 600 },
   // chunk: ~3.5k tokens in an 8k window; extraTokens covers a <think> block before the answer
-  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 3000, ttl: 3600 },
+  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 3000, ttl: 300 },
 };
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 const DEEP_PATTERN = /qwen3\.8.*27b/i;
@@ -163,7 +163,13 @@ export function parseMemoryPressure(out) {
 export const loadRefused = (out) => /insufficient system resources/i.test(out);
 
 /** estimate: { ok, output } of the estimate run; freePercent: undefined when memory_pressure was unreadable. */
-export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now() }) {
+export function judgeDeepFit({
+  estimate,
+  freePercent,
+  refusedAt,
+  now = Date.now(),
+  totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
+}) {
   if (refusedAt !== undefined && now - refusedAt < REFUSAL_BACKOFF_MS)
     return { ok: false, reason: "LM Studio refused to load it in the last 5 min" };
   if (estimate) {
@@ -172,8 +178,16 @@ export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now(
     if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
     if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
   }
-  if (freePercent !== undefined && freePercent < MIN_FREE_PERCENT)
-    return { ok: false, reason: `memory ${freePercent}% free < ${MIN_FREE_PERCENT}%` };
+  if (freePercent === undefined) return { ok: true, reason: "" };
+  // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
+  const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
+  const after =
+    needGiB === undefined ? freePercent : Math.round(freePercent - (needGiB / totalGiB) * 100);
+  if (after < MIN_FREE_PERCENT)
+    return {
+      ok: false,
+      reason: `memory would drop to ${after}% free (need ${MIN_FREE_PERCENT}%); close apps or use the fast model`,
+    };
   return { ok: true, reason: "" };
 }
 

@@ -60,6 +60,7 @@ interface LocalChatModule {
     readonly freePercent?: number;
     readonly refusedAt?: number;
     readonly now?: number;
+    readonly totalGiB?: number;
   }) => { ok: boolean; reason: string };
   readonly isVisionModel: (listing: unknown, id: string) => boolean;
   readonly stripThinking: (text: string) => string;
@@ -358,14 +359,21 @@ describe("local models", () => {
       loadRefused("Error: Model loading was stopped due to insufficient system resources."),
     ).toBe(true);
 
-    const fits = { ok: true, output: estimateOutput(14.52, true) };
-    expect(judgeDeepFit({ estimate: fits, freePercent: 71 })).toEqual({ ok: true, reason: "" });
-    expect(judgeDeepFit({ estimate: fits }).ok).toBe(true);
-    expect(judgeDeepFit({}).ok).toBe(true);
-    expect(judgeDeepFit({ estimate: fits, freePercent: 24 })).toEqual({
-      ok: false,
-      reason: "memory 24% free < 25%",
+    // Measured on the 24 GB Mac: 15.17 GiB at 64% free crashed it; 11.61 GiB at 81% free ran.
+    const big = { ok: true, output: estimateOutput(15.17, true) };
+    const small = { ok: true, output: estimateOutput(11.61, true) };
+    expect(judgeDeepFit({ estimate: small, freePercent: 81, totalGiB: 24 })).toEqual({
+      ok: true,
+      reason: "",
     });
+    expect(judgeDeepFit({ estimate: big, freePercent: 64, totalGiB: 24 })).toEqual({
+      ok: false,
+      reason: "memory would drop to 1% free (need 25%); close apps or use the fast model",
+    });
+    expect(judgeDeepFit({ estimate: small, freePercent: 66, totalGiB: 24 }).ok).toBe(false);
+    expect(judgeDeepFit({ estimate: small }).ok).toBe(true);
+    expect(judgeDeepFit({}).ok).toBe(true);
+    expect(judgeDeepFit({ freePercent: 24 }).ok).toBe(false);
     expect(
       judgeDeepFit({
         estimate: { ok: true, output: estimateOutput(20.97, false) },
@@ -577,7 +585,12 @@ function startAgent(
     NodeFS.writeFileSync(NodePath.join(lmsDir, "mode.txt"), lms);
   }
   const child = NodeChildProcess.spawn(process.execPath, [AGENT], {
-    env: { PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`, HOME: home, ...env },
+    env: {
+      PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
+      HOME: home,
+      LOCAL_TOTAL_GIB: "64",
+      ...env,
+    },
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr.resume();
@@ -906,7 +919,7 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it("defaults to Qwen, keeps it loaded for an hour, and retries an all-thinking reply once", async () => {
+  it("defaults to Qwen, unloads it five idle minutes after a job, and retries an all-thinking reply once", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "fits" });
@@ -919,7 +932,7 @@ describe("local chat agent over stdio", () => {
       });
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
         `load ${QWEN} --context-length 8192 --estimate-only`,
-        `load ${QWEN} --context-length 8192 --ttl 3600 -y`,
+        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
       expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("/no_think");
