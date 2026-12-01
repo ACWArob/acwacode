@@ -360,8 +360,8 @@ describe("local models", () => {
 
     const fits = { ok: true, output: estimateOutput(14.52, true) };
     expect(judgeDeepFit({ estimate: fits, freePercent: 71 })).toEqual({ ok: true, reason: "" });
-    expect(judgeDeepFit({ estimate: fits, freePercent: undefined }).ok).toBe(true);
-    expect(judgeDeepFit({ estimate: undefined, freePercent: undefined }).ok).toBe(true);
+    expect(judgeDeepFit({ estimate: fits }).ok).toBe(true);
+    expect(judgeDeepFit({}).ok).toBe(true);
     expect(judgeDeepFit({ estimate: fits, freePercent: 24 })).toEqual({
       ok: false,
       reason: "memory 24% free < 25%",

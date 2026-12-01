@@ -994,18 +994,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? undefined
       : clampManagedRuntimeMode(managedPolicy, compatibleRuntimeMode, compatibleRuntimeModes);
 
-  const providerSendBlockReason = getAntigravitySendBlockReason(
-    selectedProviderEntry?.snapshot,
-    selectedModel,
-  );
-  const baseSendDisabledReason =
-    externalSendDisabledReason ??
-    (multipleModelSelections?.length === 0 ? "Select at least one model." : null) ??
-    (activePendingProgress
-      ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
@@ -1127,6 +1115,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             }) ?? (mentionSelection ? undefined : addressedSelection.options),
         }
       : null;
+  // The model that takes the message decides; a thread parked on a retired model still sends.
+  const providerSendBlockReason = mentionTarget
+    ? getAntigravitySendBlockReason(addressedEntry?.snapshot, mentionTarget.model)
+    : getAntigravitySendBlockReason(selectedProviderEntry?.snapshot, selectedModel);
+  const baseSendDisabledReason =
+    externalSendDisabledReason ??
+    (multipleModelSelections?.length === 0 ? "Select at least one model." : null) ??
+    (activePendingProgress
+      ? attachmentBlockReason
+      : (attachmentBlockReason ??
+        runtimeModeCeilingDenial ??
+        (multipleModelSelections === null ? providerSendBlockReason : null)));
   // No model is picked in the composer, so starting a new worktree waits for an @mention.
   const worktreeNeedsMention =
     props.createsWorktree &&
