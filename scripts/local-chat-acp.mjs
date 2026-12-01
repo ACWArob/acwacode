@@ -500,6 +500,12 @@ const modelsUp = (timeoutMs) =>
 
 // Checked before every request: LM Studio unloads the model after 10 idle minutes, and its
 // just-in-time reload would use the default context instead of ours.
+/** Loaded Gemma or Qwen ids in `lms ps` output, other than `keep`. */
+export function otherChatModels(psOutput, keep) {
+  const ids = psOutput.match(/[\w./:-]*(?:gemma|qwen)[\w./:-]*/gi) ?? [];
+  return [...new Set(ids)].filter((id) => id !== keep && !/embed/i.test(id));
+}
+
 async function ensureModel(model, deep = false) {
   const hasLms = NodeFS.existsSync(LMS);
   if (hasLms) {
@@ -509,7 +515,10 @@ async function ensureModel(model, deep = false) {
     const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
     if (!ps.stdout.includes(model)) {
       // Gemma and Qwen do not fit in 24 GB together, so only one local model stays loaded.
-      await execFile(LMS, ["unload", "--all"], { timeout: 60000 });
+      // Only the other chat model goes: `--all` would also drop the embeddings model.
+      for (const other of otherChatModels(ps.stdout, model)) {
+        await execFile(LMS, ["unload", other], { timeout: 60000 });
+      }
       const args = [
         "load",
         model,

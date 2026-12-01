@@ -124,8 +124,21 @@ export function resolveLastAgentSelection(input: {
     (input.isPrepaid === undefined || !input.isPrepaid(latest))
   )
     return latest;
-  // The last resort even when it failed too: a visible failure beats silently posting notes.
-  return input.route.general;
+  // When the general route is a model that failed here, or shares a provider with one that did
+  // (a plan that rejects one large model tends to reject its siblings), stay with the last agent
+  // that worked, even if it is low on usage: a chat that can't continue is worse.
+  const general = input.route.general;
+  const suspect =
+    general !== null &&
+    input.runs.some(
+      (run) =>
+        run.modelSelection.instanceId === general.instanceId &&
+        isFailedSelection(input.runs, run.modelSelection),
+    );
+  if (suspect && usable(latest) && (input.isPrepaid === undefined || !input.isPrepaid(latest)))
+    return latest;
+  // Otherwise the last resort even when it failed too: a visible failure beats silently posting notes.
+  return general;
 }
 
 type RouteEntry = Pick<ProviderInstanceEntry, "instanceId" | "driverKind" | "isAvailable"> & {
@@ -148,7 +161,7 @@ const addressed = (names: string) =>
   );
 
 // Antigravity rejects its larger models on some plans, which fails the run; Flash is always accepted.
-const GEMINI_FLASH = /flash$/i;
+const GEMINI_FLASH = /flash/i;
 
 const NAMED_AGENTS = [
   { label: "Claude", driver: "claudeAgent", model: /opus/i, names: addressed("claude|opus") },
@@ -322,9 +335,17 @@ export function autoRoute(
 const generalRoute = (entries: ReadonlyArray<RouteEntry>, fallback: ModelSelection) =>
   pickModel(entries, "claudeAgent", /opus/i) ??
   (entries.some((entry) => entry.instanceId === fallback.instanceId && entry.isAvailable)
-    ? (pickModel(
-        entries,
-        (entry) => entry.instanceId === fallback.instanceId && entry.driverKind === "antigravity",
-        GEMINI_FLASH,
-      ) ?? fallback)
+    ? (flashOn(entries, fallback) ?? fallback)
     : null);
+
+/** The thread's Antigravity instance on a Flash model, never its default large one. */
+const flashOn = (entries: ReadonlyArray<RouteEntry>, fallback: ModelSelection) => {
+  const entry = entries.find(
+    (candidate) =>
+      candidate.instanceId === fallback.instanceId &&
+      candidate.driverKind === "antigravity" &&
+      candidate.isAvailable,
+  );
+  const flash = entry?.models.find((model) => GEMINI_FLASH.test(model.slug));
+  return entry && flash ? { instanceId: entry.instanceId, model: flash.slug } : null;
+};

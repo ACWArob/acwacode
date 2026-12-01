@@ -41,6 +41,22 @@ describe("resolveLastAgentSelection", () => {
     ["a clear topic over the last agent", { runs, route: topicCodex }, codex],
     ["the general pick in a channel that never ran an agent", { route: generalCodex }, codex],
     [
+      "the last agent that worked, though low on usage, when the general route is a sibling of the rejected model",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude },
+          {
+            ordinal: 2,
+            modelSelection: { instanceId: codex.instanceId, model: "rejected-big" },
+            status: "failed" as const,
+          },
+        ],
+        canContinue: (s: ModelSelection) => s !== claude,
+        route: generalCodex,
+      },
+      claude,
+    ],
+    [
       "the general pick when the last agent is gone",
       { runs, isRoutable: () => false, route: generalCodex },
       codex,
@@ -251,6 +267,12 @@ describe("autoRoute", () => {
     };
     const withoutClaude = entries.filter((candidate) => candidate.driverKind !== "claudeAgent");
     expect(autoRoute("its there", withoutClaude, argon).general?.model).toBe("gemini-3.8-flash");
+    const tiered = [
+      entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash-high"]),
+    ];
+    expect(autoRoute("its there", tiered, argon).general?.model).toBe("gemini-3.8-flash-high");
+    const noFlash = [entry("antigravity", "antigravity", ["gemini-4-hydrogen", "gemini-4-argon"])];
+    expect(autoRoute("its there", noFlash, argon).general?.model).toBe("gemini-4-argon");
   });
 
   it("sends everything else to Opus", () => {
