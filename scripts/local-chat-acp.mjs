@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// A chat-only ACP agent for a small local model served by LM Studio's OpenAI-compatible API.
-// "Basic" streams the local model directly. "Assisted" asks a stronger reasoner CLI for a short plan,
-// runs each step on the local model, then has the reasoner check and assemble the answer.
+// A chat-only ACP agent for local models served by LM Studio. "Basic" streams Gemma directly; "deep"
+// streams the big local Qwen. "Assisted" has a reasoner (local Qwen if it fits, else a hosted CLI)
+// plan, runs the steps on Gemma, then has the reasoner check and assemble the answer.
 // Zero dependencies: copy it anywhere and point a Local ACP command instance at it.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
@@ -24,11 +24,32 @@ const FILE_CHAR_CAP = 12000;
 const REASONER_PROMPT_CAP = 12000;
 const REASONER_TIMEOUT_MS = 90000;
 const MAX_STEPS = 5;
+const LOAD_TIMEOUT_MS = 180000;
+const COMPLETION_TIMEOUT_MS = 300000;
+const DESCRIBE_MAX_TOKENS = 700;
+
+const DEEP_MODEL_PATTERN = /qwen3\.8.*27b/i;
+const DEEP_CONTEXT_LENGTH = 8192;
+// Input + output must stay under the 8k context; token estimates are rough (chars / 4).
+const DEEP_INPUT_TOKEN_BUDGET = 4500;
+const DEEP_LAST_TURN_CHARS = 14000;
+const DEEP_MAX_TOKENS = 2500;
+const DEEP_LOAD_TIMEOUT_MS = 300000;
+const DEEP_COMPLETION_TIMEOUT_MS = 600000;
+const DEEP_LOOKUP_TTL_MS = 30000;
+const GIB = 1024 ** 3;
+const DEEP_MIN_RECLAIMABLE_BYTES = 17 * GIB;
+const DEEP_MAX_SWAP_USED_BYTES = 4 * GIB;
 
 const BASIC = "gemma-basic";
 export const ASSISTED = "gemma-assisted";
+export const DEEP = "qwen-deep";
 const PLANNER_UNAVAILABLE = "(Planner unavailable, answered by Gemma alone.)";
 const CHECKER_UNAVAILABLE = "(Checker unavailable, this answer was not verified.)";
+export const DEEP_BUSY =
+  "Your Mac is too busy for the deep model right now, so Gemma answered instead.";
+const DEEP_MISSING = "Qwen isn't installed in LM Studio, so Gemma answered instead.";
+const IMAGE_DESCRIPTION_HEADER = "[Description of the attached image(s), written by Gemma]";
 
 const SYSTEM_PROMPT =
   "You are a fast local assistant running on the user's Mac. Answer directly and concisely. " +
@@ -41,6 +62,16 @@ const STEP_SYSTEM_PROMPT =
 
 const REASONER_SYSTEM_PROMPT =
   "You have no tools. Do not read, write or run anything. Reply with only what the prompt asks for.";
+
+const DEEP_SYSTEM_PROMPT =
+  "You are a careful local assistant running on the user's Mac. Think it through, then answer clearly. " +
+  "You cannot run tools, browse or open files unless their text is pasted or attached. " +
+  "Images reach you only as text descriptions written by another model.";
+
+const DESCRIBE_SYSTEM_PROMPT =
+  "Describe images for a text-only model that cannot see them. Transcribe all visible text, numbers and " +
+  "code exactly, then describe the layout, objects, charts and anything relevant to the user's request. " +
+  "Do not answer the request and do not add opinions.";
 
 /** Removes the coding-agent instructions kotrai wraps around ACP prompts; a chat model only needs the request. */
 function stripHostWrappers(text) {
@@ -184,6 +215,76 @@ function toOpenAiMessage({ role, content, images }) {
   };
 }
 
+/** Messages asking the vision model to describe the turn's images for the text-only deep model. */
+export function buildDescribeMessages(request, images) {
+  const content = `The user's request, for context:\n${capText(request, 4000)}\n\nDescribe the attached image(s).`;
+  return buildChatMessages(DESCRIBE_SYSTEM_PROMPT, [{ role: "user", content, images }], {
+    budget: Number.POSITIVE_INFINITY,
+  });
+}
+
+export const withImageDescription = (content, description) =>
+  `${content}\n\n${IMAGE_DESCRIPTION_HEADER}\n${description}`;
+
+/**
+ * History for the text-only deep model: images become a note (or, for the latest turn, the given
+ * description), and the latest turn is capped so it fits the small deep context.
+ */
+export function toTextOnlyHistory(history, description, lastTurnChars = DEEP_LAST_TURN_CHARS) {
+  return history.map((entry, index) => {
+    const last = index === history.length - 1;
+    let content = last ? capText(entry.content, lastTurnChars) : entry.content;
+    if (last && description) content = withImageDescription(content, description);
+    else if ((entry.images?.length ?? 0) > 0 && !content.includes(IMAGE_DESCRIPTION_HEADER))
+      content = `${content}\n[${entry.images.length} image(s) were attached here; you cannot see them]`;
+    return { role: entry.role, content, images: [] };
+  });
+}
+
+export const pickDeepModel = (ids) => ids.find((id) => DEEP_MODEL_PATTERN.test(id));
+
+/** Model keys from `lms ls --json`, or the first column of its plain table output. */
+export function parseLmsModelIds(stdout) {
+  try {
+    const parsed = JSON.parse(stdout);
+    if (Array.isArray(parsed))
+      return parsed.map((entry) => String(entry?.modelKey ?? entry?.path ?? entry?.id ?? ""));
+  } catch {
+    // Older lms prints a table.
+  }
+  return String(stdout)
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/)[0] ?? "")
+    .filter((id) => id.length > 0);
+}
+
+/** Bytes macOS can hand out without swapping: free + inactive + speculative + purgeable pages. */
+export function parseVmStat(text) {
+  const pageSize = /page size of (\d+) bytes/.exec(String(text));
+  if (!pageSize) return undefined;
+  const pages = (name) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(text)?.[1] ?? 0);
+  const total = pages("free") + pages("inactive") + pages("speculative") + pages("purgeable");
+  return total * Number(pageSize[1]);
+}
+
+/** Used swap in bytes from `sysctl vm.swapusage`. */
+export function parseSwapUsed(text) {
+  const match = /used = ([\d.]+)([KMG])/.exec(String(text));
+  if (!match) return undefined;
+  return Number(match[1]) * 1024 ** ("KMG".indexOf(match[2]) + 1);
+}
+
+/** `loadedBytes` counts models that get unloaded first. Unknown memory (not macOS) is allowed. */
+export function deepMemoryOk({ reclaimableBytes, swapUsedBytes, loadedBytes = 0 }) {
+  if (reclaimableBytes === undefined) return true;
+  return (
+    reclaimableBytes + loadedBytes >= DEEP_MIN_RECLAIMABLE_BYTES &&
+    (swapUsedBytes ?? 0) <= DEEP_MAX_SWAP_USED_BYTES
+  );
+}
+
+const stripThinking = (text) => text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+
 /** Splits buffered SSE text into complete `data:` payloads; returns the unfinished tail. */
 export function parseSseLines(buffer) {
   const lines = buffer.split(/\r?\n/);
@@ -198,7 +299,11 @@ export function parseSseLines(buffer) {
     }
     try {
       const parsed = JSON.parse(data);
-      if (parsed.usage) events.push({ usage: parsed.usage });
+      if (parsed.usage)
+        events.push({
+          usage: parsed.usage,
+          ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+        });
       const delta = parsed.choices?.[0]?.delta ?? {};
       events.push({
         text: typeof delta.content === "string" ? delta.content : "",
@@ -394,8 +499,8 @@ const modelsUp = (timeoutMs) =>
     .catch(() => undefined);
 
 // Checked before every request: LM Studio unloads the model after 10 idle minutes, and its
-// just-in-time reload would use the default context instead of 16k.
-async function ensureModel(model) {
+// just-in-time reload would use the default context instead of ours.
+async function ensureModel(model, deep = false) {
   const hasLms = NodeFS.existsSync(LMS);
   if (hasLms) {
     if ((await modelsUp(3000)) === undefined) {
@@ -403,16 +508,20 @@ async function ensureModel(model) {
     }
     const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
     if (!ps.stdout.includes(model)) {
+      // Gemma and Qwen do not fit in 24 GB together, so only one local model stays loaded.
+      await execFile(LMS, ["unload", "--all"], { timeout: 60000 });
       const args = [
         "load",
         model,
         "--context-length",
-        String(CONTEXT_LENGTH),
+        String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
         "--ttl",
         "600",
         "-y",
       ];
-      const loaded = await execFile(LMS, args, { timeout: 180000 });
+      const loaded = await execFile(LMS, args, {
+        timeout: deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS,
+      });
       if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
     }
   }
@@ -426,7 +535,36 @@ async function ensureModel(model) {
 }
 
 /** Streams one chat completion; calls onText per delta and returns the full text. */
-async function streamCompletion({ model, messages, maxTokens, signal, onText, onThought }) {
+async function streamCompletion({
+  model,
+  messages,
+  maxTokens,
+  signal,
+  onText,
+  onThought,
+  timeoutMs = COMPLETION_TIMEOUT_MS,
+}) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  try {
+    return await streamCompletionUntil({
+      model,
+      messages,
+      maxTokens,
+      signal: AbortSignal.any([signal, timeout]),
+      onText,
+      onThought,
+    });
+  } catch (error) {
+    if (timeout.aborted && !signal.aborted) {
+      throw new UserFacingError(
+        `${model} took over ${Math.round(timeoutMs / 60000)} minutes and was stopped.`,
+      );
+    }
+    throw error;
+  }
+}
+
+async function streamCompletionUntil({ model, messages, maxTokens, signal, onText, onThought }) {
   let response;
   try {
     response = await fetch(`${BASE}/chat/completions`, {
@@ -460,7 +598,7 @@ async function streamCompletion({ model, messages, maxTokens, signal, onText, on
     const parsed = parseSseLines(buffer);
     buffer = parsed.rest;
     for (const event of parsed.events) {
-      if (event.usage) logUsage(model, event.usage);
+      if (event.usage) logUsage(event.model ?? model, event.usage);
       if (event.done) return full;
       if (event.thought) onThought?.(event.thought);
       if (event.text) {
@@ -489,6 +627,57 @@ function logUsage(model, usage) {
   } catch {}
 }
 
+let deepLookup;
+/** The installed Qwen deep model id, or undefined. `available` is a /v1/models list already fetched. */
+async function findDeepModel(available) {
+  if (process.env.LOCAL_DEEP_MODEL) return process.env.LOCAL_DEEP_MODEL;
+  if (deepLookup !== undefined && Date.now() - deepLookup.at < DEEP_LOOKUP_TTL_MS) {
+    return deepLookup.id;
+  }
+  const listed = available ?? (await modelsUp(1500)) ?? [];
+  let id = pickDeepModel(listed.map((entry) => String(entry?.id ?? "")));
+  if (id === undefined && NodeFS.existsSync(LMS)) {
+    const ls = await execFile(LMS, ["ls", "--json"], { timeout: 15000 });
+    if (ls.ok) id = pickDeepModel(parseLmsModelIds(ls.stdout));
+  }
+  deepLookup = { at: Date.now(), id };
+  return id;
+}
+
+/** True when the deep model is already loaded or the Mac has room for it without heavy swapping. */
+async function deepMemoryAllows(deepId) {
+  let loadedBytes = 0;
+  if (NodeFS.existsSync(LMS)) {
+    const ps = await execFile(LMS, ["ps", "--json"], { timeout: 30000 });
+    if (ps.stdout.includes(deepId)) return true;
+    try {
+      const loaded = JSON.parse(ps.stdout);
+      if (Array.isArray(loaded)) {
+        loadedBytes = loaded.reduce((sum, entry) => sum + (Number(entry?.sizeBytes) || 0), 0);
+      }
+    } catch {
+      // No size info; judge on free memory alone.
+    }
+  }
+  const [vm, swap] = await Promise.all([
+    execFile("vm_stat", [], { timeout: 5000 }),
+    execFile("sysctl", ["vm.swapusage"], { timeout: 5000 }),
+  ]);
+  const memory = {
+    reclaimableBytes: vm.ok ? parseVmStat(vm.stdout) : undefined,
+    swapUsedBytes: swap.ok ? parseSwapUsed(swap.stdout) : undefined,
+    loadedBytes,
+  };
+  const ok = deepMemoryOk(memory);
+  if (!ok) {
+    const gb = (bytes) => ((bytes ?? 0) / GIB).toFixed(1);
+    log(
+      `deep model skipped: ${gb(memory.reclaimableBytes)} GB free + ${gb(loadedBytes)} GB loaded, ${gb(memory.swapUsedBytes)} GB swap used`,
+    );
+  }
+  return ok;
+}
+
 let reasonerDir;
 function emptyReasonerDir() {
   reasonerDir ??= NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-reasoner-"));
@@ -502,7 +691,8 @@ function reasonerBackends(prompt) {
     const [command, ...args] = override.trim().startsWith("[") ? JSON.parse(override) : [override];
     return [{ name: "custom", command, args, input: prompt }];
   }
-  const choice = (process.env.ASSIST_REASONER ?? "auto").toLowerCase();
+  const raw = (process.env.ASSIST_REASONER ?? "auto").toLowerCase();
+  const choice = raw === "hosted" ? "auto" : raw;
   const home = NodeOS.homedir();
   const common = ["/opt/homebrew/bin", "/usr/local/bin", NodePath.join(home, ".local", "bin")];
   const backends = [];
@@ -573,7 +763,8 @@ async function askReasoner(prompt, signal) {
   return undefined;
 }
 
-function modelList(available) {
+/** Picker models; `deepId` is the installed Qwen deep model, if any. */
+export function modelList(available, deepId) {
   const models = [
     {
       modelId: BASIC,
@@ -583,12 +774,21 @@ function modelList(available) {
     {
       modelId: ASSISTED,
       name: "Gemma assisted (local + planner)",
-      description: `${LOCAL_MODEL} does the steps; a stronger model plans and checks`,
+      description: deepId
+        ? `${LOCAL_MODEL} does the steps; Qwen plans and checks on this Mac when memory allows`
+        : `${LOCAL_MODEL} does the steps; a stronger model plans and checks`,
     },
   ];
+  if (deepId) {
+    models.push({
+      modelId: DEEP,
+      name: "Qwen 3.8 (deep, local)",
+      description: `${deepId} on this Mac: slower, stronger answers, text only, no tools`,
+    });
+  }
   for (const entry of available ?? []) {
     const id = String(entry?.id ?? "");
-    if (!id || id === LOCAL_MODEL || /embed/i.test(id)) continue;
+    if (!id || id === LOCAL_MODEL || id === deepId || /embed/i.test(id)) continue;
     models.push({
       modelId: `basic:${id}`,
       name: `${id} (local)`,
@@ -631,34 +831,132 @@ function runAgent() {
 
   const newSession = async (sessionId) => {
     sessions.set(sessionId, { mode: BASIC, history: [], controller: undefined });
-    return { currentModelId: BASIC, availableModels: modelList(await modelsUp(1500)) };
+    const available = await modelsUp(1500);
+    return {
+      currentModelId: BASIC,
+      availableModels: modelList(available, await findDeepModel(available)),
+    };
   };
 
-  const answerBasic = async (sessionId, session, signal, history) => {
-    const model = localModelFor(session.mode);
-    await ensureModel(model);
+  const answerWith = async (sessionId, model, signal, history, deep = false) => {
+    await ensureModel(model, deep);
     return streamCompletion({
       model,
-      messages: buildChatMessages(SYSTEM_PROMPT, history),
-      maxTokens: MAX_TOKENS,
+      messages: deep
+        ? buildChatMessages(DEEP_SYSTEM_PROMPT, history, {
+            budget: DEEP_INPUT_TOKEN_BUDGET,
+            maxImages: 0,
+          })
+        : buildChatMessages(SYSTEM_PROMPT, history),
+      maxTokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
+      timeoutMs: deep ? DEEP_COMPLETION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS,
       signal,
       onText: (text) => update(sessionId, "agent_message_chunk", text),
       onThought: (text) => update(sessionId, "agent_thought_chunk", text),
     });
   };
 
+  const answerBasic = (sessionId, session, signal, history) =>
+    answerWith(sessionId, localModelFor(session.mode), signal, history);
+
+  const answerDeep = async (sessionId, session, signal, turn) => {
+    const history = [
+      ...session.history,
+      { role: "user", content: turn.content, images: turn.images },
+    ];
+    const deepId = await findDeepModel();
+    if (deepId === undefined || !(await deepMemoryAllows(deepId))) {
+      const line = deepId === undefined ? DEEP_MISSING : DEEP_BUSY;
+      update(sessionId, "agent_message_chunk", `${line}\n\n`);
+      return `${line}\n\n${await answerWith(sessionId, LOCAL_MODEL, signal, history)}`;
+    }
+    let description = "";
+    if (turn.images.length > 0) {
+      update(
+        sessionId,
+        "agent_thought_chunk",
+        "Qwen reads text only, so Gemma is describing the image first.\n",
+      );
+      await ensureModel(LOCAL_MODEL);
+      description = (
+        await streamCompletion({
+          model: LOCAL_MODEL,
+          messages: buildDescribeMessages(turn.content, turn.images),
+          maxTokens: DESCRIBE_MAX_TOKENS,
+          signal,
+        })
+      ).trim();
+    }
+    const text = await answerWith(
+      sessionId,
+      deepId,
+      signal,
+      toTextOnlyHistory(history, description),
+      true,
+    );
+    // Kept in history so later deep turns still know what the image showed.
+    if (description) turn.content = withImageDescription(turn.content, description);
+    return text;
+  };
+
+  /** Local Qwen as planner/checker when it is installed, wanted and fits in memory. */
+  const localReasonerId = async (progress) => {
+    const choice = (process.env.ASSIST_REASONER ?? "auto").toLowerCase();
+    if (process.env.ASSIST_REASONER_CMD || (choice !== "auto" && choice !== "local")) {
+      return undefined;
+    }
+    const deepId = await findDeepModel();
+    if (deepId === undefined) return undefined;
+    if (await deepMemoryAllows(deepId)) return deepId;
+    progress("Mac too busy for Qwen, using the hosted planner.");
+    return undefined;
+  };
+
+  const askLocal = async (deepId, prompt, signal, onText) => {
+    let streamed = false;
+    try {
+      await ensureModel(deepId, true);
+      const text = await streamCompletion({
+        model: deepId,
+        messages: [
+          { role: "system", content: REASONER_SYSTEM_PROMPT },
+          { role: "user", content: prompt },
+        ],
+        maxTokens: DEEP_MAX_TOKENS,
+        timeoutMs: DEEP_COMPLETION_TIMEOUT_MS,
+        signal,
+        onText:
+          onText &&
+          ((chunk) => {
+            streamed = true;
+            onText(chunk);
+          }),
+      });
+      const answer = stripThinking(text);
+      return answer.length > 0 ? answer : undefined;
+    } catch (error) {
+      if (streamed || signal.aborted) throw error;
+      log(`local reasoner failed: ${error?.message ?? error}`);
+      return undefined;
+    }
+  };
+
   const answerAssisted = async (sessionId, session, signal, turn) => {
     const progress = (line) => update(sessionId, "agent_thought_chunk", `${line}\n`);
     const history = [...session.history, { role: "user", ...turn }];
-    progress("Planning…");
-    const planReply = await askReasoner(
-      buildPlanPrompt({
-        request: turn.content,
-        history: session.history,
-        attachments: turn.attachments,
-      }),
-      signal,
-    );
+    // Swapping Gemma and Qwen costs 10-20 s each way, so Qwen plans, Gemma runs every step, Qwen checks.
+    let deepId = await localReasonerId(progress);
+    progress(deepId ? "Planning with Qwen (local)…" : "Planning…");
+    const planPrompt = buildPlanPrompt({
+      request: turn.content,
+      history: session.history,
+      attachments: turn.attachments,
+    });
+    let planReply = deepId ? await askLocal(deepId, planPrompt, signal) : undefined;
+    if (planReply === undefined && !signal.aborted) {
+      deepId = undefined;
+      planReply = await askReasoner(planPrompt, signal);
+    }
     if (signal.aborted) return "";
     if (planReply === undefined) {
       const text = await answerBasic(sessionId, session, signal, history);
@@ -684,14 +982,19 @@ function runAgent() {
       });
       outputs.set(step.id, output.trim());
     }
-    progress("Checking…");
-    const final = await askReasoner(
-      buildCheckPrompt({ request: turn.content, plan, outputs }),
-      signal,
-    );
+    progress(deepId ? "Checking with Qwen (local)…" : "Checking…");
+    const checkPrompt = buildCheckPrompt({ request: turn.content, plan, outputs });
+    let streamed = false;
+    let final = deepId
+      ? await askLocal(deepId, checkPrompt, signal, (text) => {
+          streamed = true;
+          update(sessionId, "agent_message_chunk", text);
+        })
+      : undefined;
+    if (final === undefined && !signal.aborted) final = await askReasoner(checkPrompt, signal);
     if (signal.aborted) return "";
     if (final !== undefined) {
-      update(sessionId, "agent_message_chunk", final);
+      if (!streamed) update(sessionId, "agent_message_chunk", final);
       return final;
     }
     const merged = plan.steps.map((step) => `[${step.id}]\n${outputs.get(step.id)}`).join("\n\n");
@@ -725,10 +1028,12 @@ function runAgent() {
       answer =
         session.mode === ASSISTED
           ? await answerAssisted(sessionId, session, controller.signal, turn)
-          : await answerBasic(sessionId, session, controller.signal, [
-              ...session.history,
-              { role: "user", content: turn.content, images: turn.images },
-            ]);
+          : session.mode === DEEP
+            ? await answerDeep(sessionId, session, controller.signal, turn)
+            : await answerBasic(sessionId, session, controller.signal, [
+                ...session.history,
+                { role: "user", content: turn.content, images: turn.images },
+              ]);
     } catch (error) {
       if (!controller.signal.aborted) {
         log(error?.stack ?? String(error));
@@ -770,7 +1075,12 @@ function runAgent() {
       case "session/set_model": {
         const session = sessions.get(String(params.sessionId));
         const modelId = String(params.modelId);
-        if (modelId !== BASIC && modelId !== ASSISTED && !modelId.startsWith("basic:")) {
+        if (
+          modelId !== BASIC &&
+          modelId !== ASSISTED &&
+          modelId !== DEEP &&
+          !modelId.startsWith("basic:")
+        ) {
           throw Object.assign(new Error(`Unknown model ${modelId}`), { code: -32602 });
         }
         if (session !== undefined) session.mode = modelId;

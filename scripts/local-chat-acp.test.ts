@@ -34,8 +34,36 @@ type OpenAiMessage = {
         | { readonly type: "image_url"; readonly image_url: { readonly url: string } }
       >;
 };
+interface PickerModel {
+  readonly modelId: string;
+  readonly name: string;
+}
 interface LocalChatModule {
   readonly ASSISTED: string;
+  readonly DEEP: string;
+  readonly DEEP_BUSY: string;
+  readonly modelList: (
+    available: ReadonlyArray<{ readonly id: string }> | undefined,
+    deepId?: string,
+  ) => Array<PickerModel>;
+  readonly pickDeepModel: (ids: ReadonlyArray<string>) => string | undefined;
+  readonly parseLmsModelIds: (stdout: string) => Array<string>;
+  readonly parseVmStat: (text: string) => number | undefined;
+  readonly parseSwapUsed: (text: string) => number | undefined;
+  readonly deepMemoryOk: (input: {
+    readonly reclaimableBytes: number | undefined;
+    readonly swapUsedBytes: number | undefined;
+    readonly loadedBytes?: number;
+  }) => boolean;
+  readonly buildDescribeMessages: (
+    request: string,
+    images: ReadonlyArray<string>,
+  ) => Array<OpenAiMessage>;
+  readonly toTextOnlyHistory: (
+    history: ReadonlyArray<HistoryEntry>,
+    description: string,
+    lastTurnChars?: number,
+  ) => Array<HistoryEntry>;
   readonly promptToUserTurn: (
     blocks: ReadonlyArray<unknown>,
     readText: (path: string) => string | undefined,
@@ -69,16 +97,40 @@ interface LocalChatModule {
 
 const {
   ASSISTED,
+  DEEP,
+  DEEP_BUSY,
   buildChatMessages,
   buildCheckPrompt,
+  buildDescribeMessages,
   buildPlanPrompt,
   buildStepMessages,
   cleanCliOutput,
+  deepMemoryOk,
+  modelList,
   orderSteps,
+  parseLmsModelIds,
   parsePlan,
   parseSseLines,
+  parseSwapUsed,
+  parseVmStat,
+  pickDeepModel,
   promptToUserTurn,
+  toTextOnlyHistory,
 } = LocalChatUntyped as LocalChatModule;
+
+const QWEN = "qwen3.8-27b-uncensored-mlx";
+const GIB = 1024 ** 3;
+const vmStatOutput = (freePages: number) =>
+  [
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+    `Pages free:                               ${freePages}.`,
+    "Pages active:                             400000.",
+    "Pages inactive:                           100000.",
+    "Pages speculative:                         20000.",
+    "Pages wired down:                         150000.",
+    "Pages purgeable:                           10000.",
+    "",
+  ].join("\n");
 
 const AGENT = NodeURL.fileURLToPath(new URL("./local-chat-acp.mjs", import.meta.url));
 
@@ -243,23 +295,98 @@ describe("prompt assembly", () => {
   });
 });
 
+describe("local models", () => {
+  it("advertises the deep model only when Qwen is installed, without a duplicate basic entry", () => {
+    const available = [{ id: "gemma-4-e4b-it" }, { id: QWEN }, { id: "nomic-embed" }];
+    expect(modelList(available, QWEN).map((model) => model.modelId)).toEqual([
+      "gemma-basic",
+      "gemma-assisted",
+      DEEP,
+    ]);
+    expect(modelList(available, QWEN)[2]!.name).toBe("Qwen 3.8 (deep, local)");
+    expect(modelList([{ id: "gemma-4-e4b-it" }], undefined).map((model) => model.modelId)).toEqual([
+      "gemma-basic",
+      "gemma-assisted",
+    ]);
+  });
+
+  it("finds Qwen 3.8 27B in the server list or lms ls output", () => {
+    expect(pickDeepModel(["qwen3-4b", "gemma-4-e4b-it", "Qwen3.8-27B-Uncensored-MLX-4bit"])).toBe(
+      "Qwen3.8-27B-Uncensored-MLX-4bit",
+    );
+    expect(pickDeepModel(["qwen3-4b", "qwen3.8-8b"])).toBeUndefined();
+    expect(parseLmsModelIds(JSON.stringify([{ modelKey: QWEN }, { path: "a/b" }]))).toEqual([
+      QWEN,
+      "a/b",
+    ]);
+    expect(parseLmsModelIds(`${QWEN}   27B   16 GB\ngemma-4-e4b-it  4B  5 GB\n`)).toEqual([
+      QWEN,
+      "gemma-4-e4b-it",
+    ]);
+  });
+
+  it("reads reclaimable memory and swap, and only allows Qwen with room to spare", () => {
+    // (100000 free + 100000 inactive + 20000 speculative + 10000 purgeable) pages of 16 KiB.
+    expect(parseVmStat(vmStatOutput(100000))).toBe(230000 * 16384);
+    expect(parseVmStat("not macOS")).toBeUndefined();
+    expect(
+      parseSwapUsed(
+        "vm.swapusage: total = 3072.00M  used = 1867.25M  free = 1204.75M  (encrypted)",
+      ),
+    ).toBe(1867.25 * 1024 ** 2);
+    expect(parseSwapUsed("vm.swapusage: total = 8.00G  used = 5.50G  free = 2.50G")).toBe(
+      5.5 * GIB,
+    );
+    expect(deepMemoryOk({ reclaimableBytes: 18 * GIB, swapUsedBytes: GIB })).toBe(true);
+    expect(deepMemoryOk({ reclaimableBytes: 12 * GIB, swapUsedBytes: 0 })).toBe(false);
+    expect(
+      deepMemoryOk({ reclaimableBytes: 12 * GIB, swapUsedBytes: 0, loadedBytes: 6 * GIB }),
+    ).toBe(true);
+    expect(deepMemoryOk({ reclaimableBytes: 20 * GIB, swapUsedBytes: 5 * GIB })).toBe(false);
+    expect(deepMemoryOk({ reclaimableBytes: undefined, swapUsedBytes: undefined })).toBe(true);
+  });
+
+  it("asks Gemma for an image description and hands Qwen text only", () => {
+    const [, describe] = buildDescribeMessages("What does this chart say?", ["img1"]);
+    expect(JSON.stringify(describe)).toContain("img1");
+    expect(JSON.stringify(describe)).toContain("What does this chart say?");
+
+    const history = toTextOnlyHistory(
+      [
+        { role: "user", content: "earlier", images: ["old"] },
+        { role: "assistant", content: "ok" },
+        { role: "user", content: `q${"x".repeat(100)}`, images: ["img1"] },
+      ],
+      "A bar chart with three bars",
+      50,
+    );
+    expect(history.every((entry) => entry.images?.length === 0)).toBe(true);
+    expect(history[0]!.content).toContain("1 image(s) were attached here");
+    expect(history[2]!.content).toContain("[truncated: 51 more characters not shown]");
+    expect(history[2]!.content).toMatch(/written by Gemma\]\nA bar chart with three bars$/);
+  });
+});
+
 interface FakeModel {
   readonly url: string;
   readonly requests: Array<{
+    model: string;
     messages: Array<{ role: string; content: unknown }>;
     max_tokens: number;
   }>;
   readonly close: () => Promise<void>;
 }
 
-async function startFakeModel(): Promise<FakeModel> {
+const DEFAULT_MODELS = ["gemma-4-e4b-it", "nomic-embed", "qwen3-4b"];
+
+async function startFakeModel(models = DEFAULT_MODELS): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   const server = NodeHttp.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/v1/models") {
       res.setHeader("Content-Type", "application/json");
       res.end(
         JSON.stringify({
-          data: [{ id: "gemma-4-e4b-it" }, { id: "nomic-embed" }, { id: "qwen3-4b" }],
+          data: models.map((id) => ({ id })),
         }),
       );
       return;
@@ -279,13 +406,23 @@ async function startFakeModel(): Promise<FakeModel> {
         return;
       }
       res.write(": keep-alive\n\n");
-      if (step) {
+      if (last.includes("Reply with ONLY JSON")) {
+        chunk(JSON.stringify(FAKE_PLAN));
+      } else if (last.includes("Write the final answer for the user")) {
+        const ok = last.includes("out:Write the word") && last.includes("out:Uppercase the word");
+        chunk(`Checked by ${request.model}: ${ok ? "WORD" : "missing step outputs"}`);
+      } else if (last.includes("Describe the attached image")) {
+        chunk("A red square");
+      } else if (step) {
         chunk("out:");
         chunk(step[1]!);
       } else {
         chunk("Hello ");
         chunk("there");
       }
+      res.write(
+        `data: ${JSON.stringify({ choices: [], model: request.model, usage: { prompt_tokens: 5, completion_tokens: 2 } })}\n\n`,
+      );
       res.end("data: [DONE]\n\n");
     });
   });
@@ -307,11 +444,28 @@ interface Notification {
   readonly text: string;
 }
 
-function startAgent(env: Record<string, string>) {
+const FAKE_PLAN = {
+  steps: [
+    { id: "b", instruction: "Uppercase the word", needs: ["a"] },
+    { id: "a", instruction: "Write the word", needs: [] },
+  ],
+  final: "Return the uppercased word",
+};
+
+function startAgent(env: Record<string, string>, { freePages = 2_000_000 } = {}) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-home-"));
+  // Fake vm_stat and sysctl so the memory guard sees the same Mac on every OS.
+  const bin = NodePath.join(home, "bin");
+  NodeFS.mkdirSync(bin);
+  const script = (name: string, output: string) =>
+    NodeFS.writeFileSync(NodePath.join(bin, name), `#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\n`, {
+      mode: 0o755,
+    });
+  script("vm_stat", vmStatOutput(freePages));
+  script("sysctl", "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M");
   // HOME without ~/.lmstudio, so the agent never runs a real `lms`.
   const child = NodeChildProcess.spawn(process.execPath, [AGENT], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+    env: { PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`, HOME: home, ...env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stderr.resume();
@@ -340,6 +494,11 @@ function startAgent(env: Record<string, string>) {
   return {
     notifications,
     stray,
+    usageModels: () =>
+      NodeFS.readFileSync(NodePath.join(home, ".kotrai-local", "usage.jsonl"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).model),
     request: (method: string, params: Record<string, unknown>) =>
       new Promise<{ result?: any; error?: any }>((resolve) => {
         const id = nextId++;
@@ -371,6 +530,18 @@ const messageText = (notifications: ReadonlyArray<Notification>) =>
     .filter((update) => update.sessionUpdate === "agent_message_chunk")
     .map((update) => update.text)
     .join("");
+
+const thoughts = (notifications: ReadonlyArray<Notification>) =>
+  notifications
+    .filter((update) => update.sessionUpdate === "agent_thought_chunk")
+    .map((update) => update.text.trim());
+
+async function openSession(agent: ReturnType<typeof startAgent>, modelId: string) {
+  await agent.request("initialize", { protocolVersion: 1 });
+  const { result } = await agent.request("session/new", { cwd: "/tmp", mcpServers: [] });
+  await agent.request("session/set_model", { sessionId: result.sessionId, modelId });
+  return result as { sessionId: string; models: { availableModels: Array<PickerModel> } };
+}
 
 function writeFakeReasoner(dir: string) {
   const path = NodePath.join(dir, "fake-reasoner.mjs");
@@ -521,6 +692,81 @@ describe("local chat agent over stdio", () => {
       }
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });
+      await model.close();
+    }
+  });
+
+  it("plans with local Qwen, runs every step on Gemma, then checks with Qwen", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url });
+      const { sessionId, models } = await openSession(agent, ASSISTED);
+      expect(models.availableModels.map((entry) => entry.modelId)).toEqual([
+        "gemma-basic",
+        "gemma-assisted",
+        DEEP,
+      ]);
+      await agent.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "Write a word, then uppercase it" }],
+      });
+      expect(model.requests.map((request) => request.model)).toEqual([
+        QWEN,
+        "gemma-4-e4b-it",
+        "gemma-4-e4b-it",
+        QWEN,
+      ]);
+      expect(thoughts(agent.notifications)).toEqual([
+        "Planning with Qwen (local)…",
+        "Step 1/2: Write the word",
+        "Step 2/2: Uppercase the word",
+        "Checking with Qwen (local)…",
+      ]);
+      expect(messageText(agent.notifications)).toBe(`Checked by ${QWEN}: WORD`);
+      expect(agent.usageModels()).toEqual(model.requests.map((request) => request.model));
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("answers deep turns with Qwen, describing images with Gemma first", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", {
+        sessionId,
+        prompt: [
+          { type: "text", text: "What is this?" },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      });
+      expect(model.requests.map((request) => [request.model, request.max_tokens])).toEqual([
+        ["gemma-4-e4b-it", 700],
+        [QWEN, 2500],
+      ]);
+      expect(JSON.stringify(model.requests[0]!.messages)).toContain("data:image/png;base64,AAAA");
+      const deepRequest = JSON.stringify(model.requests[1]!.messages);
+      expect(deepRequest).not.toContain("image_url");
+      expect(deepRequest).toContain("A red square");
+      expect(thoughts(agent.notifications)).toEqual([
+        "Qwen reads text only, so Gemma is describing the image first.",
+      ]);
+      expect(messageText(agent.notifications)).toBe("Hello there");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("answers with Gemma and says so when the Mac is too busy for Qwen", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePages: 1000 });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(messageText(agent.notifications)).toBe(`${DEEP_BUSY}\n\nHello there`);
+      expect(model.requests.map((request) => request.model)).toEqual(["gemma-4-e4b-it"]);
+    } finally {
       await model.close();
     }
   });

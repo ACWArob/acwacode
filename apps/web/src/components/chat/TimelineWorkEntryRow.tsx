@@ -214,7 +214,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
+  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation, failedRunRetry } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -272,6 +272,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? failureItem.runId
         : null;
+    const retryElsewhere =
+      failedRunRetry !== null && failureItem.runId === failedRunRetry.runId ? failedRunRetry : null;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -312,6 +314,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             >
               <RotateCcwIcon aria-hidden />
               Retry
+            </Button>
+          </div>
+        ) : null}
+        {retryElsewhere !== null ? (
+          <div className="ms-7 pb-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={retryElsewhere.disabled}
+              onClick={retryElsewhere.onRetry}
+            >
+              <RotateCcwIcon aria-hidden />
+              Retry with {retryElsewhere.label}
             </Button>
           </div>
         ) : null}

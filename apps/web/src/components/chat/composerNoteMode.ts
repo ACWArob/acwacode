@@ -66,16 +66,42 @@ export function claudeLast<T extends { readonly modelSelection: ModelSelection }
   ];
 }
 
+type RunOutcome = Pick<OrchestrationV2Run, "ordinal" | "modelSelection"> &
+  Partial<Pick<OrchestrationV2Run, "status">>;
+
+const sameSelection = (a: ModelSelection, b: ModelSelection) =>
+  a.instanceId === b.instanceId && a.model === b.model;
+
+/** A selection whose run failed in this thread and has not completed a run since, e.g. a model the provider rejects. */
+export function isFailedSelection(runs: ReadonlyArray<RunOutcome>, selection: ModelSelection) {
+  let failedAt = -1;
+  let completedAt = -1;
+  for (const run of runs) {
+    if (!sameSelection(run.modelSelection, selection)) continue;
+    if (run.status === "failed") failedAt = Math.max(failedAt, run.ordinal);
+    else if (run.status === "completed") completedAt = Math.max(completedAt, run.ordinal);
+  }
+  return failedAt > completedAt;
+}
+
+/** The selection of the thread's latest run that didn't fail and whose selection isn't failing. */
+export function lastWorkingSelection(runs: ReadonlyArray<RunOutcome>): ModelSelection | null {
+  let latest: RunOutcome | null = null;
+  for (const run of runs) {
+    if (run.status === "failed" || isFailedSelection(runs, run.modelSelection)) continue;
+    if (latest === null || run.ordinal > latest.ordinal) latest = run;
+  }
+  return latest?.modelSelection ?? null;
+}
+
 /**
  * Who a message without an @mention goes to, unless the user switched to notes (null posts a
  * note): the agent the user picked, else a clear topic picks its paid agent, a follow-up stays with the agent of the channel's last run that didn't fail, and
- * anything else goes to the general pick (Opus).
+ * anything else goes to the general pick (Opus). A pick or topic whose model just failed in this
+ * thread is skipped, so a rejected model doesn't fail every retry.
  */
 export function resolveLastAgentSelection(input: {
-  readonly runs: ReadonlyArray<
-    Pick<OrchestrationV2Run, "ordinal" | "modelSelection"> &
-      Partial<Pick<OrchestrationV2Run, "status">>
-  >;
+  readonly runs: ReadonlyArray<RunOutcome>;
   readonly noteMode: boolean;
   readonly isRoutable: (selection: ModelSelection) => boolean;
   readonly route: AutoRoute;
@@ -86,21 +112,19 @@ export function resolveLastAgentSelection(input: {
   readonly canContinue?: (selection: ModelSelection) => boolean;
 }): ModelSelection | null {
   if (input.noteMode) return null;
-  if (input.pick && input.isRoutable(input.pick)) return input.pick;
-  if (input.route.topic) return input.route.topic.selection;
-  // A failed run does not keep the conversation: its agent may have rejected the model outright.
-  const latest = input.runs.reduce<(typeof input.runs)[number] | null>(
-    (best, run) =>
-      run.status !== "failed" && (best === null || run.ordinal > best.ordinal) ? run : best,
-    null,
-  );
+  const usable = (selection: ModelSelection | null): selection is ModelSelection =>
+    selection !== null && input.isRoutable(selection) && !isFailedSelection(input.runs, selection);
+  if (usable(input.pick)) return input.pick;
+  const topic = input.route.topic?.selection ?? null;
+  if (usable(topic)) return topic;
+  const latest = lastWorkingSelection(input.runs);
   if (
-    latest !== null &&
-    input.isRoutable(latest.modelSelection) &&
-    (input.canContinue === undefined || input.canContinue(latest.modelSelection)) &&
-    (input.isPrepaid === undefined || !input.isPrepaid(latest.modelSelection))
+    usable(latest) &&
+    (input.canContinue === undefined || input.canContinue(latest)) &&
+    (input.isPrepaid === undefined || !input.isPrepaid(latest))
   )
-    return latest.modelSelection;
+    return latest;
+  // The last resort even when it failed too: a visible failure beats silently posting notes.
   return input.route.general;
 }
 
@@ -208,6 +232,8 @@ export function namedDispatch(
   };
 }
 
+const OPEN_MODEL = /deepseek.*flash.*free/i;
+
 // Strongest reasoning first, then the cheap agents that can take several parts at once.
 const TEAM_POOL: ReadonlyArray<{
   readonly label: string;
@@ -235,11 +261,11 @@ const TEAM_POOL: ReadonlyArray<{
   },
   {
     label: "Open model",
-    role: "free: drafts, simple and repetitive parts; several at once",
-    // Free models only: paid OpenRouter models answer only when picked.
+    role: "free and fast; default for non-private drafts, bulk and repetitive parts, several at once; never private code or research (free hosted models may train on prompts)",
+    // Only the benchmarked fast free model: the other free ones are slow and time out.
     matches: (entry) =>
-      /opencode/i.test(entry.instanceId) && entry.models.some((m) => /free/i.test(m.slug)),
-    model: /free/i,
+      /opencode/i.test(entry.instanceId) && entry.models.some((m) => OPEN_MODEL.test(m.slug)),
+    model: OPEN_MODEL,
   },
 ];
 
@@ -263,7 +289,7 @@ export function teamDispatch(
   });
   return {
     lead,
-    hint: `(Run this as parallel work, not turns. Split it into independent parts and start them all at once, one delegate_task call per part, waiting for none. Agents: ${crew.join("; ")}. Give cheap agents the bulk and as many parts as fit; keep Sol for the hardest part. Hand pure reading or summarizing to local_ask if you have it. Coordinate and do any part that needs this conversation yourself. Say in one line who is on what, post each result here as it lands starting with its name, then merge them into one answer with next steps.)`,
+    hint: `(Run this as parallel work, not turns. Split it into independent parts and start them all at once, one delegate_task call per part, waiting for none. Agents: ${crew.join("; ")}. Give cheap agents the bulk and as many parts as fit; keep Sol for the hardest part. Pure reading, summarizing and extraction go to local_ask FIRST if you have it; check its result. Coordinate and do any part that needs this conversation yourself. Say in one line who is on what, post each result here as it lands starting with its name, then merge them into one answer with next steps.)`,
   };
 }
 

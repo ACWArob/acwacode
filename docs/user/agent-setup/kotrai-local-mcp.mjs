@@ -1,17 +1,33 @@
 #!/usr/bin/env node
-// Local Gemma helper for big agents (Claude, Codex, Gemini): an MCP stdio server with one tool,
-// local_ask. Gemma reads the files or screenshot itself, so the calling agent only pays for a short answer.
+// Local model helper for big agents (Claude, Codex, Gemini): an MCP stdio server with local_ask and
+// local_result. The local model reads the files or screenshot itself, so the calling agent only pays for a
+// short answer. Two models, one loaded at a time: fast (Gemma, vision) and deep (Qwen 27B, text only).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 const BASE = process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1";
-const MODEL = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 const LMS = `${NodeOS.homedir()}/.lmstudio/bin/lms`;
-const CONTEXT = 16384;
-const CHUNK_CHARS = 36000; // ~9k tokens, leaves room for the task and answer in a 16k window
+const GB = 1024 ** 3;
+const MODELS = {
+  // chunk: ~9k tokens, leaves room for the task and answer in a 16k window
+  fast: { context: 16384, chunk: 36000, timeout: 240000, extraTokens: 0 },
+  // chunk: ~3.5k tokens in an 8k window; extraTokens covers a <think> block before the answer
+  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 1536 },
+};
+const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
+const DEEP_PATTERN = /qwen3\.8.*27b/i;
+// Weights (~16 GB) plus an 8k KV cache and runtime; below this or with heavy swap the Mac starts paging.
+const DEEP_NEED_BYTES = 17 * GB;
+const SWAP_MAX_BYTES = 4 * GB;
+const FAST_FOOTPRINT_BYTES = 5 * GB; // freed when fast is unloaded to make room for deep
+// Small, mechanical jobs where Gemma's speed wins and deep reasoning adds nothing.
+const QUICK_KINDS = new Set(["extract", "classify", "summarize"]);
+const QUICK_MAX_CHARS = 12000;
 const MAX_INPUT_CHARS = 400000;
 const LOG_DIR = `${NodeOS.homedir()}/.kotrai-local`;
 const LOG = `${LOG_DIR}/jobs.jsonl`;
@@ -27,12 +43,14 @@ facts you are not given, or you are unsure, reply with exactly one line: ESCALAT
 const ASK = {
   name: "local_ask",
   description:
-    "Hand a job to a free local model (Gemma 4 E4B on this Mac) whenever it would be faster or cheaper than doing it " +
+    "Hand a job to a free local model on this Mac whenever it would be faster or cheaper than doing it " +
     "yourself. It reads files and screenshots itself (pass paths), so you only pay for its short answer. Good at: " +
     "summarizing or searching long logs, files, transcripts, pages; reading screenshots; classifying, tagging, " +
     "extracting fields; rewrites and first drafts. Weak at: code changes, multi-step reasoning, security, final calls. " +
     "Give explicit instructions and the output format. Use wait:false to run it in the background and keep working, " +
-    "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself.",
+    "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself.\n" +
+    "fast: Gemma 4 E4B, ~8s, reads screenshots, weak on tricky code/logic.\n" +
+    "deep: Qwen 27B, slower, better reasoning, text only. auto (default) uses deep when installed and memory allows.",
   inputSchema: {
     type: "object",
     properties: {
@@ -49,6 +67,7 @@ const ASK = {
         type: "boolean",
         description: "Default true. false: return a job id at once; collect with local_result.",
       },
+      model: { type: "string", enum: ["fast", "deep", "auto"], description: "Default auto." },
     },
     required: ["task", "kind"],
   },
@@ -88,7 +107,9 @@ async function trackRecord() {
   const stats = {};
   for (const j of jobs.values()) {
     if (!j.kind) continue;
-    const s = (stats[j.kind] ??= { good: 0, bad: 0, escalated: 0, secs: 0, n: 0 });
+    // Jobs logged before the model field existed all ran on Gemma.
+    const key = `${j.model ?? "fast"}/${j.kind}`;
+    const s = (stats[key] ??= { good: 0, bad: 0, escalated: 0, secs: 0, n: 0 });
     s.n++;
     s.secs += j.secs ?? 0;
     if (j.escalated) s.escalated++;
@@ -108,57 +129,146 @@ const log = (entry) =>
     NodeFSP.appendFile(LOG, `${JSON.stringify({ at: new Date().toISOString(), ...entry })}\n`),
   );
 
-const run = (cmd, args) =>
+const run = (cmd, args, timeout = 120000) =>
   new Promise((ok) =>
-    NodeChildProcess.execFile(cmd, args, { timeout: 120000 }, (err, stdout) =>
+    NodeChildProcess.execFile(cmd, args, { timeout }, (err, stdout) =>
       ok(err ? "" : String(stdout)),
     ),
   );
 
-async function ensureModel() {
+export function parseVmStat(out) {
+  const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1]);
+  const pages = (name) =>
+    Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(out)?.[1] ?? NaN);
+  const counts = ["free", "inactive", "purgeable", "speculative"].map(pages);
+  if (!pageSize || counts.some(Number.isNaN)) return null;
+  return counts.reduce((a, b) => a + b, 0) * pageSize;
+}
+
+export function parseSwapUsage(out) {
+  const m = /used = ([\d.]+)([KMG])/.exec(out);
+  return m ? Number(m[1]) * { K: 1024, M: 1024 ** 2, G: GB }[m[2]] : null;
+}
+
+export function pickDeepId(lmsLs, modelIds = []) {
+  if (process.env.LOCAL_DEEP_MODEL) return process.env.LOCAL_DEEP_MODEL;
+  const candidates = [...lmsLs.split(/\s+/), ...modelIds];
+  return candidates.find((id) => DEEP_PATTERN.test(id)) ?? null;
+}
+
+const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
+
+// Pure routing: returns the model key and, when deep was asked for or skipped for memory, why.
+export function chooseModel({
+  kind,
+  image,
+  model = "auto",
+  inputChars = 0,
+  deepId,
+  deepLoaded = false,
+  fastLoaded = false,
+  memory,
+}) {
+  const fast = (note) => ({ key: "fast", note });
+  if (image || kind === "vision") return fast(model === "deep" ? "image jobs run on fast" : "");
+  if (!deepId) return fast(model === "deep" ? "deep model not installed" : "");
+  if (model === "fast") return fast("");
+  if (model === "auto" && QUICK_KINDS.has(kind) && inputChars <= QUICK_MAX_CHARS) return fast("");
+  if (deepLoaded) return { key: "deep", note: "" };
+  if (!memory) return fast("deep skipped: could not read memory stats");
+  const reclaimable = memory.reclaimable + (fastLoaded ? FAST_FOOTPRINT_BYTES : 0);
+  if (memory.swapUsed > SWAP_MAX_BYTES)
+    return fast(`deep skipped: swap used ${gb(memory.swapUsed)} > ${gb(SWAP_MAX_BYTES)}`);
+  if (reclaimable < DEEP_NEED_BYTES)
+    return fast(`deep skipped: ${gb(reclaimable)} reclaimable < ${gb(DEEP_NEED_BYTES)}`);
+  return { key: "deep", note: "" };
+}
+
+export const stripThinking = (out) =>
+  out.includes("</think>") ? out.slice(out.lastIndexOf("</think>") + 8).trim() : out.trim();
+
+let deepIdCache = null; // only a hit is cached, so a finished download is noticed on the next job
+
+async function findDeepId() {
+  if (deepIdCache) return deepIdCache;
+  const ids = await fetch(`${BASE}/models`)
+    .then((r) => r.json())
+    .then(
+      (b) => (b.data ?? []).map((m) => m.id),
+      () => [],
+    );
+  deepIdCache = pickDeepId(await run(LMS, ["ls"]), ids);
+  return deepIdCache;
+}
+
+async function readMemory() {
+  const reclaimable = parseVmStat(await run("vm_stat", []));
+  const swapUsed = parseSwapUsage(await run("sysctl", ["vm.swapusage"]));
+  return reclaimable === null || swapUsed === null ? null : { reclaimable, swapUsed };
+}
+
+async function ensureServer() {
   const up = await fetch(`${BASE}/models`).then(
     (r) => r.ok,
     () => false,
   );
   if (!up) await run(LMS, ["server", "start"]);
-  if (!(await run(LMS, ["ps"])).includes(MODEL)) {
-    await run(LMS, ["load", MODEL, "--context-length", String(CONTEXT), "--ttl", "600", "-y"]);
-  }
+}
+
+// Never both loaded: the other model is unloaded before this one loads.
+async function ensureModel(target, other) {
+  const ps = await run(LMS, ["ps"]);
+  if (ps.includes(target.id)) return;
+  if (other && ps.includes(other)) await run(LMS, ["unload", other]);
+  await run(
+    LMS,
+    ["load", target.id, "--context-length", String(target.context), "--ttl", "600", "-y"],
+    300000,
+  );
 }
 
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
 const tokens = { input: 0, output: 0 };
 
-async function chat(content, maxWords) {
+async function chat(cfg, content, maxWords) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      model: MODEL,
+      model: cfg.id,
       temperature: 0.2,
-      max_tokens: Math.max(256, Math.round(maxWords * 2)),
+      max_tokens: Math.max(256, Math.round(maxWords * 2)) + cfg.extraTokens,
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content },
       ],
     }),
-    signal: AbortSignal.timeout(240000),
+    signal: AbortSignal.timeout(cfg.timeout),
   });
   if (!res.ok)
     throw new Error(`local model returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   const body = await res.json();
   tokens.input += body.usage?.prompt_tokens ?? 0;
   tokens.output += body.usage?.completion_tokens ?? 0;
-  return body.choices[0].message.content.trim();
+  return stripThinking(body.choices[0].message.content);
 }
 
-async function localAsk({ task, files = [], image, max_words: maxWords = 150 }) {
-  await ensureModel();
+async function readFiles(files) {
+  let text = "";
+  for (const file of files)
+    text += `\n\n===== ${file} =====\n${await NodeFSP.readFile(NodePath.resolve(file), "utf8")}`;
+  if (text.length > MAX_INPUT_CHARS)
+    throw new Error(`files total ${text.length} chars; split the job (max ${MAX_INPUT_CHARS}).`);
+  return text;
+}
+
+async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
   const limit = `\n\nAnswer in at most ${maxWords} words.`;
   if (image) {
     const ext = NodePath.extname(image).slice(1).toLowerCase().replace("jpg", "jpeg");
     const data = (await NodeFSP.readFile(NodePath.resolve(image))).toString("base64");
     return chat(
+      cfg,
       [
         { type: "text", text: task + limit },
         { type: "image_url", image_url: { url: `data:image/${ext};base64,${data}` } },
@@ -166,27 +276,59 @@ async function localAsk({ task, files = [], image, max_words: maxWords = 150 }) 
       maxWords,
     );
   }
-  let text = "";
-  for (const file of files)
-    text += `\n\n===== ${file} =====\n${await NodeFSP.readFile(NodePath.resolve(file), "utf8")}`;
-  if (text.length > MAX_INPUT_CHARS)
-    throw new Error(`files total ${text.length} chars; split the job (max ${MAX_INPUT_CHARS}).`);
-  if (text.length <= CHUNK_CHARS)
-    return chat(`${task}${limit}${text ? `\n\nContent:${text}` : ""}`, maxWords);
+  if (text.length <= cfg.chunk)
+    return chat(cfg, `${task}${limit}${text ? `\n\nContent:${text}` : ""}`, maxWords);
   const notes = [];
-  for (let i = 0; i < text.length; i += CHUNK_CHARS) {
-    const part = text.slice(i, i + CHUNK_CHARS);
+  for (let i = 0; i < text.length; i += cfg.chunk) {
+    const part = text.slice(i, i + cfg.chunk);
     notes.push(
       await chat(
+        cfg,
         `Task: ${task}\nThis is part ${notes.length + 1} of a longer input. Note only what is relevant to the task, max 80 words, or reply NONE.\n\n${part}`,
         80,
       ),
     );
   }
   return chat(
+    cfg,
     `${task}${limit}\n\nNotes taken from each part of the input, in order:\n${notes.map((n, i) => `Part ${i + 1}: ${n}`).join("\n")}`,
     maxWords,
   );
+}
+
+// Picks the model, loads it (unloading the other), and runs the job. A failed deep run retries on fast.
+async function routeAndAsk(args, job) {
+  const text = args.image ? "" : await readFiles(args.files ?? []);
+  await ensureServer();
+  const deepId = await findDeepId();
+  const ps = await run(LMS, ["ps"]);
+  const choice = chooseModel({
+    kind: args.kind,
+    image: args.image,
+    model: args.model,
+    inputChars: text.length,
+    deepId,
+    deepLoaded: Boolean(deepId) && ps.includes(deepId),
+    fastLoaded: ps.includes(FAST_ID),
+    memory: deepId ? await readMemory() : null,
+  });
+  const fast = { ...MODELS.fast, key: "fast", id: FAST_ID };
+  job.note = choice.note;
+  if (choice.key === "deep") {
+    const deep = { ...MODELS.deep, key: "deep", id: deepId };
+    job.model = "deep";
+    job.modelId = deepId;
+    try {
+      await ensureModel(deep, FAST_ID);
+      return await localAsk(deep, args, text);
+    } catch (err) {
+      job.note = `deep failed (${err.message}), ran on fast`;
+    }
+  }
+  job.model = "fast";
+  job.modelId = FAST_ID;
+  await ensureModel(fast, deepId);
+  return localAsk(fast, args, text);
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
@@ -208,7 +350,7 @@ function startJob(args) {
     const started = Date.now();
     const before = { ...tokens };
     try {
-      job.answer = await localAsk(args);
+      job.answer = await routeAndAsk(args, job);
       job.status = "done";
     } catch (err) {
       job.answer = `Local model unavailable (${err.message}). Do the job yourself.`;
@@ -222,6 +364,9 @@ function startJob(args) {
     await log({
       id: jobId,
       kind: args.kind ?? "other",
+      model: job.model ?? "fast",
+      model_id: job.modelId,
+      ...(job.note ? { route_note: job.note } : {}),
       task: String(args.task).slice(0, 200),
       files: chars,
       image: Boolean(args.image),
@@ -236,7 +381,7 @@ function startJob(args) {
 }
 
 const format = (jobId, job) =>
-  `[local ${MODEL}, job ${jobId}, ${job.secs}s]\n${job.answer}\n\n(Rate it: local_result job_id=${jobId} verdict=good|bad)`;
+  `[local ${job.model ?? "fast"} ${job.modelId ?? FAST_ID}${job.note ? ` (${job.note})` : ""}, job ${jobId}, ${job.secs}s]\n${job.answer}\n\n(Rate it: local_result job_id=${jobId} verdict=good|bad)`;
 
 async function handle(msg) {
   const { id, method, params } = msg;
@@ -246,7 +391,7 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-gemma", version: "1.1.0" },
+        serverInfo: { name: "local-gemma", version: "1.2.0" },
       },
     });
   }
@@ -300,14 +445,21 @@ async function handle(msg) {
   if (id !== undefined) send({ id, error: { code: -32601, message: `Unknown method ${method}` } });
 }
 
-let buffer = "";
-process.stdin.setEncoding("utf8");
-process.stdin.on("data", (chunk) => {
-  buffer += chunk;
-  let nl;
-  while ((nl = buffer.indexOf("\n")) >= 0) {
-    const line = buffer.slice(0, nl).trim();
-    buffer = buffer.slice(nl + 1);
-    if (line) handle(JSON.parse(line)).catch(() => {});
-  }
-});
+// Exports exist for tests; the server only starts when run directly (symlinked ~/bin installs included).
+const isMain =
+  process.argv[1] !== undefined &&
+  import.meta.url === NodeURL.pathToFileURL(NodeFS.realpathSync(process.argv[1])).href;
+
+if (isMain) {
+  let buffer = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    buffer += chunk;
+    let nl;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (line) handle(JSON.parse(line)).catch(() => {});
+    }
+  });
+}

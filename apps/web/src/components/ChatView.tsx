@@ -223,6 +223,7 @@ import {
   type SideChatParentPanel,
 } from "~/lib/sideChatPane";
 import {
+  isProviderInstancePickerReady,
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
@@ -306,7 +307,10 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
-import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+import { getDisplayModelName, getTriggerDisplayModelName } from "./chat/providerIconUtils";
+import { autoRoute, isFailedSelection, useComposerAgentPickStore } from "./chat/composerNoteMode";
+import { resolveFailedRunRetry } from "./chat/failedRunRetry.logic";
+import { insertLongChatSummaryPrompt, LongChatNotice } from "./chat/LongChatNotice";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
@@ -2556,12 +2560,66 @@ export default function ChatView(props: ChatViewProps) {
   const pendingHandoffSelection =
     (composerModelSelectionApplies ? composerSelectedModelSelection : null) ??
     activeThread?.modelSelection;
-  const pendingHandoffSelectionUsable = providerInstanceEntries.some(
-    (entry) =>
-      entry.instanceId === pendingHandoffSelection?.instanceId &&
-      entry.enabled &&
-      entry.isAvailable,
+  const serverRuns = serverProjection?.runs ?? EMPTY_RUNS;
+  // A model whose run just failed won't get the next message, so no handoff to it is pending.
+  const pendingHandoffSelectionUsable =
+    pendingHandoffSelection !== undefined &&
+    !isFailedSelection(serverRuns, pendingHandoffSelection) &&
+    providerInstanceEntries.some(
+      (entry) =>
+        entry.instanceId === pendingHandoffSelection.instanceId &&
+        entry.enabled &&
+        entry.isAvailable,
+    );
+  const failedRunRetryTarget = activeThread
+    ? resolveFailedRunRetry(
+        serverRuns,
+        autoRoute(
+          "",
+          providerInstanceEntries.filter(isProviderInstancePickerReady),
+          activeThread.modelSelection,
+        ).general,
+      )
+    : null;
+  const failedRunRetryEntry = failedRunRetryTarget
+    ? providerInstanceEntries.find(
+        (entry) => entry.instanceId === failedRunRetryTarget.selection.instanceId,
+      )
+    : undefined;
+  const failedRunRetryModel = failedRunRetryEntry?.models.find(
+    (model) => model.slug === failedRunRetryTarget?.selection.model,
   );
+  const retryFailedRun = useStableCallback(() => {
+    const composer = composerRef.current;
+    const text = serverProjection?.messages.find(
+      (message) => message.id === failedRunRetryTarget?.userMessageId,
+    )?.text;
+    if (!composer || !failedRunRetryTarget || text === undefined) return;
+    // The pick keeps follow-ups on this agent; the send then goes out the normal way.
+    useComposerAgentPickStore.getState().set(routeThreadKey, failedRunRetryTarget.selection);
+    void composer.appendAndSend(text, []);
+  });
+  const summarizeLongChatStable = useStableCallback(() => {
+    insertLongChatSummaryPrompt(composerDraftTarget);
+    composerRef.current?.focusAtEnd();
+  });
+  const startChatFromSummaryStable = useStableCallback((summary: string) => {
+    if (activeProjectRef === null) return;
+    void handleNewThread(activeProjectRef, {
+      prompt: `Continuing from an earlier chat. Its summary:\n\n${summary}`,
+    });
+  });
+  const failedRunRetry =
+    failedRunRetryTarget && canOperateThread
+      ? {
+          runId: failedRunRetryTarget.runId,
+          label: failedRunRetryModel
+            ? getDisplayModelName(failedRunRetryModel)
+            : failedRunRetryTarget.selection.model,
+          disabled: isSendBusy,
+          onRetry: retryFailedRun,
+        }
+      : null;
   const pendingHandoff = resolvePendingHandoff(
     serverProjection,
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
@@ -3556,6 +3614,7 @@ export default function ChatView(props: ChatViewProps) {
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                  failedRunRetry={failedRunRetry}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
@@ -3679,6 +3738,15 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {isServerThread && activeProjectRef !== null ? (
+                      <LongChatNotice
+                        threadKey={routeThreadKey}
+                        usedTokens={activeContextWindow?.usedTokens ?? null}
+                        messages={serverProjection?.messages ?? EMPTY_CALL_MESSAGES}
+                        onSummarize={summarizeLongChatStable}
+                        onNewChat={startChatFromSummaryStable}
+                      />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

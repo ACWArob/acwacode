@@ -401,3 +401,13 @@ title. Gemini's export has no conversations, so each prompt and its answer becom
 To run a prompt on a schedule, open **Settings → Scheduled tasks**, or ask an agent to schedule
 it. Each task runs on the Mac with its project's model and settings. See
 [Scheduled tasks](./project-settings.md#scheduled-tasks-on-mobile).
+
+## Long chats
+
+Every message re-reads the whole chat, so long chats cost more each turn. Past about 300k tokens,
+a notice above the composer offers **Summarize**, which puts a summary request in the composer;
+once the agent answers, **New chat with this summary** opens a fresh chat in the same project
+with the summary ready to send. You can also run **Start fresh chat with summary** from the
+command palette. If a run fails because the provider rejects its model, the error offers
+**Retry with …**, which resends your message to the last agent that worked in the chat and keeps
+the chat on that agent.

@@ -21,6 +21,10 @@ const claude: ModelSelection = {
   options: [{ id: "effort", value: "high" }],
 };
 const codex: ModelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+const argon: ModelSelection = {
+  instanceId: ProviderInstanceId.make("antigravity"),
+  model: "gemini-4-argon",
+};
 const runs = [
   { ordinal: 2, modelSelection: claude },
   { ordinal: 1, modelSelection: codex },
@@ -64,6 +68,73 @@ describe("resolveLastAgentSelection", () => {
           { ordinal: 1, modelSelection: claude },
           { ordinal: 2, modelSelection: codex, status: "failed" as const },
         ],
+      },
+      claude,
+    ],
+    [
+      "the last working agent instead of a pick whose model the provider just rejected",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: argon, status: "failed" as const },
+        ],
+        pick: argon,
+      },
+      claude,
+    ],
+    [
+      "the general route when the rejected pick is the only agent that ran",
+      {
+        runs: [{ ordinal: 1, modelSelection: argon, status: "failed" as const }],
+        pick: argon,
+        route: generalCodex,
+      },
+      codex,
+    ],
+    [
+      "a pick that failed once but completed a run since",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: argon, status: "failed" as const },
+          { ordinal: 2, modelSelection: argon, status: "completed" as const },
+        ],
+        pick: argon,
+      },
+      argon,
+    ],
+    [
+      "a pick whose same instance failed only on another model",
+      {
+        runs: [
+          {
+            ordinal: 1,
+            modelSelection: { ...argon, model: "gemini-4-neon" },
+            status: "failed" as const,
+          },
+        ],
+        pick: argon,
+      },
+      argon,
+    ],
+    [
+      "an earlier agent, not one whose model completed before and failed since",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: argon, status: "completed" as const },
+          { ordinal: 3, modelSelection: argon, status: "failed" as const },
+        ],
+      },
+      claude,
+    ],
+    [
+      "the last working agent instead of a topic whose model just failed",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: codex, status: "failed" as const },
+        ],
+        route: topicCodex,
       },
       claude,
     ],
@@ -154,7 +225,23 @@ describe("autoRoute", () => {
     expect(team?.hint).toContain(
       '{providerInstanceId:"acpRegistry_opencode", model:"opencode/deepseek-v4.1-flash-free"}',
     );
+    expect(team?.hint).toContain("never private code or research");
+    expect(team?.hint).toContain("local_ask FIRST");
     expect(teamDispatch("@all what do you all think?", entries)).toBeNull();
+  });
+
+  it("picks only the deepseek flash free model for the open slot, never other free ones", () => {
+    const withSlow = (models: string[]) =>
+      teamDispatch(`@all go\n\n${TEAM_HINT}`, [
+        ...entries,
+        entry("acpRegistry_opencode", "acpRegistry", models),
+      ])?.hint;
+    const mixed = withSlow(["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]);
+    expect(mixed).toContain('model:"opencode/deepseek-v4.1-flash-free"');
+    expect(mixed).not.toContain("big-pickle");
+    const slowOnly = withSlow(["opencode/big-pickle", "opencode/beam-free"]);
+    expect(slowOnly).not.toContain("Open model");
+    expect(slowOnly).not.toContain("acpRegistry_opencode");
   });
 
   it("falls back to Gemini Flash, not the channel's larger Gemini model, when Opus is out", () => {

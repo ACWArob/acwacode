@@ -87,6 +87,7 @@ import {
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { openNoteSheet } from "./chat/ComposerNotesButton";
+import { insertLongChatSummaryPrompt } from "./chat/LongChatNotice";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
@@ -1642,6 +1643,20 @@ function OpenCommandPaletteDialog(props: {
           },
         });
         if (refreshed._tag === "Failure") throw squashAtomCommandFailure(refreshed);
+      },
+    });
+  }
+
+  if (activeThread !== null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:start-fresh-chat-with-summary",
+      searchTerms: ["summary", "summarize", "fresh", "new chat", "long", "tokens", "cost"],
+      title: "Start fresh chat with summary",
+      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        insertLongChatSummaryPrompt(threadRef);
       },
     });
   }
