@@ -8,6 +8,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { composeNotePage, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -67,6 +68,23 @@ const setup = () => {
   );
   return { writes, layer };
 };
+
+const agentPages = (title: string, count = 1): NotePageJson[] =>
+  Array.from({ length: count }, (_, index) => {
+    const result = composeNotePage({
+      title: `${title} ${index + 1}`,
+      blocks: [{ type: "text", text: "Show that 2 + 2 = 4." }],
+    });
+    if (!result.ok) throw new Error(result.problem);
+    return result.pages[0]!;
+  });
+
+const LEGACY_DOCUMENT = JSON.stringify({
+  v: 1,
+  current: 0,
+  paper: "grid",
+  pages: [[{ t: "p", c: "#111827", w: 2, d: [1, 2, 0.5, 3, 4, 0.5] }], []],
+});
 
 describe("NoteSheets", () => {
   it.effect("returns an empty sheet, then each saved revision", () => {
@@ -199,6 +217,113 @@ describe("NoteSheets", () => {
         .pipe(Effect.flip);
       expect(missingThread._tag).toBe("NoteSheetWorkspaceNotFoundError");
       expect(writes).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("appends agent pages to an empty sheet and focuses the first one", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      expect(
+        yield* sheets.appendPages({
+          threadId: WORKTREE_THREAD,
+          pages: agentPages("Problem", 2),
+          focus: true,
+        }),
+      ).toEqual({ firstPageIndex: 0, pageCount: 2, revision: 1 });
+      const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+      expect(stored).toMatchObject({ v: 1, current: 0, paper: "lined" });
+      expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["Problem 1", "Problem 2"]);
+      expect(yield* sheets.summarize({ threadId: WORKTREE_THREAD })).toMatchObject({
+        pageCount: 2,
+        currentPage: 0,
+        pages: [
+          { index: 0, title: "Problem 1", typedText: "Problem 1\nShow that 2 + 2 = 4." },
+          { index: 1, title: "Problem 2", hasBackground: false },
+        ],
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect(
+    "appends after a legacy sheet's ink, writing on its blank last page, and stale saves conflict",
+    () => {
+      const { layer } = setup();
+      return Effect.gen(function* () {
+        const sheets = yield* NoteSheets.NoteSheets;
+        yield* sheets.save({
+          threadId: WORKTREE_THREAD,
+          document: LEGACY_DOCUMENT,
+          baseRevision: 0,
+        });
+        const appended = yield* sheets.appendPages({
+          threadId: WORKTREE_THREAD,
+          pages: agentPages("Exam"),
+          focus: false,
+        });
+        expect(appended).toEqual({ firstPageIndex: 1, pageCount: 1, revision: 2 });
+        const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+        expect(stored.paper).toBe("grid");
+        expect(stored.current).toBe(0);
+        expect(stored.pages).toHaveLength(2);
+        expect(stored.pages[0]).toEqual(JSON.parse(LEGACY_DOCUMENT).pages[0]);
+        expect((yield* sheets.summarize({ threadId: WORKTREE_THREAD })).pages[0]).toEqual({
+          index: 0,
+          typedText: "",
+          strokeCount: 1,
+          hasBackground: false,
+        });
+
+        // The client that loaded revision 1 must reload before it can save over the new page.
+        const conflict = yield* sheets
+          .save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 1 })
+          .pipe(Effect.flip);
+        expect(conflict).toMatchObject({ _tag: "NoteSheetConflictError", currentRevision: 2 });
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect("refuses pages past the page cap without changing the sheet", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const full = JSON.stringify({
+        v: 1,
+        current: 0,
+        paper: "lined",
+        pages: Array.from({ length: 199 }, () => []),
+      });
+      yield* sheets.save({ threadId: WORKTREE_THREAD, document: full, baseRevision: 0 });
+      const error = yield* sheets
+        .appendPages({ threadId: WORKTREE_THREAD, pages: agentPages("Q", 3), focus: true })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "NoteSheetFullError", limit: "pages" });
+      expect(yield* sheets.get({ threadId: WORKTREE_THREAD })).toMatchObject({
+        document: full,
+        revision: 1,
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("refuses to change or summarize a document it does not understand", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      for (const [index, document] of [
+        "not json",
+        '{"pages":[[]]}',
+        '{"v":1,"current":0,"pages":[{"strokes":[]}]}',
+      ].entries()) {
+        const threadId = ThreadId.make(`malformed-${index}`);
+        yield* sheets.save({ threadId, document, baseRevision: 0 });
+        const appendError = yield* sheets
+          .appendPages({ threadId, pages: agentPages("Q"), focus: true })
+          .pipe(Effect.flip);
+        expect(appendError._tag).toBe("NoteSheetMalformedError");
+        const summaryError = yield* sheets.summarize({ threadId }).pipe(Effect.flip);
+        expect(summaryError._tag).toBe("NoteSheetMalformedError");
+        expect(yield* sheets.get({ threadId })).toMatchObject({ document, revision: 1 });
+      }
     }).pipe(Effect.provide(layer));
   });
 });

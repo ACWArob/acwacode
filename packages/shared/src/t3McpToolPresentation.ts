@@ -70,6 +70,8 @@ export type T3McpToolSummaryAction =
   | "browser"
   | "html-preview"
   | "html-render"
+  | "note-sheet-add-page"
+  | "note-sheet-read"
   | "send-to-user";
 
 export interface T3McpToolDefinition {
@@ -364,6 +366,8 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  note_sheet_add_page: tool(["Add", "Adding", "Added", "note sheet pages"], "note-sheet-add-page"),
+  note_sheet_read: tool(["Read", "Reading", "Read", "the note sheet"], "note-sheet-read"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };
 

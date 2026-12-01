@@ -15,7 +15,9 @@ to a named environment on that phone, open **Settings → Voice → Transcribe o
 On web and desktop, you choose where transcription runs.
 Nothing is sent until you choose one: open **Settings → Voice** and set
 **Transcribe with** to the environment that should transcribe for you.
-On a new device, the microphone or dictation shortcut opens that setting from the composer.
+On a new device, the microphone or dictation shortcut asks once: when exactly one environment
+can transcribe, confirm **Transcribe and start** and recording begins; with several, it opens that
+setting.
 Microphone audio recorded on this device is sent to that environment over your
 authenticated connection, transcribed there, and discarded. The choice is saved
 on this device only, so every computer and browser you use asks for it once.
@@ -79,7 +81,9 @@ while you record; models with built-in long-form support transcribe when you sto
 ## Dictate
 
 Press the microphone in the composer, or `mod+shift+d` (`mod` is Command on
-macOS and Ctrl elsewhere). Press again, or the check mark, to finish; `Esc`
+macOS and Ctrl elsewhere). For hold-to-talk, hold `alt+d` (Option+D on a Mac or iPad keyboard):
+recording runs while the keys are down and the transcript is inserted when you let go. Press
+again, or the check mark, to finish; `Esc`
 discards the recording and leaves your draft unchanged. Recordings last up to
 five minutes. Text is inserted at the cursor or replaces the selection you had
 when recording started, and the editor is read-only while dictation runs.
@@ -98,6 +102,22 @@ sees the recording, which runs in T3 Code itself.
 **Auto** tap-toggles or records while held, **Hold** records only while the keys
 are down, and **Toggle** always needs a second press. Change the chord itself in
 [Keybindings settings](./keybindings.md).
+
+## Voice commands
+
+In the composer, a recording that is only a command phrase runs it instead of inserting text.
+A phrase inside a longer sentence is always dictation. Turn this off with **Settings → Voice →
+Voice commands**.
+
+- **send** or **send it** sends the draft; **clear** or **scratch that** removes the text you
+  just dictated.
+- **open notes** or **start study mode** opens the note sheet; **close notes** hides it.
+- **next page**, **previous page** (or **page back**), **new page**, **undo**, **redo**,
+  **ask about this page**, and **save PDF** act on the open note sheet. With no sheet open,
+  the sheet opens instead.
+- Study requests are sent to the agent as a message: **give me an example**, **work it out**,
+  **tell me the answer**, **help** or **I'm stuck**, **hint**, **my turn** (a similar problem),
+  **easier**, **harder**, and **check my work**.
 
 ## Voice calls
 
@@ -143,14 +163,17 @@ desktop clients, not the T3 Code mobile app.
   project at the top of Settings to edit it; with an environment selected, the
   entries apply to every project there. Project spellings win when they overlap
   your personal dictionary. Each recording carries up to 100 entries from the
-  two combined.
+  two combined. When an environment transcribes locally, spare room in the composer is filled
+  with the chat's title, agent names, and names and subject terms from the latest messages.
 - **Silence filtering** is on by default. Your chosen environment skips non-speech
   audio before transcription. Turn it off to keep those sections. Filtering happens
   after upload: it does not grant permission to send audio or reduce how much is sent.
 - **Remove filler words** drops hesitation sounds from finished transcripts.
+- Say **new line** or **new paragraph** as its own phrase to break the line. Words repeated
+  back to back where a long recording was split are dropped.
 
 Language and these preferences travel with each recording to the chosen
-environment; nothing else about the project is sent.
+environment; nothing else about the project or chat is sent.
 
 ## Clean up transcripts
 

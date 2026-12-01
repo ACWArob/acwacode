@@ -18,6 +18,15 @@ import {
 import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
+export const NOTE_SHEET_ADD_PAGE_TOOL_NAME = "note_sheet_add_page";
+
+/** Pages `note_sheet_add_page` appended to a thread's note sheet. */
+export interface NoteSheetPagesReference {
+  readonly threadId: string;
+  readonly firstPageIndex: number;
+  readonly pageCount: number;
+  readonly revision: number;
+}
 // 4,000 UTF-16 units stay inside MAX_PARSED_BYTES even as 3-byte characters.
 export const SEND_TO_USER_MAX_LENGTH = 4_000;
 
@@ -49,6 +58,7 @@ interface CompactToolOutput {
   scheduledTaskId?: string;
   status?: "rolled_back";
   htmlRender?: HtmlRenderReference;
+  noteSheetPages?: NoteSheetPagesReference;
   [MCP_APP_OUTPUT_KEY]?: McpAppReference;
   thread?: { threadId: string };
   threads?: Array<{ threadId?: string; status?: "rolled_back" }>;
@@ -113,6 +123,19 @@ function readResult(value: unknown, budget: ResultReadBudget, depth = 0): Result
   return { data: value, failed };
 }
 
+const isCount = (value: unknown, min: number): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+
+function readNoteSheetPages(value: unknown): NoteSheetPagesReference | undefined {
+  if (!Predicate.isObject(value)) return undefined;
+  const threadId = boundedId(value.threadId);
+  const { firstPageIndex, pageCount, revision } = value;
+  if (threadId === undefined || !isCount(firstPageIndex, 0) || !isCount(pageCount, 1)) {
+    return undefined;
+  }
+  return isCount(revision, 0) ? { threadId, firstPageIndex, pageCount, revision } : undefined;
+}
+
 function boundedId(value: unknown): string | undefined {
   if (typeof value !== "string" || value.length > MAX_ID_LENGTH || value.trim() === "") {
     return undefined;
@@ -148,6 +171,8 @@ export function compactDynamicToolOutput(value: unknown): CompactToolOutput | un
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
+    const noteSheetPages = readNoteSheetPages(data.noteSheetPages);
+    if (noteSheetPages !== undefined) output.noteSheetPages = noteSheetPages;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
     const nestedThreadId = Predicate.isObject(data.thread)
@@ -206,6 +231,16 @@ export function htmlRenderFromToolItem(item: {
   if (resolveT3McpToolId(item.toolName) !== HTML_RENDER_TOOL_NAME) return undefined;
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.htmlRender;
+}
+
+/** The pages a completed `note_sheet_add_page` call added. */
+export function noteSheetPagesFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): NoteSheetPagesReference | undefined {
+  if (resolveT3McpToolId(item.toolName) !== NOTE_SHEET_ADD_PAGE_TOOL_NAME) return undefined;
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.noteSheetPages;
 }
 
 /** The text `send_to_user` showed the user, which clients render as the agent's own words. */

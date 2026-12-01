@@ -108,6 +108,7 @@ export function TextFieldSpeechControls({
         environmentId={speech.transcriptionEnvironmentId}
         open={speech.setup.open}
         step={speech.setup.step}
+        consentLabel={speech.setup.consent?.label}
         status={speech.status}
         model={speech.setup.model}
         language={speech.setup.language}

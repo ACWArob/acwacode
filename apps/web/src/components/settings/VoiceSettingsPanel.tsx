@@ -1173,6 +1173,7 @@ function TranscriptionTest(props: {
         environmentId={speech.transcriptionEnvironmentId}
         open={speech.setup.open}
         step={speech.setup.step}
+        consentLabel={speech.setup.consent?.label}
         status={speech.status}
         model={speech.setup.model}
         language={speech.setup.language}
@@ -1564,6 +1565,20 @@ export function VoiceSettingsPanel() {
               checked={settings.speechRemoveFillerWords}
               onCheckedChange={(checked) =>
                 void updateClientSettings({ speechRemoveFillerWords: checked })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("speech-voice-commands")}
+          title="Voice commands"
+          description="Say “send it”, “scratch that”, “next page”, or “give me a hint” on its own to act instead of typing it."
+          control={
+            <Switch
+              aria-label="Voice commands"
+              checked={settings.speechVoiceCommands}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ speechVoiceCommands: checked })
               }
             />
           }

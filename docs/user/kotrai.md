@@ -284,17 +284,23 @@ command palette. The pencil button hides the sheet again; your notes stay with t
 
 - Write with an Apple Pencil, a mouse, or a finger. Once you have used a pencil, fingers scroll the
   page instead of drawing.
-- Pick pen, highlighter, straight line, eraser (erases whole strokes), or lasso, plus colour and
-  width. Undo and redo work per page.
+- Pick pen, highlighter, straight line, text, eraser (erases whole strokes), or lasso, plus colour
+  and width. Undo and redo work per page.
+- With the text tool, tap the page to type in a text box (the width buttons set the text size), and
+  tap a box again to edit it. Text an agent added has a coloured bar beside it.
+- **Insert image** in the **⋯** menu puts a picture in the middle of the page; you can also paste
+  one. Large pictures are shrunk so the sheet can still sync.
 - On grid or dot paper, straight lines snap to the grid; on ruled paper they snap to a nearby rule.
 - To turn a rough shape into a clean one, keep the pen still for a moment at the end of the stroke.
   Lines, arrows, rectangles, triangles, and ellipses are recognised.
-- Draw around strokes with the lasso to select them. Drag the selection to move it, or drag its
-  corner handle to resize it. The bar below it can duplicate, delete, copy, or **Ask** about just
-  the selection.
+- Draw around strokes, text boxes, and pictures with the lasso to select them, or tap a text box
+  or picture to select just that. Drag the selection to move it, or drag its corner handle to
+  resize it. The bar below it can duplicate, delete, copy, or **Ask** about just the selection.
 - Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Convert
   to typed notes, Attach all pages, Duplicate, Clear, Delete, and the paper style (blank, narrow,
   lined, wide, grid, dots, Cornell).
+- The PDF button next to **Add page** opens a PDF, such as lecture slides, as one sheet page per
+  PDF page so you can write on top. The PDF is saved in the project's `notes/` folder.
 - **Ask about this page** attaches the page to your message as an image. Type your question and
   send it yourself. **Convert to typed notes** attaches the page with a transcription request.
 - **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.

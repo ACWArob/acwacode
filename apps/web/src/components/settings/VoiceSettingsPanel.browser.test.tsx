@@ -289,6 +289,7 @@ it("tests the selected model after download and preserves its transcript across 
           setup: {
             open: false,
             step: 0,
+            consent: null,
             model: null,
             language: null,
             downloading: false,
@@ -313,6 +314,7 @@ it("tests the selected model after download and preserves its transcript across 
           stop: async () => {},
           cancel: () => {},
           skipPostProcessing: () => {},
+          undoLastDictation: () => false,
         }),
         async () => {
           await using screen = await render(

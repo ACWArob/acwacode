@@ -654,6 +654,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["voice speech transcription hesitation um uh cleanup"],
   },
   {
+    id: "speech-voice-commands",
+    title: "Voice commands",
+    to: "/settings/voice",
+    searchTerms: ["speech dictation send scratch that next page hint study notes spoken command"],
+  },
+  {
     id: "speech-post-processing",
     title: "Clean up transcripts",
     to: "/settings/voice",

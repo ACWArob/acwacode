@@ -32,7 +32,9 @@ import { WizardFooter, WizardHeader, WizardPanel, WizardPopup } from "../ui/wiza
 export function VoiceInputSetup(props: {
   environmentId: EnvironmentId | null;
   open: boolean;
+  /** -1 asks to transcribe on `consentLabel`, the only environment that can. */
   step: number;
+  consentLabel?: string | null | undefined;
   status: EnvironmentSpeechStatus | null;
   model: EnvironmentSpeechModel | null;
   /** The language the offered model was chosen for. */
@@ -89,6 +91,35 @@ export function VoiceInputSetup(props: {
   };
 
   const destination = environment?.label ?? "your transcription environment";
+
+  if (props.step === -1) {
+    const target = props.consentLabel ?? "your computer";
+    return (
+      <Dialog open={props.open} onOpenChange={props.onOpenChange}>
+        <WizardPopup>
+          <WizardHeader
+            title={`Transcribe on ${target}?`}
+            description="Audio goes to your own computer, is turned into text there, and is discarded. Change this anytime in Voice settings."
+          />
+          <WizardFooter
+            leading={
+              <Button
+                variant="ghost"
+                onClick={() => openSettings("voice-transcription-destination")}
+              >
+                Other options
+              </Button>
+            }
+          >
+            <Button onClick={props.onStartRecording}>
+              <MicIcon />
+              Transcribe and start
+            </Button>
+          </WizardFooter>
+        </WizardPopup>
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>

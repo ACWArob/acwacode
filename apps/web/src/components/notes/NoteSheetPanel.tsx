@@ -1,7 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { ClipboardCopyIcon, CopyPlusIcon, MessageSquarePlusIcon, Trash2Icon } from "lucide-react";
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { flushSync } from "react-dom";
 
 import { requestConfirmDialog } from "~/confirmDialog";
 import { observeResize } from "~/lib/observeResize";
@@ -9,12 +17,18 @@ import { Button } from "../ui/button";
 import { noteSheetSavePdf } from "../../state/noteSheets";
 import { toastManager } from "../ui/toast";
 import {
+  addItems,
   addPage,
+  addPdfPages,
   buildJpegPdf,
   clearPage,
+  contentVerticalRange,
   currentPage,
   deletePage,
+  duplicateItems,
   duplicatePage,
+  editContent,
+  editItems,
   editPage,
   emptySheet,
   ERASER_RADIUS,
@@ -23,17 +37,29 @@ import {
   HIGHLIGHTER_COLORS,
   HIGHLIGHTER_WIDTH_FACTOR,
   inkedPageIndexes,
-  inkVerticalRange,
+  isBlankSheet,
+  itemAt,
+  type ItemRect,
+  MAX_PAGE_ITEMS,
+  MAX_TEXT_CHARS,
   NOTE_COLORS,
   NOTE_SHEET_TYPED_NOTES_PROMPT,
   NOTE_WIDTHS,
+  type NoteBackground,
+  type NoteImageItem,
+  type NoteItem,
+  noteItemId,
   noteSheetPdfName,
   type NotePoint,
   type NoteSheet,
   type NoteStroke,
+  type NoteTextItem,
   type NoteTool,
   PAGE_HEIGHT,
   PAGE_WIDTH,
+  type PageContent,
+  pageExtrasFingerprint,
+  type PageItems,
   type PageStrokes,
   pagesToAttach,
   type PaperStyle,
@@ -41,13 +67,22 @@ import {
   parseSheet,
   pointerDraws,
   redoPage,
+  scaleItems,
   serializeSheet,
   sheetView,
   snapShape,
   snapToPaper,
   strokeWidthAt,
+  TEXT_FONT_FAMILY,
+  TEXT_LINE_HEIGHT,
+  TEXT_SIZES,
+  textItemFont,
+  textItemHeight,
+  translateItems,
   undoPage,
   updateCurrentPage,
+  upsertTextItem,
+  wrapText,
 } from "./NoteSheet.logic";
 import {
   boundsOf,
@@ -55,11 +90,19 @@ import {
   duplicateStrokes,
   hitTestSelection,
   type LassoBounds,
+  mergeBounds,
+  rectsBounds,
+  rectsInLasso,
   scaleStrokes,
   strokesInLasso,
   translateStrokes,
 } from "./noteLasso.logic";
 import { isHoldGesture, recognizeShape, shapeToPoints } from "./noteShapes.logic";
+import { NotePdfImportButton } from "./NotePdfImportButton";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { type NoteSheetCommand, registerNoteSheetCommands } from "./noteSheetCommands";
+import { getNotePageBackground, setNotePdfContext } from "./notePdfSource";
+import { planPdfPages } from "./notePdfSource.logic";
 import { fingerprintStrokes, registerNoteSheetPageSource } from "./noteSheetPageSource";
 import { NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
@@ -74,6 +117,20 @@ const SELECTION_PADDING = 12;
 /** Touch radius of the selection's resize handle, in CSS pixels. */
 const SELECTION_HANDLE_PX = 22;
 const DUPLICATE_OFFSET = 32;
+/** A lasso shorter than this (page units) is a tap, which selects the item under it. */
+const TAP_DISTANCE = 10;
+const TEXT_DEFAULT_WIDTH = 640;
+const TEXT_MIN_WIDTH = 200;
+const TEXT_MARGIN = 40;
+const AGENT_MARK_GAP = 14;
+const AGENT_MARK_WIDTH = 4;
+/** Tried in order until the encoded image fits in the stored sheet. */
+const IMAGE_ENCODINGS: ReadonlyArray<readonly [maxSide: number, quality: number]> = [
+  [1600, 0.8],
+  [1200, 0.7],
+  [800, 0.6],
+];
+const MAX_CACHED_IMAGES = 48;
 
 // Palm rejection holds for the rest of the tab's life once a pen touches any sheet.
 let penSeen = false;
@@ -215,17 +272,154 @@ function canvasContext(canvas: HTMLCanvasElement | null, scale: number) {
   return ctx;
 }
 
-function paintInk(
+let measureContext: CanvasRenderingContext2D | null = null;
+const wrappedLines = new WeakMap<NoteTextItem, string[]>();
+
+/** A text item's wrapped lines; cached per item, since items are immutable. */
+function textLines(item: NoteTextItem): string[] {
+  const cached = wrappedLines.get(item);
+  if (cached) return cached;
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const ctx = measureContext;
+  let lines: string[];
+  if (ctx) {
+    ctx.font = textItemFont(item.size);
+    lines = wrapText(item.text, item.width, (text) => ctx.measureText(text).width);
+  } else {
+    lines = item.text.split("\n");
+  }
+  wrappedLines.set(item, lines);
+  return lines;
+}
+
+const itemRect = (item: NoteItem): ItemRect => ({
+  id: item.id,
+  x: item.x,
+  y: item.y,
+  width: item.width,
+  height: item.kind === "text" ? textItemHeight(textLines(item).length, item.size) : item.height,
+});
+
+const itemRects = (items: PageItems): ItemRect[] => items.map(itemRect);
+
+// Keyed by the data URL; the same string instance comes back from the sheet, so lookups are cheap.
+const imageElements = new Map<string, HTMLImageElement>();
+
+function imageElement(src: string): HTMLImageElement {
+  const cached = imageElements.get(src);
+  if (cached) return cached;
+  const image = new Image();
+  image.decoding = "async";
+  image.src = src;
+  imageElements.set(src, image);
+  if (imageElements.size > MAX_CACHED_IMAGES) {
+    imageElements.delete(imageElements.keys().next().value as string);
+  }
+  return image;
+}
+
+const readyImage = (src: string): HTMLImageElement | null => {
+  const image = imageElement(src);
+  return image.complete && image.naturalWidth > 0 ? image : null;
+};
+
+const loadImage = (src: string): Promise<HTMLImageElement | null> => {
+  const image = imageElement(src);
+  return image.decode().then(
+    () => image,
+    () => null,
+  );
+};
+
+/** Full page width, height from the bitmap's aspect, centred vertically when shorter. */
+function drawBackground(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap): void {
+  if (bitmap.width === 0 || bitmap.height === 0) return;
+  const height = (PAGE_WIDTH * bitmap.height) / bitmap.width;
+  ctx.drawImage(bitmap, 0, Math.max(0, (PAGE_HEIGHT - height) / 2), PAGE_WIDTH, height);
+}
+
+function drawTextItem(ctx: CanvasRenderingContext2D, item: NoteTextItem): void {
+  const lines = textLines(item);
+  const lineHeight = item.size * TEXT_LINE_HEIGHT;
+  ctx.save();
+  ctx.font = textItemFont(item.size);
+  ctx.fillStyle = item.color;
+  ctx.textBaseline = "middle";
+  lines.forEach((line, k) => ctx.fillText(line, item.x, item.y + lineHeight * (k + 0.5)));
+  if (item.author === "agent") {
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(
+      item.x - AGENT_MARK_GAP,
+      item.y,
+      AGENT_MARK_WIDTH,
+      textItemHeight(lines.length, item.size),
+    );
+  }
+  ctx.restore();
+}
+
+interface DrawablePage extends PageContent {
+  readonly background?: NoteBackground | undefined;
+}
+
+interface DrawOptions {
+  /** Null skips the paper (a floating selection). */
+  readonly paper: PaperStyle | null;
+  readonly top: number;
+  readonly bottom: number;
+  readonly background: ImageBitmap | null;
+  readonly image: (src: string) => CanvasImageSource | null;
+  readonly hidden?: ReadonlySet<string> | undefined;
+}
+
+/** Paper (or the PDF background), then images, ink, and text on top. */
+function drawPageContent(ctx: CanvasRenderingContext2D, page: DrawablePage, options: DrawOptions) {
+  if (page.background) {
+    if (options.background) drawBackground(ctx, options.background);
+  } else if (options.paper) {
+    drawPaper(ctx, options.paper, options.top, options.bottom);
+  }
+  const hidden = options.hidden;
+  for (const item of page.items) {
+    if (item.kind !== "image" || hidden?.has(item.id)) continue;
+    const image = options.image(item.src);
+    if (image) ctx.drawImage(image, item.x, item.y, item.width, item.height);
+  }
+  for (const stroke of page.strokes) drawStroke(ctx, stroke);
+  for (const item of page.items) {
+    if (item.kind === "text" && !hidden?.has(item.id)) drawTextItem(ctx, item);
+  }
+}
+
+interface PaintView {
+  /** Strokes to show instead of the page's (mid-erase, or with a selection lifted off). */
+  readonly strokes?: PageStrokes;
+  readonly hidden?: ReadonlySet<string>;
+}
+
+function paintPage(
   canvas: HTMLCanvasElement | null,
   scale: number,
   sheet: NoteSheet,
-  strokes: PageStrokes = currentPage(sheet).strokes,
+  view: PaintView,
+  background: ImageBitmap | null,
 ): void {
   const ctx = canvasContext(canvas, scale);
   if (!ctx) return;
+  const page = currentPage(sheet);
   ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
-  drawPaper(ctx, sheet.paper, 0, PAGE_HEIGHT);
-  for (const stroke of strokes) drawStroke(ctx, stroke);
+  drawPageContent(
+    ctx,
+    { ...page, strokes: view.strokes ?? page.strokes },
+    {
+      paper: sheet.paper,
+      top: 0,
+      bottom: PAGE_HEIGHT,
+      background,
+      image: readyImage,
+      hidden: view.hidden,
+    },
+  );
 }
 
 interface PageRegion {
@@ -238,12 +432,24 @@ interface PageRegion {
 const FULL_PAGE: PageRegion = { x: 0, y: 0, width: PAGE_WIDTH, height: PAGE_HEIGHT };
 
 /** A white page (or a region of it) at `scale` pixels per unit, for export. */
-function renderPage(
-  strokes: PageStrokes,
+async function renderPage(
+  page: DrawablePage,
   paper: PaperStyle,
   scale: number,
   region: PageRegion,
-): HTMLCanvasElement {
+): Promise<HTMLCanvasElement> {
+  const images = new Map<string, HTMLImageElement | null>();
+  await Promise.all(
+    page.items.flatMap((item) =>
+      item.kind === "image"
+        ? [loadImage(item.src).then((image) => void images.set(item.src, image))]
+        : [],
+    ),
+  );
+  const background = page.background
+    ? await getNotePageBackground(page.background, Math.round(PAGE_WIDTH * scale))
+    : null;
+  // The bitmap is shared and may be closed later, so it is drawn before anything else awaits.
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(region.width * scale));
   canvas.height = Math.max(1, Math.round(region.height * scale));
@@ -252,8 +458,13 @@ function renderPage(
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.setTransform(scale, 0, 0, scale, -region.x * scale, -region.y * scale);
-  drawPaper(ctx, paper, region.y, region.y + region.height);
-  for (const stroke of strokes) drawStroke(ctx, stroke);
+  drawPageContent(ctx, page, {
+    paper,
+    top: region.y,
+    bottom: region.y + region.height,
+    background,
+    image: (src) => images.get(src) ?? null,
+  });
   return canvas;
 }
 
@@ -272,30 +483,57 @@ function canvasBlob(canvas: HTMLCanvasElement, type: string, quality?: number): 
   });
 }
 
-function inkRegion(strokes: PageStrokes): PageRegion {
-  const range = inkVerticalRange(strokes, EXPORT_PADDING);
+/** The rows with ink or items, padded; a page with a PDF background is always whole. */
+function contentRegion(page: DrawablePage): PageRegion {
+  if (page.background) return FULL_PAGE;
+  const range = contentVerticalRange(page.strokes, itemRects(page.items), EXPORT_PADDING);
   if (!range) return FULL_PAGE;
   return { x: 0, y: range.top, width: PAGE_WIDTH, height: range.bottom - range.top };
 }
 
-/** The page cropped to its ink (or to `region`), as attached to the chat and copied. */
-const pagePng = (strokes: PageStrokes, paper: PaperStyle, region = inkRegion(strokes)) =>
-  canvasBlob(renderPage(strokes, paper, 1, region), "image/png");
+/** The page cropped to its content (or to `region`), as attached to the chat and copied. */
+const pagePng = async (page: DrawablePage, paper: PaperStyle, region = contentRegion(page)) =>
+  canvasBlob(await renderPage(page, paper, 1, region), "image/png");
 
 async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
-  const blob = await pagePng(sheet.pages[index]!.strokes, sheet.paper);
+  const blob = await pagePng(sheet.pages[index]!, sheet.paper);
   return new File([blob], `notes-page-${index + 1}.png`, { type: "image/png" });
 }
 
 async function renderSheetPdf(sheet: NoteSheet): Promise<Uint8Array> {
   const pages = [];
   for (const index of inkedPageIndexes(sheet)) {
-    const canvas = renderPage(sheet.pages[index]!.strokes, sheet.paper, PDF_SCALE, FULL_PAGE);
+    const canvas = await renderPage(sheet.pages[index]!, sheet.paper, PDF_SCALE, FULL_PAGE);
     const size = { width: canvas.width, height: canvas.height };
     const blob = await canvasBlob(canvas, "image/jpeg", 0.9);
     pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), ...size });
   }
   return buildJpegPdf(pages);
+}
+
+/** Downscales and JPEG-encodes an image (on white, since JPEG has no transparency). */
+async function encodeImage(file: Blob, maxSide: number, quality: number) {
+  const bitmap = await createImageBitmap(file);
+  try {
+    const ratio = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * ratio));
+    const height = Math.max(1, Math.round(bitmap.height * ratio));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas is unavailable.");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    const src = canvas.toDataURL("image/jpeg", quality);
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!src.startsWith("data:image/jpeg;base64,")) throw new Error("Could not encode the image.");
+    return { src, width, height };
+  } finally {
+    bitmap.close();
+  }
 }
 
 function downloadPdf(pdf: Uint8Array, fileName: string): void {
@@ -338,6 +576,7 @@ interface DrawGesture {
 
 interface Selection {
   readonly indexes: ReadonlyArray<number>;
+  readonly itemIds: ReadonlyArray<string>;
   readonly bounds: LassoBounds;
 }
 
@@ -347,7 +586,7 @@ interface TransformGesture {
   mode: "move" | "scale";
   selection: Selection;
   start: NotePoint;
-  /** The selected strokes pre-rendered at live-canvas resolution, blitted while dragging. */
+  /** The selection pre-rendered at live-canvas resolution, blitted while dragging. */
   float: HTMLCanvasElement;
   dx: number;
   dy: number;
@@ -359,27 +598,45 @@ type Gesture =
   | EraseGesture
   | { kind: "line"; pointerId: number; stroke: LiveStroke }
   | { kind: "lasso"; pointerId: number; path: NotePoint[]; length: number }
+  | { kind: "text"; pointerId: number; start: NotePoint }
   | TransformGesture
   | { kind: "scroll"; pointerId: number; lastY: number };
 
-/** Selection bounds padded past the strokes' ink; null when nothing is selected. */
-function selectionOf(strokes: PageStrokes, indexes: ReadonlyArray<number>): Selection | null {
-  const chosen = indexes.map((index) => strokes[index]!);
-  const bounds = boundsOf(chosen);
+/** Selection bounds padded past the strokes' ink and the items' boxes; null when empty. */
+function selectionOf(
+  page: PageContent,
+  indexes: ReadonlyArray<number>,
+  itemIds: ReadonlyArray<string>,
+): Selection | null {
+  const chosen = indexes.map((index) => page.strokes[index]!);
+  const ink = boundsOf(chosen);
+  const inkPad = SELECTION_PADDING + Math.max(0, ...chosen.map((stroke) => stroke.width)) / 2;
+  const wanted = new Set(itemIds);
+  const rects = itemRects(page.items.filter((item) => wanted.has(item.id)));
+  const boxes = rectsBounds(rects);
+  const pad = (bounds: LassoBounds | null, by: number) =>
+    bounds && {
+      minX: bounds.minX - by,
+      minY: bounds.minY - by,
+      maxX: bounds.maxX + by,
+      maxY: bounds.maxY + by,
+    };
+  const bounds = mergeBounds(pad(ink, inkPad), pad(boxes, SELECTION_PADDING));
   if (!bounds) return null;
-  const pad = SELECTION_PADDING + Math.max(...chosen.map((stroke) => stroke.width)) / 2;
-  return {
-    indexes,
-    bounds: {
-      minX: bounds.minX - pad,
-      minY: bounds.minY - pad,
-      maxX: bounds.maxX + pad,
-      maxY: bounds.maxY + pad,
-    },
-  };
+  return { indexes, itemIds: rects.map((rect) => rect.id), bounds };
 }
 
+const selectedItems = (page: PageContent, selection: Selection | null): NoteItem[] => {
+  const ids = new Set(selection?.itemIds ?? []);
+  return page.items.filter((item) => ids.has(item.id));
+};
+
 const percent = (value: number, total: number) => `${(value / total) * 100}%`;
+
+function fitTextarea(textarea: HTMLTextAreaElement): void {
+  textarea.style.height = "auto";
+  textarea.style.height = `${textarea.scrollHeight}px`;
+}
 
 /** A paged handwriting sheet in the right panel; its pages can go to the chat or a PDF. */
 export function NoteSheetPanel(props: {
@@ -400,21 +657,32 @@ export function NoteSheetPanel(props: {
   const [colorIndex, setColorIndex] = useState(0);
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   const inkRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef<HTMLCanvasElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const scaleRef = useRef(1);
   const gestureRef = useRef<Gesture | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const selectionRef = useRef<Selection | null>(null);
+  const paintTokenRef = useRef(0);
+  const editingRef = useRef<NoteTextItem | null>(null);
+  const [editing, setEditingState] = useState<NoteTextItem | null>(null);
   const [selection, setSelectionState] = useState<Selection | null>(null);
   const [transforming, setTransforming] = useState(false);
 
   const setSelection = (next: Selection | null) => {
     selectionRef.current = next;
     setSelectionState(next);
+  };
+
+  const setEditing = (next: NoteTextItem | null) => {
+    editingRef.current = next;
+    setEditingState(next);
   };
 
   const stopHoldTimer = () => {
@@ -425,12 +693,40 @@ export function NoteSheetPanel(props: {
 
   const context = (canvas: HTMLCanvasElement | null) => canvasContext(canvas, scaleRef.current);
 
-  const redrawInk = (override?: PageStrokes) =>
-    paintInk(inkRef.current, scaleRef.current, sheetRef.current, override);
+  /**
+   * Paints the page at once, then again when its PDF background or images are ready (cached ones
+   * resolve before the next frame). A newer redraw or a page change drops the late repaint.
+   */
+  const redrawInk = (paintView: PaintView = {}) => {
+    const token = ++paintTokenRef.current;
+    const editingId = editingRef.current?.id;
+    const shown: PaintView = editingId
+      ? { ...paintView, hidden: new Set([...(paintView.hidden ?? []), editingId]) }
+      : paintView;
+    const paint = (background: ImageBitmap | null) =>
+      paintPage(inkRef.current, scaleRef.current, sheetRef.current, shown, background);
+    paint(null);
+    const page = currentPage(sheetRef.current);
+    const pendingImages = page.items.flatMap((item) =>
+      item.kind === "image" && !readyImage(item.src) ? [loadImage(item.src)] : [],
+    );
+    if (!page.background && pendingImages.length === 0) return;
+    const widthPx = Math.round(PAGE_WIDTH * scaleRef.current * window.devicePixelRatio);
+    void Promise.all([
+      page.background ? getNotePageBackground(page.background, widthPx) : null,
+      Promise.all(pendingImages),
+    ]).then(([background]) => {
+      if (paintTokenRef.current !== token) return;
+      if (currentPage(sheetRef.current).background !== page.background) return;
+      paint(background);
+    });
+  };
 
   const clearLive = () => {
     context(liveRef.current)?.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
   };
+
+  const redrawAfterResize = useEffectEvent(() => redrawInk());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the canvases to the panel width and redraws when the panel is resized
   useEffect(() => {
@@ -451,11 +747,17 @@ export function NoteSheetPanel(props: {
         canvas.width = Math.round(width * window.devicePixelRatio);
         canvas.height = Math.round(height * window.devicePixelRatio);
       }
-      paintInk(inkRef.current, scaleRef.current, sheetRef.current);
+      redrawAfterResize();
     };
     resize();
     return observeResize(scroller, resize);
   }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the module-level PDF background cache which thread's project the background paths are relative to
+  useEffect(() => {
+    setNotePdfContext(props.threadRef);
+    return () => setNotePdfContext(null);
+  }, [props.threadRef]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels a pending shape-snap timer when the panel unmounts
   useEffect(
@@ -469,8 +771,13 @@ export function NoteSheetPanel(props: {
   useEffect(
     () =>
       registerNoteSheetPageSource(threadKey, {
-        fingerprint: () =>
-          fingerprintStrokes(currentPage(sheetRef.current).strokes, sheetRef.current.current),
+        fingerprint: () => {
+          const sheet = sheetRef.current;
+          const page = currentPage(sheet);
+          const ink = fingerprintStrokes(page.strokes, sheet.current);
+          const extras = pageExtrasFingerprint(page);
+          return extras === null ? ink : `${ink ?? sheet.current}:${extras}`;
+        },
         render: () => pageFile(sheetRef.current, sheetRef.current.current),
       }),
     [threadKey],
@@ -516,6 +823,60 @@ export function NoteSheetPanel(props: {
     },
   });
 
+  /** Commits the open text box (blank text removes it) and closes the editor. */
+  const finishEditing = () => {
+    const edit = editingRef.current;
+    if (!edit) return;
+    const text = textareaRef.current?.value ?? edit.text;
+    setEditing(null);
+    const next = updateCurrentPage(sheetRef.current, (page) =>
+      editItems(page, upsertTextItem(page.items, { ...edit, text })),
+    );
+    if (next === sheetRef.current) redrawInk();
+    else commit(next, true);
+  };
+
+  /** Opens the text box under `point`, or a new one there. */
+  const startEditing = (point: NotePoint) => {
+    const page = currentPage(sheetRef.current);
+    const texts = page.items.filter((item): item is NoteTextItem => item.kind === "text");
+    const hit = itemAt(itemRects(texts), point.x, point.y);
+    let item = texts.find((entry) => entry.id === hit);
+    if (!item) {
+      if (page.items.length >= MAX_PAGE_ITEMS) {
+        toastManager.add({ type: "error", title: "This page has too many items" });
+        return;
+      }
+      const size = TEXT_SIZES[widthIndex] ?? TEXT_SIZES[1];
+      const lineHeight = size * TEXT_LINE_HEIGHT;
+      let x = Math.max(0, point.x);
+      let width = Math.min(TEXT_DEFAULT_WIDTH, PAGE_WIDTH - TEXT_MARGIN - x);
+      if (width < TEXT_MIN_WIDTH) {
+        width = TEXT_MIN_WIDTH;
+        x = PAGE_WIDTH - TEXT_MARGIN - TEXT_MIN_WIDTH;
+      }
+      item = {
+        kind: "text",
+        id: noteItemId(),
+        x,
+        y: Math.max(0, Math.min(PAGE_HEIGHT - lineHeight, point.y - lineHeight / 2)),
+        width,
+        text: "",
+        size,
+        color: NOTE_COLORS[colorIndex] ?? NOTE_COLORS[0],
+        author: "me",
+      };
+    }
+    const opened = item;
+    // Rendered synchronously so the focus below stays inside the tap, which iPadOS needs.
+    flushSync(() => setEditing(opened));
+    redrawInk();
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    textarea.focus({ preventScroll: true });
+    fitTextarea(textarea);
+  };
+
   const toPoint = (event: PointerEvent): NotePoint => {
     const rect = liveRef.current!.getBoundingClientRect();
     return {
@@ -529,7 +890,7 @@ export function NoteSheetPanel(props: {
     const next = eraseAt(gesture.strokes, point.x, point.y, ERASER_RADIUS);
     if (next === gesture.strokes) return;
     gesture.strokes = next;
-    redrawInk(next);
+    redrawInk({ strokes: next });
   };
 
   const paintLive = (stroke: NoteStroke) => {
@@ -574,14 +935,27 @@ export function NoteSheetPanel(props: {
     if (current) {
       const hit = hitTestSelection(point, current.bounds, SELECTION_HANDLE_PX / scaleRef.current);
       if (hit) {
-        const strokes = currentPage(sheetRef.current).strokes;
+        const page = currentPage(sheetRef.current);
+        const chosen = new Set(current.indexes);
+        const lifted = new Set(current.itemIds);
         const float = document.createElement("canvas");
         float.width = live.width;
         float.height = live.height;
         const floatCtx = canvasContext(float, scaleRef.current);
-        if (floatCtx) for (const index of current.indexes) drawStroke(floatCtx, strokes[index]!);
-        const chosen = new Set(current.indexes);
-        redrawInk(strokes.filter((_, index) => !chosen.has(index)));
+        if (floatCtx) {
+          drawPageContent(
+            floatCtx,
+            {
+              strokes: current.indexes.map((index) => page.strokes[index]!),
+              items: selectedItems(page, current),
+            },
+            { paper: null, top: 0, bottom: PAGE_HEIGHT, background: null, image: readyImage },
+          );
+        }
+        redrawInk({
+          strokes: page.strokes.filter((_, index) => !chosen.has(index)),
+          hidden: lifted,
+        });
         const gesture: TransformGesture = {
           kind: "transform",
           pointerId,
@@ -643,16 +1017,21 @@ export function NoteSheetPanel(props: {
     paintTransform(gesture);
   };
 
-  const replaceStrokes = (indexes: ReadonlyArray<number>, changed: ReadonlyArray<NoteStroke>) => {
-    const next = [...currentPage(sheetRef.current).strokes];
-    indexes.forEach((index, k) => {
-      next[index] = changed[k]!;
+  /** One undo step for the moved or resized selection, which stays selected. */
+  const replaceSelection = (
+    current: Selection,
+    changed: ReadonlyArray<NoteStroke>,
+    items: PageItems,
+  ) => {
+    const strokes = [...currentPage(sheetRef.current).strokes];
+    current.indexes.forEach((index, k) => {
+      strokes[index] = changed[k]!;
     });
-    commit(
-      updateCurrentPage(sheetRef.current, (page) => editPage(page, next)),
-      true,
+    const next = updateCurrentPage(sheetRef.current, (page) =>
+      editContent(page, { strokes, items }),
     );
-    setSelection(selectionOf(next, indexes));
+    commit(next, true);
+    setSelection(selectionOf(currentPage(next), current.indexes, current.itemIds));
   };
 
   const finishTransform = (gesture: TransformGesture, cancelled: boolean) => {
@@ -667,17 +1046,25 @@ export function NoteSheetPanel(props: {
       redrawInk();
       return;
     }
-    const strokes = currentPage(sheetRef.current).strokes;
-    const chosen = current.indexes.map((index) => strokes[index]!);
+    const page = currentPage(sheetRef.current);
+    const chosen = current.indexes.map((index) => page.strokes[index]!);
+    const ids = new Set(current.itemIds);
     const origin = { x: current.bounds.minX, y: current.bounds.minY };
-    replaceStrokes(
-      current.indexes,
-      gesture.mode === "move"
-        ? translateStrokes(chosen, dx, dy)
-        : scaleStrokes(chosen, factor, origin).map((stroke) => ({
-            ...stroke,
-            width: Math.max(0.5, Math.min(100, stroke.width * factor)),
-          })),
+    if (gesture.mode === "move") {
+      replaceSelection(
+        current,
+        translateStrokes(chosen, dx, dy),
+        translateItems(page.items, ids, dx, dy),
+      );
+      return;
+    }
+    replaceSelection(
+      current,
+      scaleStrokes(chosen, factor, origin).map((stroke) => ({
+        ...stroke,
+        width: Math.max(0.5, Math.min(100, stroke.width * factor)),
+      })),
+      scaleItems(page.items, ids, factor, origin),
     );
   };
 
@@ -687,11 +1074,23 @@ export function NoteSheetPanel(props: {
     if (event.pointerType === "mouse" && event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     event.preventDefault();
+    // Lets a paste reach the sheet after drawing, without taking focus from the composer.
+    if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
     if (!pointerDraws(event.pointerType, penSeen)) {
       gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
       return;
     }
+    if (editingRef.current) {
+      // A tap outside the open text box closes it rather than starting something new.
+      finishEditing();
+      gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      return;
+    }
     const point = toPoint(event.nativeEvent);
+    if (tool === "text") {
+      gestureRef.current = { kind: "text", pointerId: event.pointerId, start: point };
+      return;
+    }
     if (tool === "lasso") {
       startLassoOrTransform(event.pointerId, point);
       return;
@@ -749,6 +1148,7 @@ export function NoteSheetPanel(props: {
       gesture.lastY = event.clientY;
       return;
     }
+    if (gesture.kind === "text") return;
     const coalesced = event.nativeEvent.getCoalescedEvents?.() ?? [];
     const events = coalesced.length > 0 ? coalesced : [event.nativeEvent];
     if (gesture.kind === "erase") {
@@ -812,6 +1212,12 @@ export function NoteSheetPanel(props: {
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     gestureRef.current = null;
     stopHoldTimer();
+    if (gesture.kind === "text") {
+      const end = toPoint(event.nativeEvent);
+      const moved = Math.hypot(end.x - gesture.start.x, end.y - gesture.start.y);
+      if (!cancelled && moved <= TAP_DISTANCE) startEditing(gesture.start);
+      return;
+    }
     if (gesture.kind === "transform") {
       finishTransform(gesture, cancelled);
       return;
@@ -819,8 +1225,16 @@ export function NoteSheetPanel(props: {
     if (gesture.kind === "lasso") {
       clearLive();
       if (cancelled) return;
-      const strokes = currentPage(sheetRef.current).strokes;
-      setSelection(selectionOf(strokes, strokesInLasso(strokes, gesture.path)));
+      const page = currentPage(sheetRef.current);
+      const rects = itemRects(page.items);
+      let ids = rectsInLasso(rects, gesture.path).map((index) => rects[index]!.id);
+      const indexes = strokesInLasso(page.strokes, gesture.path);
+      if (indexes.length === 0 && ids.length === 0 && gesture.length < TAP_DISTANCE) {
+        const start = gesture.path[0]!;
+        const hit = itemAt(rects, start.x, start.y);
+        if (hit) ids = [hit];
+      }
+      setSelection(selectionOf(page, indexes, ids));
       return;
     }
     if (gesture.kind === "erase") {
@@ -839,13 +1253,15 @@ export function NoteSheetPanel(props: {
       const [from, to] = gesture.stroke.points;
       if (!from || !to || Math.hypot(to.x - from.x, to.y - from.y) < 2) return;
     }
-    const ctx = context(inkRef.current);
+    // Text sits above ink, so a page with text is repainted instead of drawing the stroke on top.
+    const hasText = currentPage(sheetRef.current).items.some((item) => item.kind === "text");
+    const ctx = hasText ? null : context(inkRef.current);
     if (ctx) drawStroke(ctx, gesture.stroke);
     commit(
       updateCurrentPage(sheetRef.current, (page) =>
         editPage(page, [...page.strokes, gesture.stroke]),
       ),
-      false,
+      hasText,
     );
   };
 
@@ -894,17 +1310,21 @@ export function NoteSheetPanel(props: {
 
   const copyPage = () => {
     const sheet = sheetRef.current;
-    copyPng(() => pagePng(currentPage(sheet).strokes, sheet.paper), "page");
+    copyPng(() => pagePng(currentPage(sheet), sheet.paper), "page");
   };
 
-  /** The selected strokes alone, cropped to their bounds, for Ask and Copy. */
+  /** The selected strokes and items (over the PDF background), cropped to their bounds. */
   const selectionPng = () => {
     const sheet = sheetRef.current;
-    const strokes = currentPage(sheet).strokes;
-    const chosen = (selectionRef.current?.indexes ?? []).map((index) => strokes[index]!);
-    const bounds = boundsOf(chosen);
-    if (!bounds) return null;
-    const region = cropRect(bounds, EXPORT_PADDING, PAGE_WIDTH, PAGE_HEIGHT);
+    const page = currentPage(sheet);
+    const current = selectionRef.current;
+    if (!current) return null;
+    const region = cropRect(current.bounds, EXPORT_PADDING, PAGE_WIDTH, PAGE_HEIGHT);
+    const chosen: DrawablePage = {
+      strokes: current.indexes.map((index) => page.strokes[index]!),
+      items: selectedItems(page, current),
+      background: page.background,
+    };
     return () => pagePng(chosen, sheet.paper, region);
   };
 
@@ -912,20 +1332,24 @@ export function NoteSheetPanel(props: {
     duplicate: () => {
       const current = selectionRef.current;
       if (!current) return;
-      const strokes = currentPage(sheetRef.current).strokes;
+      const page = currentPage(sheetRef.current);
+      const offset = { x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET };
       const copies = duplicateStrokes(
-        current.indexes.map((index) => strokes[index]!),
-        { x: DUPLICATE_OFFSET, y: DUPLICATE_OFFSET },
+        current.indexes.map((index) => page.strokes[index]!),
+        offset,
       );
-      const next = [...strokes, ...copies];
-      commit(
-        updateCurrentPage(sheetRef.current, (page) => editPage(page, next)),
-        true,
+      const itemCopies = duplicateItems(selectedItems(page, current), offset, noteItemId);
+      const items = addItems(page.items, itemCopies);
+      const strokes = [...page.strokes, ...copies];
+      const next = updateCurrentPage(sheetRef.current, (entry) =>
+        editContent(entry, { strokes, items }),
       );
+      commit(next, true);
       setSelection(
         selectionOf(
-          next,
-          copies.map((_, k) => strokes.length + k),
+          currentPage(next),
+          copies.map((_, k) => page.strokes.length + k),
+          items === page.items ? [] : itemCopies.map((item) => item.id),
         ),
       );
     },
@@ -933,12 +1357,13 @@ export function NoteSheetPanel(props: {
       const current = selectionRef.current;
       if (!current) return;
       const chosen = new Set(current.indexes);
+      const ids = new Set(current.itemIds);
       commit(
         updateCurrentPage(sheetRef.current, (page) =>
-          editPage(
-            page,
-            page.strokes.filter((_, index) => !chosen.has(index)),
-          ),
+          editContent(page, {
+            strokes: page.strokes.filter((_, index) => !chosen.has(index)),
+            items: ids.size === 0 ? page.items : page.items.filter((item) => !ids.has(item.id)),
+          }),
         ),
         true,
       );
@@ -958,6 +1383,73 @@ export function NoteSheetPanel(props: {
       const png = selectionPng();
       if (png) copyPng(png, "selection");
     },
+  };
+
+  /** Downscales the image until the sheet can still be stored, centres it, and selects it. */
+  const insertImage = (file: Blob) => {
+    runBusy(async () => {
+      for (const [maxSide, quality] of IMAGE_ENCODINGS) {
+        const encoded = await encodeImage(file, maxSide, quality);
+        const fit = Math.min(
+          (PAGE_WIDTH * 0.8) / encoded.width,
+          (PAGE_HEIGHT * 0.6) / encoded.height,
+          2,
+        );
+        const width = encoded.width * fit;
+        const height = encoded.height * fit;
+        const item: NoteImageItem = {
+          kind: "image",
+          id: noteItemId(),
+          x: (PAGE_WIDTH - width) / 2,
+          y: (PAGE_HEIGHT - height) / 2,
+          width,
+          height,
+          src: encoded.src,
+        };
+        const next = updateCurrentPage(sheetRef.current, (page) =>
+          editItems(page, addItems(page.items, [item])),
+        );
+        if (next === sheetRef.current) {
+          toastManager.add({ type: "error", title: "This page has too many items" });
+          return;
+        }
+        if (serializeSheet(next) === null) continue;
+        commit(next, true);
+        setTool("lasso");
+        setSelection(selectionOf(currentPage(next), [], [item.id]));
+        return;
+      }
+      toastManager.add({
+        type: "error",
+        title: "The note sheet is too full for this image",
+        description: "Delete some images or pages and try again.",
+      });
+    }, "Couldn't insert the image");
+  };
+
+  const onPaste = (event: ReactClipboardEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
+    const file = [...event.clipboardData.files].find((entry) => entry.type.startsWith("image/"));
+    if (!file) return;
+    event.preventDefault();
+    insertImage(file);
+  };
+
+  const onPdfImported = (result: { readonly path: string; readonly pageCount: number }) => {
+    const sheet = sheetRef.current;
+    const existing = isBlankSheet(sheet) ? 0 : sheet.pages.length;
+    const { pages, omitted } = planPdfPages(result.pageCount, existing);
+    const next = addPdfPages(sheet, result.path, pages);
+    if (next === sheet) {
+      toastManager.add({ type: "error", title: "The note sheet has no room for more pages" });
+      return;
+    }
+    commit(next, true);
+    toastManager.add({
+      type: "success",
+      title: `Added ${pages.length} PDF pages${omitted > 0 ? ` (${omitted} left out, 200-page limit)` : ""}`,
+    });
   };
 
   const savePdf = () => {
@@ -1009,6 +1501,7 @@ export function NoteSheetPanel(props: {
       });
     },
     onPaper: (paper: PaperStyle) => commit({ ...sheet(), paper }, true),
+    onInsertImage: () => imageInputRef.current?.click(),
     onCopyPage: copyPage,
     onAskAboutPage: () => attach([sheet().current], 0),
     onTypedNotes: () => attach([sheet().current], 0, NOTE_SHEET_TYPED_NOTES_PROMPT),
@@ -1019,8 +1512,37 @@ export function NoteSheetPanel(props: {
     onSavePdf: savePdf,
   };
 
+  const runVoiceCommand = useStableCallback((command: NoteSheetCommand) => {
+    if (command === "next-page") actions.onPage(1);
+    else if (command === "previous-page") actions.onPage(-1);
+    else if (command === "new-page") actions.onAddPage();
+    else if (command === "undo") actions.onUndo();
+    else if (command === "redo") actions.onRedo();
+    else if (command === "ask-about-page") actions.onAskAboutPage();
+    else actions.onSavePdf();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- voice commands reach the open sheet through a module-level registry keyed by thread
+  useEffect(
+    () =>
+      registerNoteSheetCommands(threadKey, {
+        "next-page": () => runVoiceCommand("next-page"),
+        "previous-page": () => runVoiceCommand("previous-page"),
+        "new-page": () => runVoiceCommand("new-page"),
+        undo: () => runVoiceCommand("undo"),
+        redo: () => runVoiceCommand("redo"),
+        "ask-about-page": () => runVoiceCommand("ask-about-page"),
+        "save-pdf": () => runVoiceCommand("save-pdf"),
+      }),
+    [threadKey, runVoiceCommand],
+  );
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div
+      ref={rootRef}
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-col bg-background outline-none"
+      onPaste={onPaste}
+    >
       <NoteSheetToolbar
         threadKey={threadKey}
         syncStatus={sync.status}
@@ -1030,9 +1552,27 @@ export function NoteSheetPanel(props: {
         widthIndex={widthIndex}
         busy={busy}
         actions={actions}
+        pdfImport={
+          <NotePdfImportButton
+            threadRef={props.threadRef}
+            disabled={busy}
+            onImported={onPdfImported}
+          />
+        }
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = "";
+          if (file) insertImage(file);
+        }}
       />
       <div ref={scrollerRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted">
-        <div ref={pageRef} className="relative bg-white">
+        <div ref={pageRef} className="@container relative bg-white">
           <canvas ref={inkRef} className="absolute inset-0 size-full" />
           <canvas
             ref={liveRef}
@@ -1044,6 +1584,31 @@ export function NoteSheetPanel(props: {
             onPointerCancel={(event) => finishGesture(event, true)}
             onContextMenu={(event) => event.preventDefault()}
           />
+          {editing ? (
+            <textarea
+              key={editing.id}
+              ref={textareaRef}
+              aria-label="Text box"
+              defaultValue={editing.text}
+              rows={1}
+              maxLength={MAX_TEXT_CHARS}
+              className="absolute z-10 resize-none overflow-hidden rounded-sm border-0 bg-transparent p-0 outline-1 outline-primary outline-dashed [overflow-wrap:anywhere]"
+              style={{
+                left: percent(editing.x, PAGE_WIDTH),
+                top: percent(editing.y, PAGE_HEIGHT),
+                width: percent(editing.width, PAGE_WIDTH),
+                fontSize: `${(editing.size / PAGE_WIDTH) * 100}cqw`,
+                lineHeight: TEXT_LINE_HEIGHT,
+                fontFamily: TEXT_FONT_FAMILY,
+                color: editing.color,
+              }}
+              onInput={(event) => fitTextarea(event.currentTarget)}
+              onBlur={finishEditing}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") event.currentTarget.blur();
+              }}
+            />
+          ) : null}
           {selection ? (
             <div
               ref={overlayRef}

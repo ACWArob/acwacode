@@ -1,4 +1,4 @@
-import { parseSheet, serializeSheet } from "./NoteSheet.logic";
+import { type NotePage, pageHasContent, parseSheet, serializeSheet } from "./NoteSheet.logic";
 
 /** Saves go out at most this often while the sheet keeps changing. */
 export const NOTE_SHEET_PUSH_INTERVAL_MS = 3_000;
@@ -33,12 +33,16 @@ export type NoteSheetPushDecision =
   | { readonly kind: "now" }
   | { readonly kind: "wait"; readonly ms: number };
 
-/** A sheet nobody has drawn on yet; adopting over it loses nothing. */
+/** A sheet with no ink, text, images or PDF pages yet; adopting over it loses nothing. */
 function isBlankDocument(document: string | null): boolean {
   if (document === null) return true;
   const sheet = parseSheet(document);
-  return sheet === null || sheet.pages.every((page) => page.strokes.length === 0);
+  return sheet === null || !sheet.pages.some(pageHasContent);
 }
+
+/** Two pages are the same page when everything shown on them matches. */
+const pageKey = (page: NotePage): string =>
+  JSON.stringify([page.strokes, page.items, page.background ?? null, page.title ?? null]);
 
 /** With no record of an earlier sync, existing ink counts as unsynced so it is merged, not replaced. */
 export function initialSyncState(
@@ -89,6 +93,27 @@ export function onServerLoaded(
   };
 }
 
+/**
+ * For a load an agent's new pages triggered: a merge opens on the page the server marked current
+ * (adopting already does). The page is found by its ink, since the merge renumbers pages.
+ */
+export function landOnServerPage(result: NoteSheetLoadResult): NoteSheetLoadResult {
+  if (result.decision.kind !== "merge") return result;
+  const merged = parseSheet(result.decision.document);
+  const server = parseSheet(result.decision.conflictCopy);
+  const target = server?.pages[server.current];
+  if (!merged || !target || !pageHasContent(target)) return result;
+  const key = pageKey(target);
+  const current = merged.pages.findIndex((page) => pageKey(page) === key);
+  if (current < 0 || current === merged.current) return result;
+  const document = serializeSheet({ ...merged, current });
+  if (document === null) return result;
+  return {
+    state: { ...result.state, localDoc: document },
+    decision: { ...result.decision, document },
+  };
+}
+
 export function onLocalEdit(
   state: NoteSheetSyncState,
   document: string | null,
@@ -134,8 +159,8 @@ export function shouldPush(
 }
 
 /**
- * Appends the other device's inked pages after the local ones, skipping pages the local sheet
- * already has. Null when the result would be too large to store.
+ * Appends the other device's (or an agent's) pages with content after the local ones, skipping
+ * pages the local sheet already has. Null when the result would be too large to store.
  */
 export function mergeConflictCopy(
   localSerialized: string,
@@ -145,11 +170,10 @@ export function mergeConflictCopy(
   const server = parseSheet(serverSerialized);
   if (server === null) return localSerialized;
   if (local === null) return serverSerialized;
-  const pageKey = (strokes: unknown) => JSON.stringify(strokes);
-  const known = new Set(local.pages.map((page) => pageKey(page.strokes)));
+  const known = new Set(local.pages.map(pageKey));
   const extra = server.pages.filter((page) => {
-    if (page.strokes.length === 0) return false;
-    const key = pageKey(page.strokes);
+    if (!pageHasContent(page)) return false;
+    const key = pageKey(page);
     if (known.has(key)) return false;
     known.add(key);
     return true;

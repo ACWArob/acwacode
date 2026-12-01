@@ -1,23 +1,32 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  addItems,
   addPage,
+  addPdfPages,
   buildJpegPdf,
   clearPage,
   currentPage,
   deletePage,
   duplicatePage,
+  contentVerticalRange,
+  editItems,
   editPage,
   emptySheet,
   eraseAt,
   goToPage,
   inkVerticalRange,
   isStudyModeLaunchPhrase,
+  itemAt,
+  MAX_PAGE_ITEMS,
   MAX_STORED_CHARS,
+  type NoteImageItem,
   type NoteSheet,
   type NoteStroke,
+  type NoteTextItem,
   noteSheetPdfName,
   PAGE_HEIGHT,
+  pageExtrasFingerprint,
   pageOf,
   pagesToAttach,
   PAPER_STYLES,
@@ -26,11 +35,16 @@ import {
   parseSheet,
   pointerDraws,
   redoPage,
+  scaleItems,
   serializeSheet,
+  sheetView,
   snapShape,
   snapToPaper,
+  translateItems,
   undoPage,
   updateCurrentPage,
+  upsertTextItem,
+  wrapText,
 } from "./NoteSheet.logic";
 
 const stroke = (points: Array<[number, number]>, width = 4): NoteStroke => ({
@@ -38,6 +52,30 @@ const stroke = (points: Array<[number, number]>, width = 4): NoteStroke => ({
   color: "#111827",
   width,
   points: points.map(([x, y]) => ({ x, y, p: 0.5 })),
+});
+
+const text = (id: string, overrides: Partial<NoteTextItem> = {}): NoteTextItem => ({
+  kind: "text",
+  id,
+  x: 100,
+  y: 200,
+  width: 400,
+  text: "hello",
+  size: 40,
+  color: "#2563eb",
+  author: "me",
+  ...overrides,
+});
+
+const PIXEL = "data:image/png;base64,iVBORw0KGgo=";
+const image = (id: string): NoteImageItem => ({
+  kind: "image",
+  id,
+  x: 10,
+  y: 20,
+  width: 300,
+  height: 150,
+  src: PIXEL,
 });
 
 const sheetOf = (...pages: NoteStroke[][]): NoteSheet => ({
@@ -58,6 +96,27 @@ describe("page history", () => {
     page = editPage(undoPage(page), []);
     expect(redoPage(page)).toBe(page);
     expect(undoPage(undoPage(undoPage(page))).strokes).toEqual([]);
+  });
+
+  it("undoes item and stroke edits as one history, keeping the background and title", () => {
+    const ink = stroke([[1, 1]]);
+    const base = pageOf([], {
+      background: { kind: "pdf", path: "notes/a.pdf", page: 2 },
+      title: "a p.2",
+    });
+    let page = editPage(editItems(base, [text("t1")]), [ink]);
+    expect(page.past).toHaveLength(2);
+    page = undoPage(page);
+    expect(page.strokes).toEqual([]);
+    expect(page.items.map((item) => item.id)).toEqual(["t1"]);
+    page = undoPage(page);
+    expect(page.items).toEqual([]);
+    expect(page.background).toEqual(base.background);
+    expect(page.title).toBe("a p.2");
+    page = redoPage(redoPage(page));
+    expect(page.strokes).toEqual([ink]);
+    expect(page.items).toHaveLength(1);
+    expect(editItems(page, page.items)).toBe(page);
   });
 
   it("keeps another page's history when one page is edited", () => {
@@ -125,6 +184,35 @@ it("finds the inked rows with padding, clamped to the page", () => {
     ),
   ).toEqual({ top: 148, bottom: 352 });
   expect(inkVerticalRange([stroke([[0, PAGE_HEIGHT - 2]])], 48)?.bottom).toBe(PAGE_HEIGHT);
+});
+
+it("counts items and backgrounds as content, and clear keeps the background", () => {
+  const withText = pageOf([], { items: [text("t")] });
+  const withPdf = pageOf([], { background: { kind: "pdf", path: "a.pdf", page: 1 } });
+  const sheet: NoteSheet = { pages: [pageOf(), withText, withPdf], current: 1, paper: "lined" };
+  expect(pagesToAttach(sheet).indexes).toEqual([1, 2]);
+  expect(sheetView(sheet).hasInk).toBe(true);
+  expect(sheetView(sheet).canClear).toBe(true);
+  expect(currentPage(clearPage(sheet)).items).toEqual([]);
+  const onPdf = goToPage(sheet, 2);
+  expect(clearPage(onPdf)).toBe(onPdf);
+  expect(sheetView(onPdf)).toMatchObject({ hasInk: true, canClear: false });
+  expect(currentPage(duplicatePage(sheet)).items).toEqual([text("t")]);
+});
+
+it("appends PDF pages with titles, replacing a blank sheet", () => {
+  const path = "notes/Lecture 3-1a2b3c4d.pdf";
+  const fresh = addPdfPages(emptySheet(), path, [1, 2]);
+  expect(fresh.pages).toHaveLength(2);
+  expect(fresh.current).toBe(0);
+  expect(fresh.pages[1]).toMatchObject({
+    background: { kind: "pdf", path, page: 2 },
+    title: "Lecture 3 p.2",
+  });
+  const appended = addPdfPages(sheetOf([stroke([[1, 1]])]), path, [1]);
+  expect(appended.pages).toHaveLength(2);
+  expect(appended.current).toBe(1);
+  expect(addPdfPages(appended, path, [])).toBe(appended);
 });
 
 it("attaches inked pages in order up to the cap", () => {
@@ -221,6 +309,169 @@ describe("storage", () => {
     expect(parsed?.pages[0]!.strokes).toHaveLength(1);
     expect(parsed?.current).toBe(0);
     expect(parsed?.paper).toBe("lined");
+  });
+});
+
+describe("storage of items, backgrounds, and titles", () => {
+  it("keeps ink-only pages as arrays and writes the object form otherwise", () => {
+    const sheet: NoteSheet = {
+      pages: [
+        pageOf([stroke([[1, 1]])]),
+        pageOf([stroke([[2, 2]])], {
+          items: [text("t", { author: "agent", text: "line one\nline two" }), image("i")],
+          background: { kind: "pdf", path: "notes/a.pdf", page: 3 },
+          title: "Week 1",
+        }),
+      ],
+      current: 1,
+      paper: "lined",
+    };
+    const raw = serializeSheet(sheet)!;
+    const stored = JSON.parse(raw);
+    expect(Array.isArray(stored.pages[0])).toBe(true);
+    expect(stored.pages[1]).toMatchObject({
+      i: [
+        {
+          k: "t",
+          id: "t",
+          x: 100,
+          y: 200,
+          w: 400,
+          text: "line one\nline two",
+          z: 40,
+          c: "#2563eb",
+          a: "a",
+        },
+        { k: "i", id: "i", x: 10, y: 20, w: 300, h: 150, src: PIXEL },
+      ],
+      b: { k: "pdf", path: "notes/a.pdf", page: 3 },
+      n: "Week 1",
+    });
+    expect(stored.pages[1].s).toHaveLength(1);
+    const parsed = parseSheet(raw)!;
+    expect(parsed.pages[1]!.items).toEqual(sheet.pages[1]!.items);
+    expect(parsed.pages[1]!.background).toEqual(sheet.pages[1]!.background);
+    expect(parsed.pages[1]!.title).toBe("Week 1");
+    expect(parsed.pages[0]!.items).toEqual([]);
+    expect(serializeSheet(parsed)).toBe(raw);
+  });
+
+  it("drops invalid items, backgrounds, and repeated ids without rejecting the sheet", () => {
+    const good = { k: "t", id: "a", x: 1, y: 2, w: 300, text: "hi", z: 32, c: "#111827", a: "m" };
+    const parsed = parseSheet(
+      JSON.stringify({
+        v: 1,
+        current: 0,
+        paper: "lined",
+        pages: [
+          {
+            s: [{ t: "p", c: "#000000", w: 4, d: [1, 2, 0.5] }, { t: "x" }],
+            i: [
+              good,
+              { ...good },
+              { ...good, id: "b", text: "   " },
+              { ...good, id: "c", text: "x".repeat(4001) },
+              { ...good, id: "d", c: "blue" },
+              { ...good, id: "e", a: "robot" },
+              { ...good, id: "f", z: 0 },
+              { ...good, id: "g", x: "1" },
+              { ...good, id: "" },
+              { k: "i", id: "h", x: 0, y: 0, w: 10, h: 10, src: "https://example.com/a.png" },
+              { k: "i", id: "j", x: 0, y: 0, w: 10, h: 10, src: "data:image/gif;base64,R0lG" },
+              { k: "i", id: "k", x: 0, y: 0, w: 10, h: 0, src: PIXEL },
+              { k: "i", id: "l", x: 0, y: 0, w: 10, h: 10, src: PIXEL },
+              { k: "z", id: "m" },
+            ],
+            b: { k: "pdf", path: "a.pdf", page: 0 },
+            n: 42,
+          },
+          { s: [], b: { k: "pdf", path: "b.pdf", page: 1 }, n: "  Slides  " },
+          { i: "nope" },
+        ],
+      }),
+    );
+    expect(parsed).not.toBeNull();
+    const [first, second, third] = parsed!.pages;
+    expect(first!.strokes).toHaveLength(1);
+    expect(first!.items.map((item) => item.id)).toEqual(["a", "l"]);
+    expect(first!.background).toBeUndefined();
+    expect(first!.title).toBeUndefined();
+    expect(second!.background).toEqual({ kind: "pdf", path: "b.pdf", page: 1 });
+    expect(second!.title).toBe("Slides");
+    expect(third!.strokes).toEqual([]);
+    expect(parseSheet('{"v":1,"pages":[[], 5]}')).toBeNull();
+  });
+
+  it("keeps at most the per-page item cap", () => {
+    const items = Array.from({ length: MAX_PAGE_ITEMS + 5 }, (_, k) => ({
+      k: "t",
+      id: `t${k}`,
+      x: 0,
+      y: 0,
+      w: 100,
+      text: "x",
+      z: 20,
+      c: "#000000",
+      a: "a",
+    }));
+    const parsed = parseSheet(JSON.stringify({ v: 1, pages: [{ s: [], i: items }] }));
+    expect(parsed!.pages[0]!.items).toHaveLength(MAX_PAGE_ITEMS);
+  });
+});
+
+describe("items", () => {
+  const measure = (value: string) => value.length * 10;
+
+  it("wraps words to the width, keeps newlines, and breaks long words", () => {
+    expect(wrapText("aa bb cc", 50, measure)).toEqual(["aa bb", "cc"]);
+    expect(wrapText("one\n\ntwo", 100, measure)).toEqual(["one", "", "two"]);
+    expect(wrapText("abcdefg x", 30, measure)).toEqual(["abc", "def", "g x"]);
+    expect(wrapText("", 30, measure)).toEqual([""]);
+  });
+
+  it("upserts text items by id and removes blank ones", () => {
+    const items = [text("a"), image("b")];
+    const added = upsertTextItem(items, text("c", { text: "new" }));
+    expect(added.map((item) => item.id)).toEqual(["a", "b", "c"]);
+    expect(upsertTextItem(items, text("a"))).toBe(items);
+    expect(upsertTextItem(items, text("a", { text: "edited" }))[0]).toMatchObject({
+      text: "edited",
+    });
+    expect(upsertTextItem(items, text("a", { text: " \n" })).map((item) => item.id)).toEqual(["b"]);
+    expect(upsertTextItem(items, text("z", { text: "" }))).toBe(items);
+    const full = Array.from({ length: MAX_PAGE_ITEMS }, (_, k) => text(`t${k}`));
+    expect(addItems(full, [text("more")])).toBe(full);
+  });
+
+  it("moves and scales only the chosen items", () => {
+    const items = [text("a"), image("b")];
+    const moved = translateItems(items, new Set(["b"]), 5, -5);
+    expect(moved[0]).toBe(items[0]);
+    expect(moved[1]).toMatchObject({ x: 15, y: 15 });
+    const scaled = scaleItems(items, new Set(["a", "b"]), 2, { x: 0, y: 0 });
+    expect(scaled[0]).toMatchObject({ x: 200, y: 400, width: 800, size: 80 });
+    expect(scaled[1]).toMatchObject({ x: 20, y: 40, width: 600, height: 300 });
+  });
+
+  it("hit-tests the topmost box and covers boxes in the export range", () => {
+    const rects = [
+      { id: "under", x: 0, y: 0, width: 100, height: 100 },
+      { id: "over", x: 50, y: 50, width: 100, height: 100 },
+    ];
+    expect(itemAt(rects, 60, 60)).toBe("over");
+    expect(itemAt(rects, 10, 10)).toBe("under");
+    expect(itemAt(rects, 500, 500)).toBeNull();
+    expect(contentVerticalRange([], rects, 10)).toEqual({ top: 0, bottom: 160 });
+    expect(contentVerticalRange([], [], 10)).toBeNull();
+    expect(contentVerticalRange([stroke([[0, 400]])], rects, 10)?.bottom).toBe(414);
+  });
+
+  it("fingerprints items and backgrounds, and nothing for ink-only pages", () => {
+    expect(pageExtrasFingerprint(pageOf([stroke([[1, 1]])]))).toBeNull();
+    const a = pageExtrasFingerprint(pageOf([], { items: [text("a")] }));
+    const b = pageExtrasFingerprint(pageOf([], { items: [text("a", { text: "changed" })] }));
+    expect(a).not.toBeNull();
+    expect(a).not.toBe(b);
   });
 });
 

@@ -32,6 +32,7 @@ Show the profile in a few lines before writing the exam.
 
 - Default: `study_quiz`, the app's interactive study mode. Multiple choice for objective questions, `short` for 1–3 sentence answers, `long` for essays, proofs and multi-step work, each with its rubric and progressive hints. Put the time limit and instructions in the title. Up to 50 questions per call; split a long exam into its sections.
 - If the user wants a paper copy, also give a printable version, with the answer key held back until they ask.
+- Handwritten exam: when the user wants to answer by hand and you have `note_sheet_add_page`, put the exam on their note sheet. The first page carries the title, instructions, time limit and total points; then at most two questions per page, each with its points and a `space` block sized to the work (`large` for proofs, derivations and diagrams, `medium` for calculations, never `small`), plus an empty `axes` or box `diagram` where they must sketch. No answers or hints on the pages. Grade from the pages they attach.
 - Don't reveal answers before the user submits.
 
 ## 4. Grade it

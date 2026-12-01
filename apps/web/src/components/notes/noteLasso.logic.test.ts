@@ -5,7 +5,10 @@ import {
   cropRect,
   duplicateStrokes,
   hitTestSelection,
+  mergeBounds,
   pointInPolygon,
+  rectsBounds,
+  rectsInLasso,
   scaleStrokes,
   strokesInLasso,
   translateStrokes,
@@ -198,5 +201,26 @@ describe("hitTestSelection", () => {
     ["just outside the handle", { x: 130, y: 80 }, null],
   ] as const)("%s", (_name, point, expected) => {
     expect(hitTestSelection(point, bounds, 12)).toBe(expected);
+  });
+});
+
+describe("item boxes", () => {
+  it("selects boxes whose centre is inside the lasso and merges bounds", () => {
+    const rects = [
+      { x: 2, y: 2, width: 4, height: 4 },
+      { x: 8, y: 8, width: 10, height: 10 },
+    ];
+    expect(rectsInLasso(rects, square)).toEqual([0]);
+    expect(rectsInLasso(rects, square.slice(0, 2))).toEqual([]);
+    expect(rectsBounds(rects)).toEqual({ minX: 2, minY: 2, maxX: 18, maxY: 18 });
+    expect(rectsBounds([])).toBeNull();
+    const a = { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+    expect(mergeBounds(a, null)).toBe(a);
+    expect(mergeBounds(a, { minX: -1, minY: 2, maxX: 3, maxY: 4 })).toEqual({
+      minX: -1,
+      minY: 0,
+      maxX: 3,
+      maxY: 4,
+    });
   });
 });

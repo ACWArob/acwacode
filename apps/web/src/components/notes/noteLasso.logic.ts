@@ -122,3 +122,43 @@ export function hitTestSelection(
     point.y <= bounds.maxY;
   return inside ? "inside" : null;
 }
+
+export interface LassoRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Boxes (text and images) whose centre the lasso encloses. */
+export function rectsInLasso(
+  rects: ReadonlyArray<LassoRect>,
+  lassoPath: ReadonlyArray<LassoPoint>,
+): number[] {
+  if (lassoPath.length < 3) return [];
+  return rects.flatMap((rect, index) =>
+    pointInPolygon({ x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, lassoPath)
+      ? [index]
+      : [],
+  );
+}
+
+export function rectsBounds(rects: ReadonlyArray<LassoRect>): LassoBounds | null {
+  if (rects.length === 0) return null;
+  return {
+    minX: Math.min(...rects.map((rect) => rect.x)),
+    minY: Math.min(...rects.map((rect) => rect.y)),
+    maxX: Math.max(...rects.map((rect) => rect.x + rect.width)),
+    maxY: Math.max(...rects.map((rect) => rect.y + rect.height)),
+  };
+}
+
+export function mergeBounds(a: LassoBounds | null, b: LassoBounds | null): LassoBounds | null {
+  if (!a || !b) return a ?? b;
+  return {
+    minX: Math.min(a.minX, b.minX),
+    minY: Math.min(a.minY, b.minY),
+    maxX: Math.max(a.maxX, b.maxX),
+    maxY: Math.max(a.maxY, b.maxY),
+  };
+}

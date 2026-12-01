@@ -4,6 +4,7 @@ import {
   compactDynamicToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
   mcpToolResultOutput,
+  noteSheetPagesFromToolItem,
   SEND_TO_USER_MAX_LENGTH,
   toolOutputImages,
   toolOutputIndicatesFailure,
@@ -147,6 +148,41 @@ describe("compactDynamicToolOutput", () => {
     expect(compactDynamicToolOutput({ threadId: "known", body: "x".repeat(1_000_000) })).toEqual({
       threadId: "known",
     });
+  });
+});
+
+describe("noteSheetPagesFromToolItem", () => {
+  const pages = { threadId: "thread-1", firstPageIndex: 2, pageCount: 3, revision: 7 };
+  const result = { noteSheetPages: pages, message: "Added 3 pages." };
+
+  it("reads the pages from each provider's envelope and from the compact wire output", () => {
+    for (const [toolName, output] of [
+      ["mcp__t3-code__note_sheet_add_page", [{ type: "text", text: JSON.stringify(result) }]],
+      ["t3-code.note_sheet_add_page", { structuredContent: result, content: [] }],
+      ["note_sheet_add_page", compactDynamicToolOutput(JSON.stringify(result))],
+    ] as const) {
+      expect(noteSheetPagesFromToolItem({ toolName, output })).toEqual(pages);
+    }
+  });
+
+  it("ignores other tools, failed calls and malformed pages", () => {
+    expect(noteSheetPagesFromToolItem({ toolName: "html_render", output: result })).toBeUndefined();
+    expect(
+      noteSheetPagesFromToolItem({
+        toolName: "note_sheet_add_page",
+        output: { isError: true, structuredContent: result },
+      }),
+    ).toBeUndefined();
+    for (const noteSheetPages of [
+      { ...pages, pageCount: 0 },
+      { ...pages, firstPageIndex: -1 },
+      { ...pages, revision: 1.5 },
+      { ...pages, threadId: "" },
+    ]) {
+      expect(
+        noteSheetPagesFromToolItem({ toolName: "note_sheet_add_page", output: { noteSheetPages } }),
+      ).toBeUndefined();
+    }
   });
 });
 

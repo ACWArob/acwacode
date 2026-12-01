@@ -1,0 +1,131 @@
+import {
+  NOTE_SHEET_MAX_PAGES,
+  NOTE_SHEET_MAX_STORED_CHARS,
+  NOTE_SHEET_STORAGE_VERSION,
+  type NotePageJson,
+} from "@t3tools/shared/noteSheetCompose";
+
+/**
+ * The server reads the client-owned sheet document only to append agent pages and to summarize
+ * it. Unknown keys on the sheet and its pages are kept as they are.
+ */
+type StoredSheet = Record<string, unknown> & {
+  readonly v: number;
+  readonly current: number;
+  readonly pages: ReadonlyArray<unknown>;
+};
+
+const TYPED_TEXT_MAX = 1_000;
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isPage = (value: unknown) =>
+  Array.isArray(value) ||
+  (isRecord(value) &&
+    Array.isArray(value.s) &&
+    (value.i === undefined || Array.isArray(value.i)) &&
+    (value.n === undefined || typeof value.n === "string"));
+
+const isBlankPage = (page: unknown) =>
+  Array.isArray(page)
+    ? page.length === 0
+    : isRecord(page) &&
+      Array.isArray(page.s) &&
+      page.s.length === 0 &&
+      (!Array.isArray(page.i) || page.i.length === 0) &&
+      page.b === undefined;
+
+/** Null when the document is not a sheet this server understands. */
+export function parseStoredSheet(document: string): StoredSheet | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(document);
+  } catch {
+    return null;
+  }
+  if (!isRecord(value)) return null;
+  const { v, current, pages } = value;
+  if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1) return null;
+  if (!Array.isArray(pages) || !pages.every(isPage)) return null;
+  return {
+    ...value,
+    v,
+    current: typeof current === "number" && Number.isSafeInteger(current) ? current : 0,
+    pages,
+  };
+}
+
+export const emptyStoredSheet = (): StoredSheet => ({
+  v: NOTE_SHEET_STORAGE_VERSION,
+  current: 0,
+  paper: "lined",
+  pages: [],
+});
+
+type AppendOutcome =
+  | { readonly _tag: "Appended"; readonly document: string; readonly firstPageIndex: number }
+  | { readonly _tag: "Full"; readonly limit: "pages" | "size" };
+
+export function appendToSheet(
+  sheet: StoredSheet,
+  pages: ReadonlyArray<NotePageJson>,
+  focus: boolean,
+): AppendOutcome {
+  // A blank last page is written on instead of left behind as an empty page before the new ones.
+  const kept = isBlankPage(sheet.pages.at(-1)) ? sheet.pages.slice(0, -1) : sheet.pages;
+  const firstPageIndex = kept.length;
+  if (firstPageIndex + pages.length > NOTE_SHEET_MAX_PAGES) return { _tag: "Full", limit: "pages" };
+  const document = JSON.stringify({
+    ...sheet,
+    current: focus ? firstPageIndex : Math.min(sheet.current, firstPageIndex + pages.length - 1),
+    pages: [...kept, ...pages],
+  });
+  return document.length > NOTE_SHEET_MAX_STORED_CHARS
+    ? { _tag: "Full", limit: "size" }
+    : { _tag: "Appended", document, firstPageIndex };
+}
+
+interface NoteSheetPageSummary {
+  readonly index: number;
+  readonly title?: string;
+  /** Typed text boxes, the agent's and the user's, in page order. */
+  readonly typedText: string;
+  readonly strokeCount: number;
+  readonly hasBackground: boolean;
+}
+
+export interface NoteSheetSummary {
+  readonly pageCount: number;
+  readonly currentPage: number;
+  readonly pages: ReadonlyArray<NoteSheetPageSummary>;
+}
+
+export function summarizeSheet(sheet: StoredSheet): NoteSheetSummary {
+  return {
+    pageCount: sheet.pages.length,
+    currentPage: Math.max(0, Math.min(sheet.pages.length - 1, sheet.current)),
+    pages: sheet.pages.map((page, index): NoteSheetPageSummary => {
+      if (!isRecord(page)) {
+        return {
+          index,
+          typedText: "",
+          strokeCount: Array.isArray(page) ? page.length : 0,
+          hasBackground: false,
+        };
+      }
+      const items = Array.isArray(page.i) ? page.i : [];
+      const typed = items
+        .flatMap((item) => (isRecord(item) && typeof item.text === "string" ? [item.text] : []))
+        .join("\n");
+      const title = typeof page.n === "string" && page.n.trim() !== "" ? page.n : undefined;
+      return {
+        index,
+        ...(title === undefined ? {} : { title }),
+        typedText: typed.length > TYPED_TEXT_MAX ? `${typed.slice(0, TYPED_TEXT_MAX)}…` : typed,
+        strokeCount: Array.isArray(page.s) ? page.s.length : 0,
+        hasBackground: page.b !== undefined && page.b !== null,
+      };
+    }),
+  };
+}

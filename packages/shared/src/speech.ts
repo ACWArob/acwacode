@@ -78,12 +78,14 @@ const vocabularyKey = (value: string) => value.trim().normalize("NFC").toLocaleL
 
 /**
  * Project spellings win over personal ones. Hint terms, such as the project name or the
- * correction cue, come first so the 100-entry wire limit cannot drop them.
+ * correction cue, come first so the 100-entry wire limit cannot drop them. Context terms guessed
+ * from the conversation go last, filling only the room the dictionaries leave.
  */
 export function resolveSpeechVocabulary(input: {
   readonly personal: SpeechCustomWords;
   readonly project: SpeechCustomWords;
   readonly hints?: ReadonlyArray<string>;
+  readonly context?: ReadonlyArray<string>;
 }): SpeechCustomWords {
   const known = new Set(
     [...input.project, ...input.personal].flatMap(({ term, aliases }) =>
@@ -91,14 +93,15 @@ export function resolveSpeechVocabulary(input: {
     ),
   );
   // A hint that is already a dictionary entry keeps that entry and its aliases in place.
-  const hints = (input.hints ?? []).flatMap((hint) => {
-    const term = hint.replace(/\s+/g, " ").trim();
-    return term.length > 0 && term.length <= 50 && !known.has(vocabularyKey(term))
-      ? [{ term, aliases: [] }]
-      : [];
-  });
+  const asTerms = (values: ReadonlyArray<string> = []) =>
+    values.flatMap((hint) => {
+      const term = hint.replace(/\s+/g, " ").trim();
+      return term.length > 0 && term.length <= 50 && !known.has(vocabularyKey(term))
+        ? [{ term, aliases: [] }]
+        : [];
+    });
   const seen = new Set<string>();
-  return [...hints, ...input.project, ...input.personal]
+  return [...asTerms(input.hints), ...input.project, ...input.personal, ...asTerms(input.context)]
     .flatMap(({ term, aliases }) => {
       if (seen.has(vocabularyKey(term))) return [];
       seen.add(vocabularyKey(term));

@@ -123,6 +123,8 @@ interface RightPanelStoreState {
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   /** Like openBrowser, for a browser an agent opened: keyboard focus stays where it is. */
   revealBrowser: (ref: ScopedThreadRef, tabId: string) => void;
+  /** Shows the note sheet after an agent added pages to it, without moving keyboard focus. */
+  revealNotes: (ref: ScopedThreadRef) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
@@ -702,6 +704,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               browserSurface(tabId),
             ),
+          ),
+        ),
+      revealNotes: (ref) =>
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, singletonSurface("notes")),
           ),
         ),
       openPullRequest: (ref, target) =>

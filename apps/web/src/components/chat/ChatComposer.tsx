@@ -142,6 +142,8 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
+import { composerVoiceCommand } from "../../speech/composerVoiceCommands";
+import { AGENT_NAME_HINTS, speechContextTerms } from "../../speech/speechContext.logic";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import { CallScreen } from "./CallScreen";
 import { ComposerCallButton } from "./ComposerCallButton";
@@ -1394,11 +1396,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     iconOnlyBlockCount: restingControlsIconOnlyBlockCount,
     controlsVisible: restingControlsVisible,
   } = useRestingComposerControlsLayout(inlineRestingControlsHost);
+  const [footerExtras, setFooterExtras] = useState<HTMLDivElement | null>(null);
   const {
     attachControls: attachExpandedComposerControls,
     hiddenBlockCount: expandedControlsHiddenBlockCount,
     iconOnlyBlockCount: expandedControlsIconOnlyBlockCount,
-  } = useRestingComposerControlsLayout(null, true);
+    extrasVisible: footerExtrasVisible,
+  } = useRestingComposerControlsLayout(null, true, footerExtras);
   const pendingPrimaryAction = activePendingProgress
     ? {
         questionIndex: activePendingProgress.questionIndex,
@@ -2048,12 +2052,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const submitComposerRef = useRef<
+    (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
+  >(() => {});
   const speechInput = useEnvironmentSpeechInput({
     environmentId,
     projectId: activeProjectId,
     projectName,
     ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
     disabled: dictationDisabled,
+    readContextHints: () => [
+      ...AGENT_NAME_HINTS,
+      ...speechContextTerms({ title: activeThread?.title, messages: callMessages }),
+    ],
+    onTranscript: (transcript) =>
+      settings.speechVoiceCommands && !activePendingProgress
+        ? composerVoiceCommand(transcript, {
+            threadRef: routeThreadRef,
+            readDraft: () => promptRef.current,
+            replaceDraft: (text) => applyPromptReplacement(0, promptRef.current.length, text),
+            send: () => submitComposerRef.current(),
+          })
+        : null,
     readDraft: () => {
       const snapshot = readComposerSnapshot();
       return {
@@ -2380,9 +2400,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return composerSendState.hasSendableContent;
   };
 
-  const submitComposerRef = useRef<
-    (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
-  >(() => {});
   const voiceCall = useVoiceCall({
     speech: speechInput,
     running: phase === "running" || phase === "connecting",
@@ -4190,23 +4207,34 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         />
                       </>
                     ) : null}
-                    {/* First to hide in a tight footer; "start study mode" and the palette still open it. */}
-                    <div className="hidden shrink-0 @min-[720px]/composer-surface:flex">
+                    {/* Hides before any control collapses; the palette still opens the note sheet. */}
+                    <div
+                      ref={setFooterExtras}
+                      data-footer-extras-hidden={footerExtrasVisible ? undefined : "true"}
+                      data-footer-extras-pinned={voiceCall.phase === "off" ? undefined : "true"}
+                      aria-hidden={footerExtrasVisible ? undefined : true}
+                      inert={footerExtrasVisible ? undefined : true}
+                      className={cn(
+                        "flex shrink-0 items-center gap-2",
+                        !footerExtrasVisible && "pointer-events-none invisible absolute",
+                      )}
+                    >
                       <ComposerNotesButton threadRef={routeThreadRef} />
+                      <ComposerCallButton
+                        phase={voiceCall.phase}
+                        council={voiceCall.council}
+                        available={callScreenReadiness.kind === "ready"}
+                        onStart={startCall}
+                        onEnd={voiceCall.endCall}
+                        onOpenScreen={() => showCallScreen(true)}
+                        compact={isComposerFooterCompact && voiceCall.phase === "off"}
+                      />
                     </div>
-                    <ComposerCallButton
-                      phase={voiceCall.phase}
-                      council={voiceCall.council}
-                      available={callScreenReadiness.kind === "ready"}
-                      onStart={startCall}
-                      onEnd={voiceCall.endCall}
-                      onOpenScreen={() => showCallScreen(true)}
-                      compact={isComposerFooterCompact && voiceCall.phase === "off"}
-                    />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}
                       step={speechInput.setup.step}
+                      consentLabel={speechInput.setup.consent?.label}
                       status={speechInput.status}
                       model={speechInput.setup.model}
                       language={speechInput.setup.language}

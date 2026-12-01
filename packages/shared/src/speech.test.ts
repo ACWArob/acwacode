@@ -61,6 +61,7 @@ describe("resolveSpeechVocabulary", () => {
       personal,
       project: [{ term: "effect", aliases: ["a fact"] }],
       hints: ["  T3   Code ", "word1", "", "x".repeat(51)],
+      context: ["Eigenvalue"],
     });
     expect(resolved).toHaveLength(100);
     expect(resolved.slice(0, 3)).toEqual([
@@ -70,6 +71,17 @@ describe("resolveSpeechVocabulary", () => {
     ]);
     expect(resolved.filter(({ term }) => term === "word1")).toHaveLength(1);
     expect(resolved.at(-1)?.term).toBe("word97");
+  });
+
+  it("adds context terms only after the dictionaries", () => {
+    expect(
+      resolveSpeechVocabulary({
+        personal: [{ term: "Kotrai", aliases: [] }],
+        project: [],
+        hints: ["Study"],
+        context: ["kotrai", "Eigenvalue", "Study"],
+      }).map(({ term }) => term),
+    ).toEqual(["Study", "Kotrai", "Eigenvalue"]);
   });
 });
 

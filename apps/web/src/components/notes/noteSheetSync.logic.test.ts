@@ -4,6 +4,7 @@ import { emptySheet, type NoteSheet, pageOf, parseSheet, serializeSheet } from "
 import {
   bytesToBase64,
   initialSyncState,
+  landOnServerPage,
   mergeConflictCopy,
   NOTE_SHEET_PUSH_INTERVAL_MS,
   type NoteSheetSyncState,
@@ -33,6 +34,25 @@ const doc = (...pages: number[][]): string => {
   return serializeSheet(sheet)!;
 };
 
+const textItem = (text: string) => ({
+  kind: "text" as const,
+  id: `item-${text}`,
+  x: 10,
+  y: 10,
+  width: 200,
+  text,
+  size: 16,
+  color: "#111827",
+  author: "agent" as const,
+});
+
+/** A sheet whose pages hold only typed text, as an agent's page does. */
+const textDoc = (...texts: string[]): string =>
+  serializeSheet({
+    ...emptySheet(),
+    pages: texts.map((text) => pageOf([], { items: [textItem(text)] })),
+  })!;
+
 const pageXs = (serialized: string) =>
   parseSheet(serialized)!.pages.map((page) => page.strokes.map((entry) => entry.points[0]!.x));
 
@@ -48,6 +68,7 @@ describe("initialSyncState", () => {
   it("treats existing ink as unsynced only when no sync was ever recorded", () => {
     expect(initialSyncState(doc([1]), null).localDirty).toBe(true);
     expect(initialSyncState(doc([]), null).localDirty).toBe(false);
+    expect(initialSyncState(textDoc("typed"), null).localDirty).toBe(true);
     expect(initialSyncState(doc([1]), { baseRevision: 4, dirty: false })).toMatchObject({
       localDirty: false,
       baseRevision: 4,
@@ -128,6 +149,31 @@ describe("onServerLoaded", () => {
   });
 });
 
+describe("landOnServerPage", () => {
+  it("opens a merge on the page the server marked current", () => {
+    const local = doc([1], [2]);
+    const server = serializeSheet({ ...parseSheet(doc([1], [8], [9]))!, current: 2 })!;
+    const loaded = onServerLoaded(state({ localDoc: local, localDirty: true, baseRevision: 1 }), {
+      document: server,
+      revision: 3,
+    });
+    const landed = landOnServerPage(loaded);
+    expect(landed.decision.kind).toBe("merge");
+    if (landed.decision.kind !== "merge") return;
+    expect(pageXs(landed.decision.document)).toEqual([[1], [2], [8], [9]]);
+    expect(parseSheet(landed.decision.document)!.current).toBe(3);
+    expect(landed.state.localDoc).toBe(landed.decision.document);
+  });
+
+  it("leaves adopt and keep decisions alone", () => {
+    const adopted = onServerLoaded(state({ localDoc: doc([1]) }), {
+      document: doc([2]),
+      revision: 2,
+    });
+    expect(landOnServerPage(adopted)).toBe(adopted);
+  });
+});
+
 describe("local edits and saves", () => {
   it("marks a changed sheet dirty and ignores an unchanged one", () => {
     const before = state({ localDoc: doc([1]) });
@@ -190,6 +236,15 @@ describe("mergeConflictCopy", () => {
   it("skips pages the local sheet already has, blank pages, and repeats", () => {
     const merged = mergeConflictCopy(doc([1], [2]), doc([2], [], [3], [3], [1]));
     expect(pageXs(merged!)).toEqual([[1], [2], [3]]);
+  });
+
+  it("keeps an agent page that has only text, and dedupes identical text pages", () => {
+    const merged = mergeConflictCopy(doc([1]), textDoc("Step 1", "Step 1", "Step 2"));
+    const pages = parseSheet(merged!)!.pages;
+    expect(
+      pages.map((page) => page.items.map((item) => item.kind === "text" && item.text)),
+    ).toEqual([[], ["Step 1"], ["Step 2"]]);
+    expect(mergeConflictCopy(textDoc("Step 1"), textDoc("Step 1"))).toBe(textDoc("Step 1"));
   });
 
   it("returns the local sheet unchanged when the other side adds nothing", () => {

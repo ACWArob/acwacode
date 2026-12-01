@@ -8,7 +8,9 @@ import {
   FileDownIcon,
   FilePlus2Icon,
   HighlighterIcon,
+  ImagePlusIcon,
   LassoSelectIcon,
+  LetterTextIcon,
   MessageSquarePlusIcon,
   PaperclipIcon,
   PenLineIcon,
@@ -57,6 +59,7 @@ const TOOLS: ReadonlyArray<{ tool: NoteTool; label: string; icon: ReactNode }> =
   { tool: "pen", label: "Pen", icon: <PenLineIcon /> },
   { tool: "highlighter", label: "Highlighter", icon: <HighlighterIcon /> },
   { tool: "line", label: "Straight line", icon: <SlashIcon /> },
+  { tool: "text", label: "Text", icon: <TypeIcon /> },
   { tool: "eraser", label: "Eraser", icon: <EraserIcon /> },
   { tool: "lasso", label: "Lasso select", icon: <LassoSelectIcon /> },
 ];
@@ -83,6 +86,7 @@ export interface NoteSheetActions {
   readonly onDeletePage: () => void;
   readonly onClearPage: () => void;
   readonly onPaper: (paper: PaperStyle) => void;
+  readonly onInsertImage: () => void;
   readonly onCopyPage: () => void;
   readonly onAskAboutPage: () => void;
   readonly onTypedNotes: () => void;
@@ -122,6 +126,8 @@ export function NoteSheetToolbar(props: {
   readonly widthIndex: number;
   readonly busy: boolean;
   readonly actions: NoteSheetActions;
+  /** The PDF import button, shown beside Add page. */
+  readonly pdfImport?: ReactNode;
 }) {
   const { view, actions } = props;
   const autoSend = useNoteSheetAutoSend(props.threadKey);
@@ -166,7 +172,7 @@ export function NoteSheetToolbar(props: {
             <button
               key={width}
               type="button"
-              aria-label={`Width ${index + 1}`}
+              aria-label={props.tool === "text" ? `Text size ${index + 1}` : `Width ${index + 1}`}
               aria-pressed={props.widthIndex === index}
               className={
                 props.widthIndex === index
@@ -202,6 +208,9 @@ export function NoteSheetToolbar(props: {
         <span className="min-w-14 text-center text-sm tabular-nums" aria-live="polite">
           Page {view.current + 1} / {view.count}
         </span>
+        {view.title ? (
+          <span className="ml-2 max-w-28 truncate text-sm text-muted-foreground">{view.title}</span>
+        ) : null}
         <ToolButton
           label="Next page"
           disabled={view.current >= view.count - 1}
@@ -212,6 +221,7 @@ export function NoteSheetToolbar(props: {
         <ToolButton label="Add page" onClick={actions.onAddPage}>
           <FilePlus2Icon />
         </ToolButton>
+        {props.pdfImport}
         <Menu>
           <MenuTrigger
             render={<Button type="button" size="icon" variant="ghost" aria-label="Page menu" />}
@@ -228,7 +238,7 @@ export function NoteSheetToolbar(props: {
               onClick={actions.onTypedNotes}
               disabled={!view.hasInk || props.busy}
             >
-              <TypeIcon />
+              <LetterTextIcon />
               Convert to typed notes
             </MenuItem>
             <MenuItem density="touch" onClick={actions.onAttachAllPages} disabled={!view.anyInk}>
@@ -241,11 +251,15 @@ export function NoteSheetToolbar(props: {
             >
               Send this page with my messages
             </MenuCheckboxItem>
+            <MenuItem density="touch" onClick={actions.onInsertImage} disabled={props.busy}>
+              <ImagePlusIcon />
+              Insert image
+            </MenuItem>
             <MenuItem density="touch" onClick={actions.onDuplicatePage}>
               <CopyPlusIcon />
               Duplicate page
             </MenuItem>
-            <MenuItem density="touch" onClick={actions.onClearPage} disabled={!view.hasInk}>
+            <MenuItem density="touch" onClick={actions.onClearPage} disabled={!view.canClear}>
               <EraserIcon />
               Clear page
             </MenuItem>

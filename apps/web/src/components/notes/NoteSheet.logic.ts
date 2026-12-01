@@ -13,11 +13,20 @@ export const HIGHLIGHTER_WIDTH_FACTOR = 6;
 export const ERASER_RADIUS = 14;
 export const MAX_STORED_CHARS = 1_500_000;
 
+export const MAX_PAGE_ITEMS = 200;
+export const MAX_TEXT_CHARS = 4000;
+const MAX_IMAGE_SRC_CHARS = 1_500_000;
+const MAX_TITLE_CHARS = 200;
+/** Font sizes (page units) the Text tool offers, one per width button. */
+export const TEXT_SIZES = [28, 40, 56] as const;
+export const TEXT_LINE_HEIGHT = 1.3;
+export const TEXT_FONT_FAMILY = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
+
 const MAX_PAGES = 200;
 const MAX_HISTORY = 100;
 const STORAGE_VERSION = 1;
 
-export type NoteTool = "pen" | "highlighter" | "line" | "eraser" | "lasso";
+export type NoteTool = "pen" | "highlighter" | "line" | "text" | "eraser" | "lasso";
 export const PAPER_STYLES = [
   "blank",
   "narrow",
@@ -45,10 +54,51 @@ export interface NoteStroke {
 
 export type PageStrokes = ReadonlyArray<NoteStroke>;
 
-export interface NotePage {
+/** A typed text box; it wraps to `width`, and `size` is its font size in page units. */
+export interface NoteTextItem {
+  readonly kind: "text";
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly text: string;
+  readonly size: number;
+  readonly color: string;
+  readonly author: "me" | "agent";
+}
+
+export interface NoteImageItem {
+  readonly kind: "image";
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  /** A `data:image/(png|jpeg|webp);base64,` URL. */
+  readonly src: string;
+}
+
+export type NoteItem = NoteTextItem | NoteImageItem;
+export type PageItems = ReadonlyArray<NoteItem>;
+
+/** A PDF page drawn under the ink; `path` is workspace-relative and `page` 1-based. */
+export interface NoteBackground {
+  readonly kind: "pdf";
+  readonly path: string;
+  readonly page: number;
+}
+
+/** What undo and redo restore. */
+export interface PageContent {
   readonly strokes: PageStrokes;
-  readonly past: ReadonlyArray<PageStrokes>;
-  readonly future: ReadonlyArray<PageStrokes>;
+  readonly items: PageItems;
+}
+
+export interface NotePage extends PageContent {
+  readonly background?: NoteBackground;
+  readonly title?: string;
+  readonly past: ReadonlyArray<PageContent>;
+  readonly future: ReadonlyArray<PageContent>;
 }
 
 export interface NoteSheet {
@@ -57,32 +107,62 @@ export interface NoteSheet {
   readonly paper: PaperStyle;
 }
 
-export const pageOf = (strokes: PageStrokes = []): NotePage => ({ strokes, past: [], future: [] });
+export const pageOf = (
+  strokes: PageStrokes = [],
+  extra: {
+    readonly items?: PageItems;
+    readonly background?: NoteBackground | undefined;
+    readonly title?: string | undefined;
+  } = {},
+): NotePage => ({
+  strokes,
+  items: extra.items ?? [],
+  ...(extra.background ? { background: extra.background } : {}),
+  ...(extra.title ? { title: extra.title } : {}),
+  past: [],
+  future: [],
+});
 
 export const emptySheet = (): NoteSheet => ({ pages: [pageOf()], current: 0, paper: "lined" });
 
 export const currentPage = (sheet: NoteSheet): NotePage =>
   sheet.pages[sheet.current] ?? sheet.pages[0] ?? pageOf();
 
-export function editPage(page: NotePage, strokes: PageStrokes): NotePage {
-  if (strokes === page.strokes) return page;
-  return { strokes, past: [...page.past, page.strokes].slice(-MAX_HISTORY), future: [] };
+const contentOf = (page: NotePage): PageContent => ({ strokes: page.strokes, items: page.items });
+
+/** One undo step that may change strokes, items, or both. */
+export function editContent(page: NotePage, next: PageContent): NotePage {
+  if (next.strokes === page.strokes && next.items === page.items) return page;
+  return {
+    ...page,
+    strokes: next.strokes,
+    items: next.items,
+    past: [...page.past, contentOf(page)].slice(-MAX_HISTORY),
+    future: [],
+  };
 }
+
+export const editPage = (page: NotePage, strokes: PageStrokes): NotePage =>
+  editContent(page, { strokes, items: page.items });
+
+export const editItems = (page: NotePage, items: PageItems): NotePage =>
+  editContent(page, { strokes: page.strokes, items });
 
 export function undoPage(page: NotePage): NotePage {
   const previous = page.past.at(-1);
   if (previous === undefined) return page;
   return {
-    strokes: previous,
+    ...page,
+    ...previous,
     past: page.past.slice(0, -1),
-    future: [page.strokes, ...page.future],
+    future: [contentOf(page), ...page.future],
   };
 }
 
 export function redoPage(page: NotePage): NotePage {
   const [next, ...future] = page.future;
   if (next === undefined) return page;
-  return { strokes: next, past: [...page.past, page.strokes], future };
+  return { ...page, ...next, past: [...page.past, contentOf(page)], future };
 }
 
 export function updateCurrentPage(
@@ -115,11 +195,52 @@ function insertAfterCurrent(sheet: NoteSheet, page: NotePage): NoteSheet {
 
 export const addPage = (sheet: NoteSheet): NoteSheet => insertAfterCurrent(sheet, pageOf());
 
-export const duplicatePage = (sheet: NoteSheet): NoteSheet =>
-  insertAfterCurrent(sheet, pageOf(currentPage(sheet).strokes));
+export const duplicatePage = (sheet: NoteSheet): NoteSheet => {
+  const page = currentPage(sheet);
+  return insertAfterCurrent(sheet, pageOf(page.strokes, page));
+};
 
+/** Removes ink and items; a PDF background and the title stay. */
 export const clearPage = (sheet: NoteSheet): NoteSheet =>
-  updateCurrentPage(sheet, (page) => (page.strokes.length === 0 ? page : editPage(page, [])));
+  updateCurrentPage(sheet, (page) =>
+    page.strokes.length === 0 && page.items.length === 0
+      ? page
+      : editContent(page, { strokes: [], items: [] }),
+  );
+
+/** Ink, items, or a background: worth attaching, copying, or putting in a PDF. */
+export const pageHasContent = (page: NotePage): boolean =>
+  page.strokes.length > 0 || page.items.length > 0 || page.background !== undefined;
+
+/** A single page with nothing on it, which an import may replace instead of appending after. */
+export const isBlankSheet = (sheet: NoteSheet): boolean =>
+  sheet.pages.length === 1 && !pageHasContent(sheet.pages[0]!) && !sheet.pages[0]!.title;
+
+/** "lecture-3-1a2b3c4d.pdf" -> "lecture-3": the imported file's name without its content hash. */
+function pdfTitleStem(path: string): string {
+  const name = path.split("/").at(-1) ?? path;
+  return name.replace(/\.pdf$/i, "").replace(/-[0-9a-f]{8}$/i, "") || "PDF";
+}
+
+/**
+ * Appends one page per PDF page number, each with that page as its background, and moves to the
+ * first; a blank single-page sheet is replaced instead.
+ */
+export function addPdfPages(
+  sheet: NoteSheet,
+  path: string,
+  pageNumbers: ReadonlyArray<number>,
+): NoteSheet {
+  const base = isBlankSheet(sheet) ? [] : sheet.pages;
+  const stem = pdfTitleStem(path);
+  const added = pageNumbers
+    .slice(0, Math.max(0, MAX_PAGES - base.length))
+    .map((page) =>
+      pageOf([], { background: { kind: "pdf", path, page }, title: `${stem} p.${page}` }),
+    );
+  if (added.length === 0) return sheet;
+  return { ...sheet, pages: [...base, ...added], current: base.length };
+}
 
 /** The last page is cleared instead, so a sheet always has a page. */
 export function deletePage(sheet: NoteSheet): NoteSheet {
@@ -134,10 +255,12 @@ export function sheetView(sheet: NoteSheet) {
     current: sheet.current,
     count: sheet.pages.length,
     paper: sheet.paper,
+    title: page.title ?? "",
     canUndo: page.past.length > 0,
     canRedo: page.future.length > 0,
-    hasInk: page.strokes.length > 0,
-    anyInk: sheet.pages.some((entry) => entry.strokes.length > 0),
+    canClear: page.strokes.length > 0 || page.items.length > 0,
+    hasInk: pageHasContent(page),
+    anyInk: sheet.pages.some(pageHasContent),
   };
 }
 export type NoteSheetView = ReturnType<typeof sheetView>;
@@ -293,8 +416,188 @@ export function inkVerticalRange(
   };
 }
 
+/**
+ * Word-wraps `text` to `maxWidth`; explicit newlines start new lines and a word wider than the
+ * box breaks between characters. `measure` returns a string's width in the same units.
+ */
+export function wrapText(
+  text: string,
+  maxWidth: number,
+  measure: (text: string) => number,
+): string[] {
+  const lines: string[] = [];
+  for (const paragraph of text.split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(" ")) {
+      const candidate = line === "" ? word : `${line} ${word}`;
+      if (measure(candidate) <= maxWidth) {
+        line = candidate;
+        continue;
+      }
+      if (line !== "") lines.push(line);
+      line = "";
+      if (measure(word) <= maxWidth) {
+        line = word;
+        continue;
+      }
+      for (const char of word) {
+        if (line !== "" && measure(line + char) > maxWidth) {
+          lines.push(line);
+          line = char;
+        } else {
+          line += char;
+        }
+      }
+    }
+    lines.push(line);
+  }
+  return lines;
+}
+
+export const textItemHeight = (lineCount: number, size: number): number =>
+  Math.max(1, lineCount) * size * TEXT_LINE_HEIGHT;
+
+export const textItemFont = (size: number): string => `${size}px ${TEXT_FONT_FAMILY}`;
+
+/** An item's box on the page; text height comes from its wrapped line count. */
+export interface ItemRect {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** The topmost item under a point, or null. */
+export function itemAt(rects: ReadonlyArray<ItemRect>, x: number, y: number): string | null {
+  for (let index = rects.length - 1; index >= 0; index--) {
+    const rect = rects[index]!;
+    if (x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height) {
+      return rect.id;
+    }
+  }
+  return null;
+}
+
+/** Like `inkVerticalRange`, but also covering item boxes. */
+export function contentVerticalRange(
+  strokes: PageStrokes,
+  rects: ReadonlyArray<ItemRect>,
+  padding: number,
+): { readonly top: number; readonly bottom: number } | null {
+  const ink = inkVerticalRange(strokes, padding);
+  if (rects.length === 0) return ink;
+  let top = ink?.top ?? Infinity;
+  let bottom = ink?.bottom ?? -Infinity;
+  for (const rect of rects) {
+    top = Math.min(top, Math.max(0, Math.floor(rect.y - padding)));
+    bottom = Math.max(bottom, Math.min(PAGE_HEIGHT, Math.ceil(rect.y + rect.height + padding)));
+  }
+  return bottom > top ? { top, bottom } : null;
+}
+
+export function translateItems(
+  items: PageItems,
+  ids: ReadonlySet<string>,
+  dx: number,
+  dy: number,
+): PageItems {
+  return items.map((item) =>
+    ids.has(item.id) ? { ...item, x: item.x + dx, y: item.y + dy } : item,
+  );
+}
+
+const TEXT_SIZE_MIN = 6;
+const TEXT_SIZE_MAX = 300;
+
+/** Scales positions and sizes (box widths, image heights, font sizes) about `origin`. */
+export function scaleItems(
+  items: PageItems,
+  ids: ReadonlySet<string>,
+  factor: number,
+  origin: { readonly x: number; readonly y: number },
+): PageItems {
+  return items.map((item): NoteItem => {
+    if (!ids.has(item.id)) return item;
+    const moved = {
+      x: origin.x + (item.x - origin.x) * factor,
+      y: origin.y + (item.y - origin.y) * factor,
+      width: item.width * factor,
+    };
+    return item.kind === "text"
+      ? { ...item, ...moved, size: clamp(item.size * factor, TEXT_SIZE_MIN, TEXT_SIZE_MAX) }
+      : { ...item, ...moved, height: item.height * factor };
+  });
+}
+
+/** Copies of the chosen items, offset and with fresh ids, ready to append. */
+export function duplicateItems(
+  items: PageItems,
+  offset: { readonly x: number; readonly y: number },
+  newId: () => string,
+): NoteItem[] {
+  return items.map((item) => ({
+    ...item,
+    id: newId(),
+    x: item.x + offset.x,
+    y: item.y + offset.y,
+  }));
+}
+
+/** Appends, keeping the per-page cap; returns the same array when the page is full. */
+export const addItems = (items: PageItems, added: ReadonlyArray<NoteItem>): PageItems =>
+  added.length === 0 || items.length + added.length > MAX_PAGE_ITEMS ? items : [...items, ...added];
+
+/**
+ * Replaces the text item with the same id, or appends it; blank text removes it. Returns the same
+ * array when nothing changed.
+ */
+export function upsertTextItem(items: PageItems, item: NoteTextItem): PageItems {
+  const index = items.findIndex((entry) => entry.id === item.id);
+  const text = item.text.slice(0, MAX_TEXT_CHARS);
+  if (text.trim() === "") return index < 0 ? items : items.filter((_, k) => k !== index);
+  const next = { ...item, text };
+  if (index < 0) return addItems(items, [next]);
+  const old = items[index]!;
+  if (old.kind === "text" && old.text === text && old.x === next.x && old.y === next.y) {
+    if (old.width === next.width && old.size === next.size && old.color === next.color) {
+      return items;
+    }
+  }
+  return items.map((entry, k) => (k === index ? next : entry));
+}
+
+/**
+ * A cheap hash of a page's items and background (image data by id and length only), so the
+ * auto-send fingerprint changes when they do; null when the page has neither.
+ */
+export function pageExtrasFingerprint(page: NotePage): string | null {
+  if (page.items.length === 0 && !page.background) return null;
+  let hash = 0x811c9dc5;
+  const mixText = (text: string) => {
+    for (let index = 0; index < text.length; index++) {
+      hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193);
+    }
+  };
+  for (const item of page.items) {
+    mixText(`${item.kind}|${item.id}|${round(item.x)}|${round(item.y)}|${round(item.width)}|`);
+    mixText(
+      item.kind === "text"
+        ? `${item.text}|${item.size}|${item.color}`
+        : `${round(item.height)}|${item.src.length}`,
+    );
+  }
+  if (page.background) mixText(`${page.background.path}|${page.background.page}`);
+  return `${page.items.length}:${(hash >>> 0).toString(36)}`;
+}
+
+/** Short random ids; `crypto.randomUUID` is missing on plain-http LAN origins. */
+export const noteItemId = (): string =>
+  Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+
+/** Pages with anything on them (ink, items, or a background). */
 export function inkedPageIndexes(sheet: NoteSheet): number[] {
-  return sheet.pages.flatMap((page, index) => (page.strokes.length > 0 ? [index] : []));
+  return sheet.pages.flatMap((page, index) => (pageHasContent(page) ? [index] : []));
 }
 
 /** Pages "Attach all pages" sends, in order, and how many were left out by the cap. */
@@ -329,23 +632,60 @@ export function noteSheetPdfName(threadTitle: string, date: Date): string {
 
 const round = (value: number) => Math.round(value * 10) / 10;
 
+const serializeStroke = (stroke: NoteStroke) => ({
+  t: stroke.tool === "pen" ? "p" : "h",
+  c: stroke.color,
+  w: stroke.width,
+  d: stroke.points.flatMap((point) => [
+    round(point.x),
+    round(point.y),
+    Math.round(point.p * 100) / 100,
+  ]),
+});
+
+const serializeItem = (item: NoteItem) =>
+  item.kind === "text"
+    ? {
+        k: "t",
+        id: item.id,
+        x: round(item.x),
+        y: round(item.y),
+        w: round(item.width),
+        text: item.text,
+        z: round(item.size),
+        c: item.color,
+        a: item.author === "agent" ? "a" : "m",
+      }
+    : {
+        k: "i",
+        id: item.id,
+        x: round(item.x),
+        y: round(item.y),
+        w: round(item.width),
+        h: round(item.height),
+        src: item.src,
+      };
+
+/** A plain stroke array when the page has only ink, so older sheets keep their exact shape. */
+function serializePage(page: NotePage) {
+  const strokes = page.strokes.map(serializeStroke);
+  if (page.items.length === 0 && !page.background && !page.title) return strokes;
+  return {
+    s: strokes,
+    ...(page.items.length > 0 ? { i: page.items.map(serializeItem) } : {}),
+    ...(page.background
+      ? { b: { k: "pdf", path: page.background.path, page: page.background.page } }
+      : {}),
+    ...(page.title ? { n: page.title } : {}),
+  };
+}
+
 export function serializeSheet(sheet: NoteSheet, maxChars = MAX_STORED_CHARS): string | null {
   const text = JSON.stringify({
     v: STORAGE_VERSION,
     current: sheet.current,
     paper: sheet.paper,
-    pages: sheet.pages.map((page) =>
-      page.strokes.map((stroke) => ({
-        t: stroke.tool === "pen" ? "p" : "h",
-        c: stroke.color,
-        w: stroke.width,
-        d: stroke.points.flatMap((point) => [
-          round(point.x),
-          round(point.y),
-          Math.round(point.p * 100) / 100,
-        ]),
-      })),
-    ),
+    pages: sheet.pages.map(serializePage),
   });
   return text.length > maxChars ? null : text;
 }
@@ -353,11 +693,14 @@ export function serializeSheet(sheet: NoteSheet, maxChars = MAX_STORED_CHARS): s
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+const isColor = (value: unknown): value is string =>
+  typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+
 function parseStroke(value: unknown): NoteStroke | null {
   if (!value || typeof value !== "object") return null;
   const { t, c, w, d } = value as Record<string, unknown>;
   if (t !== "p" && t !== "h") return null;
-  if (typeof c !== "string" || !/^#[0-9a-f]{6}$/i.test(c)) return null;
+  if (!isColor(c)) return null;
   if (!isFiniteNumber(w) || w <= 0 || w > 100) return null;
   if (!Array.isArray(d) || d.length === 0 || d.length % 3 !== 0 || !d.every(isFiniteNumber)) {
     return null;
@@ -369,7 +712,81 @@ function parseStroke(value: unknown): NoteStroke | null {
   return { tool: t === "p" ? "pen" : "highlighter", color: c, width: w, points };
 }
 
-/** Null for anything that is not a stored sheet; a bad stroke is dropped, not the sheet. */
+const IMAGE_SRC = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/;
+const inRange = (value: unknown, min: number, max: number): value is number =>
+  isFiniteNumber(value) && value >= min && value <= max;
+const isX = (value: unknown): value is number => inRange(value, -4 * PAGE_WIDTH, 4 * PAGE_WIDTH);
+const isY = (value: unknown): value is number => inRange(value, -4 * PAGE_HEIGHT, 4 * PAGE_HEIGHT);
+const isSize = (value: unknown, limit: number): value is number =>
+  isFiniteNumber(value) && value > 0 && value <= limit;
+
+function parseItem(value: unknown): NoteItem | null {
+  if (!value || typeof value !== "object") return null;
+  const entry = value as Record<string, unknown>;
+  const { k, id, x, y, w } = entry;
+  if (typeof id !== "string" || id.length === 0 || id.length > 64) return null;
+  if (!isX(x) || !isY(y) || !isSize(w, 4 * PAGE_WIDTH)) return null;
+  if (k === "t") {
+    const { text, z, c, a } = entry;
+    if (typeof text !== "string" || text.length > MAX_TEXT_CHARS || text.trim() === "") {
+      return null;
+    }
+    if (!inRange(z, TEXT_SIZE_MIN, TEXT_SIZE_MAX) || !isColor(c) || (a !== "m" && a !== "a")) {
+      return null;
+    }
+    const author = a === "a" ? "agent" : "me";
+    return { kind: "text", id, x, y, width: w, text, size: z, color: c, author };
+  }
+  if (k === "i") {
+    const { h, src } = entry;
+    if (!isSize(h, 4 * PAGE_HEIGHT) || typeof src !== "string") return null;
+    if (src.length > MAX_IMAGE_SRC_CHARS || !IMAGE_SRC.test(src)) return null;
+    return { kind: "image", id, x, y, width: w, height: h, src };
+  }
+  return null;
+}
+
+function parseBackground(value: unknown): NoteBackground | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const { k, path, page } = value as Record<string, unknown>;
+  if (k !== "pdf" || typeof path !== "string" || path.length === 0 || path.length > 1024) {
+    return undefined;
+  }
+  if (path.includes("\0") || !Number.isSafeInteger(page) || (page as number) < 1) return undefined;
+  return { kind: "pdf", path, page: page as number };
+}
+
+/** Valid items in order, without repeated ids, up to the per-page cap. */
+function parseItems(value: unknown): NoteItem[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const items: NoteItem[] = [];
+  for (const entry of value) {
+    if (items.length >= MAX_PAGE_ITEMS) break;
+    const item = parseItem(entry);
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    items.push(item);
+  }
+  return items;
+}
+
+const parseStrokes = (value: unknown): NoteStroke[] =>
+  Array.isArray(value) ? value.flatMap((stroke) => parseStroke(stroke) ?? []) : [];
+
+/** A legacy stroke array or a `{ s, i, b, n }` page; null for anything else. */
+function parsePage(value: unknown): NotePage | null {
+  if (Array.isArray(value)) return pageOf(parseStrokes(value));
+  if (!value || typeof value !== "object") return null;
+  const { s, i, b, n } = value as Record<string, unknown>;
+  return pageOf(parseStrokes(s), {
+    items: parseItems(i),
+    background: parseBackground(b),
+    title: typeof n === "string" ? n.trim().slice(0, MAX_TITLE_CHARS) : undefined,
+  });
+}
+
+/** Null for anything that is not a stored sheet; a bad stroke or item is dropped, not the sheet. */
 export function parseSheet(raw: string | null): NoteSheet | null {
   if (raw === null || raw.length > MAX_STORED_CHARS) return null;
   let value: unknown;
@@ -381,10 +798,13 @@ export function parseSheet(raw: string | null): NoteSheet | null {
   if (!value || typeof value !== "object") return null;
   const { v, current, paper, pages } = value as Record<string, unknown>;
   if (v !== STORAGE_VERSION || !Array.isArray(pages) || pages.length === 0) return null;
-  if (pages.length > MAX_PAGES || !pages.every(Array.isArray)) return null;
-  const parsedPages = pages.map((strokes: unknown[]) =>
-    pageOf(strokes.flatMap((stroke) => parseStroke(stroke) ?? [])),
-  );
+  if (pages.length > MAX_PAGES) return null;
+  const parsedPages: NotePage[] = [];
+  for (const entry of pages) {
+    const page = parsePage(entry);
+    if (!page) return null;
+    parsedPages.push(page);
+  }
   return {
     pages: parsedPages,
     current: Number.isSafeInteger(current)

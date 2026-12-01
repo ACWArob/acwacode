@@ -10,10 +10,12 @@ import type { AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { registerNoteSheetAgentReload } from "./noteSheetAgentPages";
 import { noteSheetGet, noteSheetSave, noteSheetSavePdf } from "../../state/noteSheets";
 import {
   bytesToBase64,
   initialSyncState,
+  landOnServerPage,
   type NoteSheetSyncState,
   onLocalEdit,
   onSaveConflict,
@@ -82,6 +84,8 @@ function createSyncEngine(config: {
   let loaded = false;
   let inFlight = false;
   let reloadQueued = false;
+  // The revision an agent's pages were saved at; the first load that reaches it opens on them.
+  let agentRevision: number | null = null;
   let lastPushAt: number | null = null;
   let timer: number | null = null;
   let trouble: Failure | null = null;
@@ -136,7 +140,10 @@ function createSyncEngine(config: {
       else failed(result);
       return;
     }
-    const outcome = onServerLoaded(state, result.value);
+    const loadedOutcome = onServerLoaded(state, result.value);
+    const reachedAgentPages = agentRevision !== null && result.value.revision >= agentRevision;
+    if (reachedAgentPages) agentRevision = null;
+    const outcome = reachedAgentPages ? landOnServerPage(loadedOutcome) : loadedOutcome;
     commit(outcome.state);
     loaded = true;
     trouble = null;
@@ -191,6 +198,10 @@ function createSyncEngine(config: {
 
   return {
     reload: () => void reload(),
+    reloadForAgentPages: (revision: number) => {
+      agentRevision = Math.max(agentRevision ?? revision, revision);
+      void reload();
+    },
     edit: (document: string | null) => {
       const next = onLocalEdit(state, document);
       if (next === state) return;
@@ -242,6 +253,10 @@ export function useNoteSheetSync(options: {
     });
     engineRef.current = engine;
     engine.reload();
+    const unregisterAgentReload = registerNoteSheetAgentReload(
+      threadKey,
+      engine.reloadForAgentPages,
+    );
     const onVisibility = () => {
       if (document.visibilityState === "hidden") engine.flush();
       else engine.reload();
@@ -253,6 +268,7 @@ export function useNoteSheetSync(options: {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", engine.flush);
       window.removeEventListener("online", engine.reload);
+      unregisterAgentReload();
       engineRef.current = null;
       engine.dispose();
     };

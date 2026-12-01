@@ -475,6 +475,12 @@ export function summarizeT3ToolCalls(
     case "html-render":
       label = phrase("Rendered", "render", quantity(selected.length, "HTML page"));
       break;
+    case "note-sheet-add-page":
+      label = phrase("Added", "add", `note sheet pages ${times}`);
+      break;
+    case "note-sheet-read":
+      label = phrase("Read", "read", `the note sheet ${times}`);
+      break;
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;

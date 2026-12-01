@@ -2413,6 +2413,8 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_render",
   "mcp__t3-code__study_quiz",
   "mcp__t3-code__send_to_user",
+  "mcp__t3-code__note_sheet_add_page",
+  "mcp__t3-code__note_sheet_read",
 ];
 
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.

@@ -151,6 +151,10 @@
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"
     },
+    "./noteSheetCompose": {
+      "types": "./src/noteSheetCompose.ts",
+      "import": "./src/noteSheetCompose.ts"
+    },
     "./favicon": {
       "types": "./src/favicon.ts",
       "import": "./src/favicon.ts"
