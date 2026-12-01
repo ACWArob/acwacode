@@ -42,7 +42,9 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 **Voice.** Hold Option+D to dictate, with your chat's own terms fed to the transcriber running on your Mac. Whole-phrase commands work hands-free: "next page", "hint", "work it out", "send". [Voice input](./docs/user/voice-input.md)
 
-**A free local helper.** A small model on your Mac (Gemma through LM Studio) takes reading jobs off Claude and Codex: long logs, files and screenshots. [Local helper model](./docs/user/kotrai.md#local-helper-model)
+**Free local models.** Two models on your Mac through LM Studio: a fast one (Gemma 4, reads screenshots) and a deep one (Qwen 3.8 27B, for harder private work). Agents hand them reading and summarizing jobs and check the answers. [Local models](./docs/user/kotrai.md#local-models)
+
+**Long chats and retry.** Past about 300k tokens a notice offers a summary and a fresh chat, and a run that fails on a rejected model offers **Retry with …** on the last agent that worked. [Long chats](./docs/user/kotrai.md#long-chats)
 
 **Scheduled tasks.** Run a prompt on a schedule from **Settings → Scheduled tasks**, or ask an agent to set one up. [Scheduled tasks](./docs/user/kotrai.md#scheduled-tasks)
 

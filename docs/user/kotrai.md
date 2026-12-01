@@ -31,7 +31,7 @@ The composer shows **Replying to** and the agent before you send. Click it to ch
   and sums up what the group decided.
 - **Team** is for tasks: the message goes to Claude, who splits it into parts and runs them on the
   agents at the same time, each in its own chat. Sol gets the hardest part, Gemini Flash and the
-  free open model take the bulk (several parts at once), and Claude posts each result as it lands,
+  free open model, DeepSeek V4.1 Flash (free), take the bulk (several parts at once), and Claude posts each result as it lands,
   then merges them. This needs the Team rule in your full force section below.
 
 An `@mention` in the message always wins, and `@claude @codex` or `@all` asks several agents in
@@ -129,7 +129,8 @@ and a Team rule for the Team option:
 OpenCode comes with free models that need no key, such as `opencode/deepseek-v4.1-flash-free`
 (run `opencode models` to see the current list). Add **OpenCode** from the ACP Registry in
 **Settings → Providers** and pick one from the `@` menu. Free models have daily limits, and
-OpenCode may keep what you send to them.
+OpenCode may keep what you send to them, so they may train on your prompts. Keep private code and
+research on local or paid models. Team mode uses DeepSeek V4.1 Flash (free) as its only free slot.
 
 To use more open models (DeepSeek, Kimi, Qwen, GLM, MiniMax) with one paid key:
 
@@ -142,15 +143,20 @@ To use more open models (DeepSeek, Kimi, Qwen, GLM, MiniMax) with one paid key:
 
 OpenRouter bills these models to your OpenRouter account, not to a subscription.
 
-## Local helper model
+## Local models
 
-A small model running on your Mac can take jobs off Claude and Codex for free: reading long logs,
-files and pages, reading screenshots, tagging, pulling out fields, and first drafts. The big agent
-gets a short answer back instead of paying to read everything.
+Two models run on your Mac for free, one loaded at a time:
 
-1. Install [LM Studio](https://lmstudio.ai) and download a small vision model such as
-   `mlx-community/gemma-4-e4b-it-4bit` (about 5 GB). It loads when a job arrives and unloads
-   after 10 idle minutes.
+- **Fast** (Gemma 4) reads screenshots and handles quick jobs.
+- **Deep** (Qwen 3.8 27B) takes harder private work. It reads text only.
+
+Local jobs use deep by default when it is installed and the Mac has memory to spare. Otherwise they
+run on fast, and the answer says so. Agents send reading, summarizing and extracting to the local
+helper first and check its answers, so Claude and Codex don't pay to read long logs, files and pages.
+
+1. Install [LM Studio](https://lmstudio.ai) and download the models: a small vision model such as
+   `mlx-community/gemma-4-e4b-it-4bit` (about 5 GB) for fast, and optionally Qwen 3.8 27B for deep.
+   A model loads when a job arrives and unloads after 10 idle minutes.
 2. Copy [`kotrai-local-mcp.mjs`](./agent-setup/kotrai-local-mcp.mjs) somewhere stable and
    register it: `claude mcp add -s user local-gemma -- node /path/to/kotrai-local-mcp.mjs`, and
    for Codex add an `[mcp_servers.local-gemma]` entry with `tool_timeout_sec = 300`.
@@ -163,12 +169,12 @@ track record by job type, so agents learn which jobs to send. Small models still
 treat exact numbers and names in their answers as worth a quick check. Set `LOCAL_MODEL_URL` if
 LM Studio's server isn't on port 1111.
 
-### Chat with the local model
+### Chat with a local model
 
-You can also pick the local model in the model picker and chat with it directly. It runs on your
-Mac, reads screenshots and attached text files, and has no tools: it can't read your project, run
-commands or browse. It starts LM Studio's server and loads the model with a 16k context when you
-send the first message, and keeps the conversation trimmed to fit.
+You can also pick a local model in the model picker and chat with it directly. It runs on your
+Mac and has no tools: it can't read your project, run commands or browse. Fast reads screenshots
+and attached text files; deep reads text only. The server starts and the model loads when you send
+the first message, with a 16k context, and the conversation is trimmed to fit.
 
 1. Copy [`local-chat-acp.mjs`](../../scripts/local-chat-acp.mjs) somewhere stable.
 2. In **Settings → Providers → Add provider**, select **Show more**, then **Local ACP command**.
@@ -176,16 +182,16 @@ send the first message, and keeps the conversation trimmed to fit.
    argument, and a name such as "Local chat". Add `LOCAL_MODEL_URL` or `LOCAL_MODEL` under
    environment overrides if LM Studio isn't on port 1111 or you use another model.
 
-The picker then offers two modes:
+The picker then offers:
 
-- **Gemma basic (local)** answers directly. It's free and works offline.
-- **Gemma assisted (local + planner)** asks a stronger model to split the request into a few small
-  steps, runs each step on Gemma, then has the stronger model check and write the final answer.
-  It's slower (three rounds) but more reliable. The stronger model is OpenCode's free open model
-  when `opencode` is installed, which has daily limits and may keep what you send; otherwise it
-  uses a little Claude Haiku through `claude`. Without either, it answers with Gemma alone and
-  says so. Set `ASSIST_REASONER` to `opencode` or `claude` to use only one, and
-  `ASSIST_OPENCODE_MODEL` to pick the OpenCode model.
+- **Gemma basic** answers directly. It's free and works offline.
+- **Gemma assisted** is fully local when Qwen is installed: Qwen plans the steps and checks the
+  result, and Gemma does each step. It's slower (three rounds) but more reliable. Without Qwen, a
+  stronger hosted model plans and checks instead: OpenCode's free open model when `opencode` is
+  installed (daily limits, and it may keep what you send), otherwise a little Claude Haiku through
+  `claude`. With neither, it answers with Gemma alone and says so. Set `ASSIST_REASONER` to
+  `opencode` or `claude` to use only one, and `ASSIST_OPENCODE_MODEL` to pick the OpenCode model.
+- **Qwen 3.8 (deep, local)** appears only when Qwen is installed.
 
 Other models loaded in LM Studio also appear, as basic chat.
 
@@ -402,12 +408,16 @@ To run a prompt on a schedule, open **Settings → Scheduled tasks**, or ask an 
 it. Each task runs on the Mac with its project's model and settings. See
 [Scheduled tasks](./project-settings.md#scheduled-tasks-on-mobile).
 
+A usage report runs weekly. It covers every model, including free and local ones, so you can see
+how much work moved off paid plans.
+
 ## Long chats
 
 Every message re-reads the whole chat, so long chats cost more each turn. Past about 300k tokens,
-a notice above the composer offers **Summarize**, which puts a summary request in the composer;
-once the agent answers, **New chat with this summary** opens a fresh chat in the same project
-with the summary ready to send. You can also run **Start fresh chat with summary** from the
-command palette. If a run fails because the provider rejects its model, the error offers
-**Retry with …**, which resends your message to the last agent that worked in the chat and keeps
-the chat on that agent.
+a notice above the composer offers **Summarize**. It puts a summary request in the composer; once
+the agent answers, **New chat with this summary** opens a fresh chat in the same project with the
+summary ready to send. You can also run **Start fresh chat with summary** from the command
+palette.
+
+If a run fails because the provider rejects its model, the error offers **Retry with …**. It
+resends your message to the last agent that worked in the chat and keeps the chat on that agent.
