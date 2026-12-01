@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // A chat-only ACP agent for local models served by LM Studio. "Basic" streams Gemma directly; "deep"
-// streams the big local Qwen. "Assisted" has a reasoner (local Qwen if it fits, else a hosted CLI)
+// streams the big local Qwen, the default when it is installed (Gemma answers when it doesn't fit). "Assisted" has a reasoner (local Qwen if it fits, else a hosted CLI)
 // plan, runs the steps on Gemma, then has the reasoner check and assemble the answer.
 // Zero dependencies: copy it anywhere and point a Local ACP command instance at it.
 import * as NodeChildProcess from "node:child_process";
@@ -12,6 +12,8 @@ import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
 
 const BASE = (process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1").replace(/\/+$/, "");
+// LM Studio's REST listing (model "type") lives beside the OpenAI-compatible /v1 routes.
+const ROOT = BASE.replace(/\/v1$/, "");
 const LOCAL_MODEL = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 const LMS = NodePath.join(NodeOS.homedir(), ".lmstudio", "bin", "lms");
 const CONTEXT_LENGTH = 16384;
@@ -37,9 +39,13 @@ const DEEP_MAX_TOKENS = 2500;
 const DEEP_LOAD_TIMEOUT_MS = 300000;
 const DEEP_COMPLETION_TIMEOUT_MS = 600000;
 const DEEP_LOOKUP_TTL_MS = 30000;
-const GIB = 1024 ** 3;
-const DEEP_MIN_RECLAIMABLE_BYTES = 17 * GIB;
-const DEEP_MAX_SWAP_USED_BYTES = 4 * GIB;
+const VISION_LOOKUP_TTL_MS = 60000;
+// Deep is the main model, so it stays loaded for an hour; Gemma is the fallback.
+const DEEP_TTL_SECONDS = 3600;
+const FAST_TTL_SECONDS = 600;
+// vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
+const DEEP_MIN_FREE_PERCENT = 25;
+const DEEP_REFUSAL_BACKOFF_MS = 5 * 60000;
 
 const BASIC = "gemma-basic";
 export const ASSISTED = "gemma-assisted";
@@ -48,6 +54,8 @@ const PLANNER_UNAVAILABLE = "(Planner unavailable, answered by Gemma alone.)";
 const CHECKER_UNAVAILABLE = "(Checker unavailable, this answer was not verified.)";
 export const DEEP_BUSY =
   "Your Mac is too busy for the deep model right now, so Gemma answered instead.";
+export const DEEP_REFUSED =
+  "LM Studio refused to load Qwen (insufficient system resources), so Gemma answered instead.";
 const DEEP_MISSING = "Qwen isn't installed in LM Studio, so Gemma answered instead.";
 const IMAGE_DESCRIPTION_HEADER = "[Description of the attached image(s), written by Gemma]";
 
@@ -63,10 +71,11 @@ const STEP_SYSTEM_PROMPT =
 const REASONER_SYSTEM_PROMPT =
   "You have no tools. Do not read, write or run anything. Reply with only what the prompt asks for.";
 
-const DEEP_SYSTEM_PROMPT =
+const DEEP_PROMPT_BASE =
   "You are a careful local assistant running on the user's Mac. Think it through, then answer clearly. " +
-  "You cannot run tools, browse or open files unless their text is pasted or attached. " +
-  "Images reach you only as text descriptions written by another model.";
+  "You cannot run tools, browse or open files unless their text is pasted or attached. ";
+const DEEP_SYSTEM_PROMPT = `${DEEP_PROMPT_BASE}Images reach you only as text descriptions written by another model.`;
+const DEEP_VISION_SYSTEM_PROMPT = `${DEEP_PROMPT_BASE}You can see attached images.`;
 
 const DESCRIBE_SYSTEM_PROMPT =
   "Describe images for a text-only model that cannot see them. Transcribe all visible text, numbers and " +
@@ -258,32 +267,67 @@ export function parseLmsModelIds(stdout) {
     .filter((id) => id.length > 0);
 }
 
-/** Bytes macOS can hand out without swapping: free + inactive + speculative + purgeable pages. */
-export function parseVmStat(text) {
-  const pageSize = /page size of (\d+) bytes/.exec(String(text));
-  if (!pageSize) return undefined;
-  const pages = (name) => Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(text)?.[1] ?? 0);
-  const total = pages("free") + pages("inactive") + pages("speculative") + pages("purgeable");
-  return total * Number(pageSize[1]);
+/** `lms load <id> --estimate-only`: "Estimated Total Memory: 20.97 GiB", plus "will fail to load" when refused. */
+export function parseLoadEstimate(text) {
+  const total = /Estimated Total Memory:\s*([\d.]+)\s*GiB/i.exec(String(text))?.[1];
+  return {
+    fits: !/will fail to load/i.test(String(text)),
+    totalGiB: total === undefined ? undefined : Number(total),
+  };
 }
 
-/** Used swap in bytes from `sysctl vm.swapusage`. */
-export function parseSwapUsed(text) {
-  const match = /used = ([\d.]+)([KMG])/.exec(String(text));
-  if (!match) return undefined;
-  return Number(match[1]) * 1024 ** ("KMG".indexOf(match[2]) + 1);
+/** Free percentage from `memory_pressure`, or undefined when the line is missing. */
+export function parseMemoryPressure(text) {
+  const match = /System-wide memory free percentage:\s*(\d+)%/.exec(String(text));
+  return match ? Number(match[1]) : undefined;
 }
 
-/** `loadedBytes` counts models that get unloaded first. Unknown memory (not macOS) is allowed. */
-export function deepMemoryOk({ reclaimableBytes, swapUsedBytes, loadedBytes = 0 }) {
-  if (reclaimableBytes === undefined) return true;
-  return (
-    reclaimableBytes + loadedBytes >= DEEP_MIN_RECLAIMABLE_BYTES &&
-    (swapUsedBytes ?? 0) <= DEEP_MAX_SWAP_USED_BYTES
-  );
+export const loadRefused = (text) => /insufficient system resources/i.test(String(text));
+
+/**
+ * Whether deep may load. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms;
+ * `freePercent` is undefined when memory_pressure can't be read. Unknown on both counts is allowed.
+ */
+export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now() }) {
+  if (refusedAt !== undefined && now - refusedAt < DEEP_REFUSAL_BACKOFF_MS)
+    return { ok: false, reason: "LM Studio refused to load it in the last 5 minutes" };
+  if (estimate !== undefined) {
+    const { fits, totalGiB } = parseLoadEstimate(estimate.output);
+    const need = totalGiB === undefined ? "" : ` (needs ~${totalGiB} GiB)`;
+    if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
+    if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
+  }
+  if (freePercent !== undefined && freePercent < DEEP_MIN_FREE_PERCENT)
+    return { ok: false, reason: `memory ${freePercent}% free < ${DEEP_MIN_FREE_PERCENT}%` };
+  return { ok: true, reason: "" };
 }
 
-const stripThinking = (text) => text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+/** True when LM Studio's /api/v0/models lists `id` with type "vlm" (accepts images). */
+export const isVisionModel = (listing, id) =>
+  (listing?.data ?? []).some((entry) => entry?.id === id && entry?.type === "vlm");
+
+/** The answer without thinking, including a <think> left open when tokens ran out. */
+export const stripThinking = (text) =>
+  text
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .replace(/<think>[\s\S]*$/, "")
+    .trim();
+
+/** Messages with "/no_think" appended to the last user turn, Qwen's switch for skipping thinking. */
+export function withNoThink(messages) {
+  const lastUser = messages.findLastIndex((message) => message.role === "user");
+  return messages.map((message, index) => {
+    if (index !== lastUser) return message;
+    if (typeof message.content === "string")
+      return { ...message, content: `${message.content}\n\n/no_think` };
+    return {
+      ...message,
+      content: message.content.map((part) =>
+        part.type === "text" ? { ...part, text: `${part.text}\n\n/no_think` } : part,
+      ),
+    };
+  });
+}
 
 /** Splits buffered SSE text into complete `data:` payloads; returns the unfinished tail. */
 export function parseSseLines(buffer) {
@@ -464,6 +508,8 @@ export function cleanCliOutput(text) {
 const log = (message) => process.stderr.write(`[local-chat] ${message}\n`);
 
 class UserFacingError extends Error {}
+class DeepRefusedError extends Error {}
+let deepRefusedAt; // when LM Studio last refused a real deep load for lack of memory
 
 const execFile = (command, args, { input, cwd, timeout, signal, env } = {}) =>
   new Promise((resolve) => {
@@ -525,12 +571,18 @@ async function ensureModel(model, deep = false) {
         "--context-length",
         String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
         "--ttl",
-        "600",
+        String(deep ? DEEP_TTL_SECONDS : FAST_TTL_SECONDS),
         "-y",
       ];
       const loaded = await execFile(LMS, args, {
         timeout: deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS,
       });
+      if (loadRefused(`${loaded.stdout}\n${loaded.stderr}`)) {
+        if (!deep)
+          throw new UserFacingError(`LM Studio refused to load ${model}: not enough memory.`);
+        deepRefusedAt = Date.now();
+        throw new DeepRefusedError(`LM Studio refused to load ${model}`);
+      }
       if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
     }
   }
@@ -653,38 +705,45 @@ async function findDeepModel(available) {
   return id;
 }
 
-/** True when the deep model is already loaded or the Mac has room for it without heavy swapping. */
-async function deepMemoryAllows(deepId) {
-  let loadedBytes = 0;
-  if (NodeFS.existsSync(LMS)) {
-    const ps = await execFile(LMS, ["ps", "--json"], { timeout: 30000 });
+/** True when the deep model is already loaded or LM Studio and macOS say it fits. */
+async function deepFits(deepId) {
+  const hasLms = NodeFS.existsSync(LMS);
+  if (hasLms) {
+    const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
     if (ps.stdout.includes(deepId)) return true;
-    try {
-      const loaded = JSON.parse(ps.stdout);
-      if (Array.isArray(loaded)) {
-        loadedBytes = loaded.reduce((sum, entry) => sum + (Number(entry?.sizeBytes) || 0), 0);
-      }
-    } catch {
-      // No size info; judge on free memory alone.
-    }
   }
-  const [vm, swap] = await Promise.all([
-    execFile("vm_stat", [], { timeout: 5000 }),
-    execFile("sysctl", ["vm.swapusage"], { timeout: 5000 }),
-  ]);
-  const memory = {
-    reclaimableBytes: vm.ok ? parseVmStat(vm.stdout) : undefined,
-    swapUsedBytes: swap.ok ? parseSwapUsed(swap.stdout) : undefined,
-    loadedBytes,
-  };
-  const ok = deepMemoryOk(memory);
-  if (!ok) {
-    const gb = (bytes) => ((bytes ?? 0) / GIB).toFixed(1);
-    log(
-      `deep model skipped: ${gb(memory.reclaimableBytes)} GB free + ${gb(loadedBytes)} GB loaded, ${gb(memory.swapUsedBytes)} GB swap used`,
-    );
+  let verdict = judgeDeepFit({ refusedAt: deepRefusedAt });
+  if (verdict.ok) {
+    const [estimate, pressure] = await Promise.all([
+      hasLms
+        ? execFile(
+            LMS,
+            ["load", deepId, "--context-length", String(DEEP_CONTEXT_LENGTH), "--estimate-only"],
+            { timeout: 30000 },
+          )
+        : undefined,
+      execFile("memory_pressure", [], { timeout: 10000 }),
+    ]);
+    verdict = judgeDeepFit({
+      estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
+      freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
+    });
   }
-  return ok;
+  if (!verdict.ok) log(`deep model skipped: ${verdict.reason}`);
+  return verdict.ok;
+}
+
+let visionLookup;
+/** Whether LM Studio lists the deep model as vision-capable; a failed lookup means no. */
+async function deepIsVision(deepId) {
+  if (visionLookup?.id === deepId && Date.now() - visionLookup.at < VISION_LOOKUP_TTL_MS) {
+    return visionLookup.vision;
+  }
+  const vision = await fetch(`${ROOT}/api/v0/models`, { signal: AbortSignal.timeout(5000) })
+    .then(async (response) => (response.ok ? isVisionModel(await response.json(), deepId) : false))
+    .catch(() => false);
+  visionLookup = { id: deepId, at: Date.now(), vision };
+  return vision;
 }
 
 let reasonerDir;
@@ -792,7 +851,7 @@ export function modelList(available, deepId) {
     models.push({
       modelId: DEEP,
       name: "Qwen 3.8 (deep, local)",
-      description: `${deepId} on this Mac: slower, stronger answers, text only, no tools`,
+      description: `${deepId} on this Mac: main local model, stronger answers, reads images when its vision file is installed, no tools`,
     });
   }
   for (const entry of available ?? []) {
@@ -839,30 +898,35 @@ function runAgent() {
     });
 
   const newSession = async (sessionId) => {
-    sessions.set(sessionId, { mode: BASIC, history: [], controller: undefined });
     const available = await modelsUp(1500);
-    return {
-      currentModelId: BASIC,
-      availableModels: modelList(available, await findDeepModel(available)),
-    };
+    const deepId = await findDeepModel(available);
+    const mode = deepId ? DEEP : BASIC;
+    sessions.set(sessionId, { mode, history: [], controller: undefined });
+    return { currentModelId: mode, availableModels: modelList(available, deepId) };
   };
 
-  const answerWith = async (sessionId, model, signal, history, deep = false) => {
+  const answerWith = async (sessionId, model, signal, history, deep = false, vision = false) => {
     await ensureModel(model, deep);
-    return streamCompletion({
-      model,
-      messages: deep
-        ? buildChatMessages(DEEP_SYSTEM_PROMPT, history, {
-            budget: DEEP_INPUT_TOKEN_BUDGET,
-            maxImages: 0,
-          })
-        : buildChatMessages(SYSTEM_PROMPT, history),
-      maxTokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
-      timeoutMs: deep ? DEEP_COMPLETION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS,
-      signal,
-      onText: (text) => update(sessionId, "agent_message_chunk", text),
-      onThought: (text) => update(sessionId, "agent_thought_chunk", text),
-    });
+    const messages = deep
+      ? buildChatMessages(vision ? DEEP_VISION_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT, history, {
+          budget: DEEP_INPUT_TOKEN_BUDGET,
+          maxImages: vision ? MAX_IMAGES : 0,
+        })
+      : buildChatMessages(SYSTEM_PROMPT, history);
+    const run = (messages) =>
+      streamCompletion({
+        model,
+        messages,
+        maxTokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
+        timeoutMs: deep ? DEEP_COMPLETION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS,
+        signal,
+        onText: (text) => update(sessionId, "agent_message_chunk", text),
+        onThought: (text) => update(sessionId, "agent_thought_chunk", text),
+      });
+    const text = await run(messages);
+    if (!deep || stripThinking(text).length > 0 || signal.aborted) return text;
+    // Qwen spent every token thinking: one retry with thinking switched off.
+    return run(withNoThink(messages));
   };
 
   const answerBasic = (sessionId, session, signal, history) =>
@@ -874,11 +938,29 @@ function runAgent() {
       { role: "user", content: turn.content, images: turn.images },
     ];
     const deepId = await findDeepModel();
-    if (deepId === undefined || !(await deepMemoryAllows(deepId))) {
-      const line = deepId === undefined ? DEEP_MISSING : DEEP_BUSY;
+    const fallback = async (line) => {
       update(sessionId, "agent_message_chunk", `${line}\n\n`);
       return `${line}\n\n${await answerWith(sessionId, LOCAL_MODEL, signal, history)}`;
+    };
+    if (deepId === undefined) return fallback(DEEP_MISSING);
+    if (!(await deepFits(deepId))) return fallback(DEEP_BUSY);
+    try {
+      if (turn.images.length > 0 && (await deepIsVision(deepId))) {
+        const lastTurnCapped = history.map((entry, index) =>
+          index === history.length - 1
+            ? { ...entry, content: capText(entry.content, DEEP_LAST_TURN_CHARS) }
+            : entry,
+        );
+        return await answerWith(sessionId, deepId, signal, lastTurnCapped, true, true);
+      }
+      return await answerDeepTextOnly(sessionId, deepId, signal, turn, history);
+    } catch (error) {
+      if (error instanceof DeepRefusedError) return fallback(DEEP_REFUSED);
+      throw error;
     }
+  };
+
+  const answerDeepTextOnly = async (sessionId, deepId, signal, turn, history) => {
     let description = "";
     if (turn.images.length > 0) {
       update(
@@ -916,7 +998,7 @@ function runAgent() {
     }
     const deepId = await findDeepModel();
     if (deepId === undefined) return undefined;
-    if (await deepMemoryAllows(deepId)) return deepId;
+    if (await deepFits(deepId)) return deepId;
     progress("Mac too busy for Qwen, using the hosted planner.");
     return undefined;
   };

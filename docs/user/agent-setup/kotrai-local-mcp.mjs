@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Local model helper for big agents (Claude, Codex, Gemini): an MCP stdio server with local_ask and
 // local_result. The local model reads the files or screenshot itself, so the calling agent only pays for a
-// short answer. Two models, one loaded at a time: fast (Gemma, vision) and deep (Qwen 27B, text only).
+// short answer. Two models, one loaded at a time: deep (Qwen 27B, the main one, kept loaded when it fits)
+// and fast (Gemma, the fallback).
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -12,19 +13,20 @@ import * as NodeURL from "node:url";
 
 const BASE = process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1";
 const LMS = `${NodeOS.homedir()}/.lmstudio/bin/lms`;
-const GB = 1024 ** 3;
+// LM Studio's REST listing (model "type") lives beside the OpenAI-compatible /v1 routes.
+const ROOT = BASE.replace(/\/v1\/?$/, "");
 const MODELS = {
   // chunk: ~9k tokens, leaves room for the task and answer in a 16k window
-  fast: { context: 16384, chunk: 36000, timeout: 240000, extraTokens: 0 },
+  fast: { context: 16384, chunk: 36000, timeout: 240000, extraTokens: 0, ttl: 600 },
   // chunk: ~3.5k tokens in an 8k window; extraTokens covers a <think> block before the answer
-  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 1536 },
+  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 3000, ttl: 3600 },
 };
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 const DEEP_PATTERN = /qwen3\.8.*27b/i;
-// Weights (~16 GB) plus an 8k KV cache and runtime; below this or with heavy swap the Mac starts paging.
-const DEEP_NEED_BYTES = 17 * GB;
-const SWAP_MAX_BYTES = 4 * GB;
-const FAST_FOOTPRINT_BYTES = 5 * GB; // freed when fast is unloaded to make room for deep
+// vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
+const MIN_FREE_PERCENT = 25;
+const REFUSAL_BACKOFF_MS = 5 * 60000;
+const VISION_TTL_MS = 60000;
 // Small, mechanical jobs where Gemma's speed wins and deep reasoning adds nothing.
 const QUICK_KINDS = new Set(["extract", "classify", "summarize"]);
 const QUICK_MAX_CHARS = 12000;
@@ -49,8 +51,8 @@ const ASK = {
     "extracting fields; rewrites and first drafts. Weak at: code changes, multi-step reasoning, security, final calls. " +
     "Give explicit instructions and the output format. Use wait:false to run it in the background and keep working, " +
     "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself.\n" +
-    "fast: Gemma 4 E4B, ~8s, reads screenshots, weak on tricky code/logic.\n" +
-    "deep: Qwen 27B, slower, better reasoning, text only. auto (default) uses deep when installed and memory allows.",
+    "fast: Gemma 4 E4B, ~8s, good for quick reads.\n" +
+    "deep: Qwen 3.8 27B, main model when it fits in memory, better reasoning, reads images when its vision file is installed. auto (default) prefers deep.",
   inputSchema: {
     type: "object",
     properties: {
@@ -136,19 +138,48 @@ const run = (cmd, args, timeout = 120000) =>
     ),
   );
 
-export function parseVmStat(out) {
-  const pageSize = Number(/page size of (\d+) bytes/.exec(out)?.[1]);
-  const pages = (name) =>
-    Number(new RegExp(`^Pages ${name}:\\s+(\\d+)`, "m").exec(out)?.[1] ?? NaN);
-  const counts = ["free", "inactive", "purgeable", "speculative"].map(pages);
-  if (!pageSize || counts.some(Number.isNaN)) return null;
-  return counts.reduce((a, b) => a + b, 0) * pageSize;
+const runFull = (cmd, args, timeout = 120000) =>
+  new Promise((ok) =>
+    NodeChildProcess.execFile(cmd, args, { timeout }, (err, stdout, stderr) =>
+      ok({ ok: !err, output: `${stdout ?? ""}\n${stderr ?? ""}` }),
+    ),
+  );
+
+/** `lms load <id> --estimate-only`: "Estimated Total Memory: 20.97 GiB", plus "will fail to load" when refused. */
+export function parseLoadEstimate(out) {
+  const total = /Estimated Total Memory:\s*([\d.]+)\s*GiB/i.exec(out)?.[1];
+  return {
+    fits: !/will fail to load/i.test(out),
+    totalGiB: total === undefined ? undefined : Number(total),
+  };
 }
 
-export function parseSwapUsage(out) {
-  const m = /used = ([\d.]+)([KMG])/.exec(out);
-  return m ? Number(m[1]) * { K: 1024, M: 1024 ** 2, G: GB }[m[2]] : null;
+/** Free percentage from `memory_pressure`, or undefined when the line is missing. */
+export function parseMemoryPressure(out) {
+  const match = /System-wide memory free percentage:\s*(\d+)%/.exec(out);
+  return match ? Number(match[1]) : undefined;
 }
+
+export const loadRefused = (out) => /insufficient system resources/i.test(out);
+
+/** estimate: { ok, output } of the estimate run; freePercent: undefined when memory_pressure was unreadable. */
+export function judgeDeepFit({ estimate, freePercent, refusedAt, now = Date.now() }) {
+  if (refusedAt !== undefined && now - refusedAt < REFUSAL_BACKOFF_MS)
+    return { ok: false, reason: "LM Studio refused to load it in the last 5 min" };
+  if (estimate) {
+    const { fits, totalGiB } = parseLoadEstimate(estimate.output);
+    const need = totalGiB === undefined ? "" : ` (needs ~${totalGiB} GiB)`;
+    if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
+    if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
+  }
+  if (freePercent !== undefined && freePercent < MIN_FREE_PERCENT)
+    return { ok: false, reason: `memory ${freePercent}% free < ${MIN_FREE_PERCENT}%` };
+  return { ok: true, reason: "" };
+}
+
+/** True when LM Studio's /api/v0/models lists `id` with type "vlm" (accepts images). */
+export const isVisionModel = (listing, id) =>
+  (listing?.data ?? []).some((entry) => entry?.id === id && entry?.type === "vlm");
 
 export function pickDeepId(lmsLs, modelIds = []) {
   if (process.env.LOCAL_DEEP_MODEL) return process.env.LOCAL_DEEP_MODEL;
@@ -156,9 +187,8 @@ export function pickDeepId(lmsLs, modelIds = []) {
   return candidates.find((id) => DEEP_PATTERN.test(id)) ?? null;
 }
 
-const gb = (bytes) => `${(bytes / GB).toFixed(1)} GB`;
-
-// Pure routing: returns the model key and, when deep was asked for or skipped for memory, why.
+// Pure routing. Deep is the main model; `fit` is the memory verdict, needed only when deep is not loaded:
+// without it, a deep pick comes back with check: true so the caller can measure and ask again.
 export function chooseModel({
   kind,
   image,
@@ -166,23 +196,31 @@ export function chooseModel({
   inputChars = 0,
   deepId,
   deepLoaded = false,
-  fastLoaded = false,
-  memory,
+  deepVision = false,
+  fit,
 }) {
   const fast = (note) => ({ key: "fast", note });
-  if (image || kind === "vision") return fast(model === "deep" ? "image jobs run on fast" : "");
   if (!deepId) return fast(model === "deep" ? "deep model not installed" : "");
+  if ((image || kind === "vision") && !deepVision)
+    return fast(model === "deep" ? "deep model has no vision file, image ran on fast" : "");
   if (model === "fast") return fast("");
-  if (model === "auto" && QUICK_KINDS.has(kind) && inputChars <= QUICK_MAX_CHARS) return fast("");
+  // Already loaded: even small jobs stay on deep, since a swap costs more than the job.
   if (deepLoaded) return { key: "deep", note: "" };
-  if (!memory) return fast("deep skipped: could not read memory stats");
-  const reclaimable = memory.reclaimable + (fastLoaded ? FAST_FOOTPRINT_BYTES : 0);
-  if (memory.swapUsed > SWAP_MAX_BYTES)
-    return fast(`deep skipped: swap used ${gb(memory.swapUsed)} > ${gb(SWAP_MAX_BYTES)}`);
-  if (reclaimable < DEEP_NEED_BYTES)
-    return fast(`deep skipped: ${gb(reclaimable)} reclaimable < ${gb(DEEP_NEED_BYTES)}`);
-  return { key: "deep", note: "" };
+  if (model === "auto" && QUICK_KINDS.has(kind) && inputChars <= QUICK_MAX_CHARS) return fast("");
+  if (fit === undefined) return { key: "deep", note: "", check: true };
+  return fit.ok ? { key: "deep", note: "" } : fast(`deep skipped: ${fit.reason}`);
 }
+
+/** Deep replies that ran out of tokens mid-thought: an unclosed <think>, or nothing at all. */
+export const unfinishedThinking = (raw) =>
+  raw.trim() === "" || (raw.includes("<think>") && !raw.includes("</think>"));
+
+export const withNoThink = (content) =>
+  typeof content === "string"
+    ? `${content}\n\n/no_think`
+    : content.map((part) =>
+        part.type === "text" ? { ...part, text: `${part.text}\n\n/no_think` } : part,
+      );
 
 export const stripThinking = (out) =>
   out.includes("</think>") ? out.slice(out.lastIndexOf("</think>") + 8).trim() : out.trim();
@@ -201,11 +239,40 @@ async function findDeepId() {
   return deepIdCache;
 }
 
-async function readMemory() {
-  const reclaimable = parseVmStat(await run("vm_stat", []));
-  const swapUsed = parseSwapUsage(await run("sysctl", ["vm.swapusage"]));
-  return reclaimable === null || swapUsed === null ? null : { reclaimable, swapUsed };
+let deepRefusedAt; // when LM Studio last refused a real deep load for lack of memory
+let visionCache = null; // { id, at, vision }
+
+async function deepIsVision(deepId) {
+  if (visionCache?.id === deepId && Date.now() - visionCache.at < VISION_TTL_MS)
+    return visionCache.vision;
+  const vision = await fetch(`${ROOT}/api/v0/models`, { signal: AbortSignal.timeout(5000) })
+    .then((r) => (r.ok ? r.json() : null))
+    .then(
+      (listing) => isVisionModel(listing, deepId),
+      () => false,
+    );
+  visionCache = { id: deepId, at: Date.now(), vision };
+  return vision;
 }
+
+async function checkDeepFit(deepId) {
+  const refused = judgeDeepFit({ refusedAt: deepRefusedAt });
+  if (!refused.ok) return refused;
+  const [estimate, pressure] = await Promise.all([
+    runFull(
+      LMS,
+      ["load", deepId, "--context-length", String(MODELS.deep.context), "--estimate-only"],
+      30000,
+    ),
+    runFull("memory_pressure", [], 10000),
+  ]);
+  return judgeDeepFit({
+    estimate,
+    freePercent: pressure.ok ? parseMemoryPressure(pressure.output) : undefined,
+  });
+}
+
+class LoadRefusedError extends Error {}
 
 async function ensureServer() {
   const up = await fetch(`${BASE}/models`).then(
@@ -220,24 +287,33 @@ async function ensureModel(target, other) {
   const ps = await run(LMS, ["ps"]);
   if (ps.includes(target.id)) return;
   if (other && ps.includes(other)) await run(LMS, ["unload", other]);
-  await run(
+  const loaded = await runFull(
     LMS,
-    ["load", target.id, "--context-length", String(target.context), "--ttl", "600", "-y"],
+    [
+      "load",
+      target.id,
+      "--context-length",
+      String(target.context),
+      "--ttl",
+      String(target.ttl),
+      "-y",
+    ],
     300000,
   );
+  if (loadRefused(loaded.output)) throw new LoadRefusedError("insufficient system resources");
 }
 
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
 const tokens = { input: 0, output: 0 };
 
-async function chat(cfg, content, maxWords) {
+async function complete(cfg, content, maxWords, extraTokens) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: cfg.id,
       temperature: 0.2,
-      max_tokens: Math.max(256, Math.round(maxWords * 2)) + cfg.extraTokens,
+      max_tokens: Math.max(256, Math.round(maxWords * 2)) + extraTokens,
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content },
@@ -250,7 +326,14 @@ async function chat(cfg, content, maxWords) {
   const body = await res.json();
   tokens.input += body.usage?.prompt_tokens ?? 0;
   tokens.output += body.usage?.completion_tokens ?? 0;
-  return stripThinking(body.choices[0].message.content);
+  return String(body.choices[0].message.content ?? "");
+}
+
+// A deep reply still thinking when tokens ran out gets one retry with thinking switched off.
+async function chat(cfg, content, maxWords) {
+  const raw = await complete(cfg, content, maxWords, cfg.extraTokens);
+  if (cfg.key !== "deep" || !unfinishedThinking(raw)) return stripThinking(raw);
+  return stripThinking(await complete(cfg, withNoThink(content), maxWords, 0));
 }
 
 async function readFiles(files) {
@@ -302,16 +385,18 @@ async function routeAndAsk(args, job) {
   await ensureServer();
   const deepId = await findDeepId();
   const ps = await run(LMS, ["ps"]);
-  const choice = chooseModel({
+  const wantsImage = Boolean(args.image) || args.kind === "vision";
+  const facts = {
     kind: args.kind,
     image: args.image,
     model: args.model,
     inputChars: text.length,
     deepId,
     deepLoaded: Boolean(deepId) && ps.includes(deepId),
-    fastLoaded: ps.includes(FAST_ID),
-    memory: deepId ? await readMemory() : null,
-  });
+    deepVision: Boolean(deepId) && wantsImage && (await deepIsVision(deepId)),
+  };
+  let choice = chooseModel(facts);
+  if (choice.check) choice = chooseModel({ ...facts, fit: await checkDeepFit(deepId) });
   const fast = { ...MODELS.fast, key: "fast", id: FAST_ID };
   job.note = choice.note;
   if (choice.key === "deep") {
@@ -322,7 +407,10 @@ async function routeAndAsk(args, job) {
       await ensureModel(deep, FAST_ID);
       return await localAsk(deep, args, text);
     } catch (err) {
-      job.note = `deep failed (${err.message}), ran on fast`;
+      if (err instanceof LoadRefusedError) {
+        deepRefusedAt = Date.now();
+        job.note = "LM Studio refused deep (insufficient system resources), ran on fast";
+      } else job.note = `deep failed (${err.message}), ran on fast`;
     }
   }
   job.model = "fast";
@@ -391,7 +479,7 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-gemma", version: "1.2.0" },
+        serverInfo: { name: "local-gemma", version: "1.3.0" },
       },
     });
   }

@@ -42,19 +42,28 @@ interface LocalChatModule {
   readonly ASSISTED: string;
   readonly DEEP: string;
   readonly DEEP_BUSY: string;
+  readonly DEEP_REFUSED: string;
   readonly modelList: (
     available: ReadonlyArray<{ readonly id: string }> | undefined,
     deepId?: string,
   ) => Array<PickerModel>;
   readonly pickDeepModel: (ids: ReadonlyArray<string>) => string | undefined;
   readonly parseLmsModelIds: (stdout: string) => Array<string>;
-  readonly parseVmStat: (text: string) => number | undefined;
-  readonly parseSwapUsed: (text: string) => number | undefined;
-  readonly deepMemoryOk: (input: {
-    readonly reclaimableBytes: number | undefined;
-    readonly swapUsedBytes: number | undefined;
-    readonly loadedBytes?: number;
-  }) => boolean;
+  readonly parseLoadEstimate: (text: string) => {
+    fits: boolean;
+    totalGiB: number | undefined;
+  };
+  readonly parseMemoryPressure: (text: string) => number | undefined;
+  readonly loadRefused: (text: string) => boolean;
+  readonly judgeDeepFit: (input: {
+    readonly estimate?: { readonly ok: boolean; readonly output: string };
+    readonly freePercent?: number;
+    readonly refusedAt?: number;
+    readonly now?: number;
+  }) => { ok: boolean; reason: string };
+  readonly isVisionModel: (listing: unknown, id: string) => boolean;
+  readonly stripThinking: (text: string) => string;
+  readonly withNoThink: (messages: ReadonlyArray<OpenAiMessage>) => Array<OpenAiMessage>;
   readonly buildDescribeMessages: (
     request: string,
     images: ReadonlyArray<string>,
@@ -99,37 +108,48 @@ const {
   ASSISTED,
   DEEP,
   DEEP_BUSY,
+  DEEP_REFUSED,
   buildChatMessages,
   buildCheckPrompt,
   buildDescribeMessages,
   buildPlanPrompt,
   buildStepMessages,
   cleanCliOutput,
-  deepMemoryOk,
+  isVisionModel,
+  judgeDeepFit,
+  loadRefused,
   modelList,
   orderSteps,
   parseLmsModelIds,
+  parseLoadEstimate,
+  parseMemoryPressure,
   parsePlan,
   parseSseLines,
-  parseSwapUsed,
-  parseVmStat,
   pickDeepModel,
   promptToUserTurn,
+  stripThinking,
   toTextOnlyHistory,
+  withNoThink,
 } = LocalChatUntyped as LocalChatModule;
 
 const QWEN = "qwen3.8-27b-uncensored-mlx";
-const GIB = 1024 ** 3;
-const vmStatOutput = (freePages: number) =>
+const memoryPressureOutput = (freePercent: number) =>
   [
-    "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
-    `Pages free:                               ${freePages}.`,
-    "Pages active:                             400000.",
-    "Pages inactive:                           100000.",
-    "Pages speculative:                         20000.",
-    "Pages wired down:                         150000.",
-    "Pages purgeable:                           10000.",
+    "The system has 25769803776 (1572864 pages with a page size of 16384).",
+    "Pages free: 21000",
+    "Swapouts: 120000",
+    `System-wide memory free percentage: ${freePercent}%`,
+  ].join("\n");
+const estimateOutput = (gib: number, fits: boolean) =>
+  [
+    `Model: ${QWEN}`,
+    "Context Length: 8192",
+    `Estimated GPU Memory:   ${gib} GiB`,
+    `Estimated Total Memory: ${gib} GiB`,
     "",
+    fits
+      ? "Estimate: This model may be loaded based on your resource guardrails settings."
+      : "Estimate: This model will fail to load based on your resource guardrails settings.",
   ].join("\n");
 
 const AGENT = NodeURL.fileURLToPath(new URL("./local-chat-acp.mjs", import.meta.url));
@@ -325,25 +345,66 @@ describe("local models", () => {
     ]);
   });
 
-  it("reads reclaimable memory and swap, and only allows Qwen with room to spare", () => {
-    // (100000 free + 100000 inactive + 20000 speculative + 10000 purgeable) pages of 16 KiB.
-    expect(parseVmStat(vmStatOutput(100000))).toBe(230000 * 16384);
-    expect(parseVmStat("not macOS")).toBeUndefined();
+  it("reads LM Studio's load estimate and memory_pressure, and only allows Qwen when both agree", () => {
+    expect(parseLoadEstimate(estimateOutput(20.97, false))).toEqual({
+      fits: false,
+      totalGiB: 20.97,
+    });
+    expect(parseLoadEstimate(estimateOutput(14.52, true))).toEqual({ fits: true, totalGiB: 14.52 });
+    expect(parseLoadEstimate("")).toEqual({ fits: true, totalGiB: undefined });
+    expect(parseMemoryPressure(memoryPressureOutput(71))).toBe(71);
+    expect(parseMemoryPressure("command not found")).toBeUndefined();
     expect(
-      parseSwapUsed(
-        "vm.swapusage: total = 3072.00M  used = 1867.25M  free = 1204.75M  (encrypted)",
-      ),
-    ).toBe(1867.25 * 1024 ** 2);
-    expect(parseSwapUsed("vm.swapusage: total = 8.00G  used = 5.50G  free = 2.50G")).toBe(
-      5.5 * GIB,
-    );
-    expect(deepMemoryOk({ reclaimableBytes: 18 * GIB, swapUsedBytes: GIB })).toBe(true);
-    expect(deepMemoryOk({ reclaimableBytes: 12 * GIB, swapUsedBytes: 0 })).toBe(false);
-    expect(
-      deepMemoryOk({ reclaimableBytes: 12 * GIB, swapUsedBytes: 0, loadedBytes: 6 * GIB }),
+      loadRefused("Error: Model loading was stopped due to insufficient system resources."),
     ).toBe(true);
-    expect(deepMemoryOk({ reclaimableBytes: 20 * GIB, swapUsedBytes: 5 * GIB })).toBe(false);
-    expect(deepMemoryOk({ reclaimableBytes: undefined, swapUsedBytes: undefined })).toBe(true);
+
+    const fits = { ok: true, output: estimateOutput(14.52, true) };
+    expect(judgeDeepFit({ estimate: fits, freePercent: 71 })).toEqual({ ok: true, reason: "" });
+    expect(judgeDeepFit({ estimate: fits, freePercent: undefined }).ok).toBe(true);
+    expect(judgeDeepFit({ estimate: undefined, freePercent: undefined }).ok).toBe(true);
+    expect(judgeDeepFit({ estimate: fits, freePercent: 24 })).toEqual({
+      ok: false,
+      reason: "memory 24% free < 25%",
+    });
+    expect(
+      judgeDeepFit({
+        estimate: { ok: true, output: estimateOutput(20.97, false) },
+        freePercent: 71,
+      }),
+    ).toEqual({ ok: false, reason: "LM Studio estimates it won't fit (needs ~20.97 GiB)" });
+    expect(
+      judgeDeepFit({ estimate: { ok: false, output: "unknown flag" }, freePercent: 71 }).ok,
+    ).toBe(false);
+    expect(judgeDeepFit({ refusedAt: 1000, now: 1000 + 4 * 60000 }).ok).toBe(false);
+    expect(judgeDeepFit({ refusedAt: 1000, now: 1000 + 6 * 60000 }).ok).toBe(true);
+  });
+
+  it("knows a vision model from LM Studio's listing and switches off thinking for a retry", () => {
+    const listing = {
+      data: [
+        { id: QWEN, type: "vlm" },
+        { id: "gemma-4-e4b-it", type: "llm" },
+      ],
+    };
+    expect(isVisionModel(listing, QWEN)).toBe(true);
+    expect(isVisionModel(listing, "gemma-4-e4b-it")).toBe(false);
+    expect(isVisionModel(undefined, QWEN)).toBe(false);
+    expect(stripThinking("<think>a</think> answer")).toBe("answer");
+    expect(stripThinking("<think>ran out of tokens")).toBe("");
+    const retried = withNoThink([
+      { role: "system", content: "sys" },
+      { role: "user", content: "old" },
+      { role: "assistant", content: "ok" },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "new" },
+          { type: "image_url", image_url: { url: "img" } },
+        ],
+      },
+    ]);
+    expect(retried[1]!.content).toBe("old");
+    expect(JSON.stringify(retried[3]!.content)).toContain('"text":"new\\n\\n/no_think"');
   });
 
   it("asks Gemma for an image description and hands Qwen text only", () => {
@@ -379,9 +440,21 @@ interface FakeModel {
 
 const DEFAULT_MODELS = ["gemma-4-e4b-it", "nomic-embed", "qwen3-4b"];
 
-async function startFakeModel(models = DEFAULT_MODELS): Promise<FakeModel> {
+async function startFakeModel(
+  models = DEFAULT_MODELS,
+  { vision = [] as ReadonlyArray<string> } = {},
+): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   const server = NodeHttp.createServer((req, res) => {
+    if (req.method === "GET" && req.url === "/api/v0/models") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          data: models.map((id) => ({ id, type: vision.includes(id) ? "vlm" : "llm" })),
+        }),
+      );
+      return;
+    }
     if (req.method === "GET" && req.url === "/v1/models") {
       res.setHeader("Content-Type", "application/json");
       res.end(
@@ -403,6 +476,13 @@ async function startFakeModel(models = DEFAULT_MODELS): Promise<FakeModel> {
       const step = /Your step: ([^"\\]+)/.exec(last);
       if (last.includes("HOLD")) {
         chunk("partial");
+        return;
+      }
+      if (last.includes("THINKLONG") && !last.includes("/no_think")) {
+        res.write(
+          `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: "thinking…" } }] })}\n\n`,
+        );
+        res.end("data: [DONE]\n\n");
         return;
       }
       res.write(": keep-alive\n\n");
@@ -452,18 +532,50 @@ const FAKE_PLAN = {
   final: "Return the uppercased word",
 };
 
-function startAgent(env: Record<string, string>, { freePages = 2_000_000 } = {}) {
+// A fake `lms`: logs each call, keeps loaded models in a file, and estimates or refuses per its mode.
+const FAKE_LMS = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = path.dirname(process.argv[1]);
+const state = path.join(dir, "loaded.txt");
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(dir, "calls.log"), args.join(" ") + "\\n");
+const loaded = fs.existsSync(state) ? fs.readFileSync(state, "utf8").split("\\n").filter(Boolean) : [];
+const save = (ids) => fs.writeFileSync(state, ids.join("\\n"));
+const mode = fs.readFileSync(path.join(dir, "mode.txt"), "utf8").trim();
+if (args[0] === "ps") process.stdout.write(loaded.join("\\n"));
+if (args[0] === "unload") save(loaded.filter((id) => id !== args[1]));
+if (args[0] === "load" && args.includes("--estimate-only")) {
+  process.stdout.write(${JSON.stringify(estimateOutput(14.52, true))}.replace("may be loaded", mode === "too-big" ? "will fail to load" : "may be loaded"));
+} else if (args[0] === "load") {
+  if (mode === "refuse" && /qwen/i.test(args[1])) {
+    process.stderr.write("Error: Model loading was stopped due to insufficient system resources.");
+    process.exit(1);
+  }
+  save([...loaded, args[1]]);
+}
+`;
+
+function startAgent(
+  env: Record<string, string>,
+  { freePercent = 71, lms }: { freePercent?: number; lms?: "fits" | "too-big" | "refuse" } = {},
+) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-home-"));
-  // Fake vm_stat and sysctl so the memory guard sees the same Mac on every OS.
+  // Fake memory_pressure so the memory guard sees the same Mac on every OS.
   const bin = NodePath.join(home, "bin");
   NodeFS.mkdirSync(bin);
-  const script = (name: string, output: string) =>
-    NodeFS.writeFileSync(NodePath.join(bin, name), `#!/bin/sh\ncat <<'EOF'\n${output}\nEOF\n`, {
-      mode: 0o755,
-    });
-  script("vm_stat", vmStatOutput(freePages));
-  script("sysctl", "vm.swapusage: total = 2048.00M  used = 512.00M  free = 1536.00M");
-  // HOME without ~/.lmstudio, so the agent never runs a real `lms`.
+  NodeFS.writeFileSync(
+    NodePath.join(bin, "memory_pressure"),
+    `#!/bin/sh\ncat <<'EOF'\n${memoryPressureOutput(freePercent)}\nEOF\n`,
+    { mode: 0o755 },
+  );
+  // Without `lms`, HOME has no ~/.lmstudio, so the agent never runs a real one.
+  const lmsDir = NodePath.join(home, ".lmstudio", "bin");
+  if (lms) {
+    NodeFS.mkdirSync(lmsDir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(lmsDir, "lms"), FAKE_LMS, { mode: 0o755 });
+    NodeFS.writeFileSync(NodePath.join(lmsDir, "mode.txt"), lms);
+  }
   const child = NodeChildProcess.spawn(process.execPath, [AGENT], {
     env: { PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`, HOME: home, ...env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -494,6 +606,8 @@ function startAgent(env: Record<string, string>, { freePages = 2_000_000 } = {})
   return {
     notifications,
     stray,
+    lmsCalls: () =>
+      NodeFS.readFileSync(NodePath.join(lmsDir, "calls.log"), "utf8").trim().split("\n"),
     usageModels: () =>
       NodeFS.readFileSync(NodePath.join(home, ".kotrai-local", "usage.jsonl"), "utf8")
         .trim()
@@ -761,11 +875,92 @@ describe("local chat agent over stdio", () => {
   it("answers with Gemma and says so when the Mac is too busy for Qwen", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
-      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePages: 1000 });
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
       const { sessionId } = await openSession(agent, DEEP);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
       expect(messageText(agent.notifications)).toBe(`${DEEP_BUSY}\n\nHello there`);
       expect(model.requests.map((request) => request.model)).toEqual(["gemma-4-e4b-it"]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("sends images straight to Qwen when LM Studio lists it as a vision model", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN], { vision: [QWEN] });
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", {
+        sessionId,
+        prompt: [
+          { type: "text", text: "What is this?" },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      });
+      expect(model.requests.map((request) => request.model)).toEqual([QWEN]);
+      expect(JSON.stringify(model.requests[0]!.messages)).toContain("data:image/png;base64,AAAA");
+      expect(thoughts(agent.notifications)).toEqual([]);
+      expect(messageText(agent.notifications)).toBe("Hello there");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("defaults to Qwen, keeps it loaded for an hour, and retries an all-thinking reply once", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "fits" });
+      await agent.request("initialize", { protocolVersion: 1 });
+      const { result } = await agent.request("session/new", { cwd: "/tmp", mcpServers: [] });
+      expect(result.models.currentModelId).toBe(DEEP);
+      await agent.request("session/prompt", {
+        sessionId: result.sessionId,
+        prompt: [{ type: "text", text: "THINKLONG puzzle" }],
+      });
+      expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
+        `load ${QWEN} --context-length 8192 --estimate-only`,
+        `load ${QWEN} --context-length 8192 --ttl 3600 -y`,
+      ]);
+      expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
+      expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("/no_think");
+      expect(messageText(agent.notifications)).toBe("Hello there");
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("uses Gemma when LM Studio estimates Qwen won't fit", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "too-big" });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(messageText(agent.notifications)).toBe(`${DEEP_BUSY}\n\nHello there`);
+      expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
+        `load ${QWEN} --context-length 8192 --estimate-only`,
+        "load gemma-4-e4b-it --context-length 16384 --ttl 600 -y",
+      ]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("falls back to Gemma when a real Qwen load is refused, and doesn't retry for a while", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "refuse" });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(messageText(agent.notifications)).toBe(`${DEEP_REFUSED}\n\nHello there`);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(messageText(agent.notifications)).toBe(
+        `${DEEP_REFUSED}\n\nHello there${DEEP_BUSY}\n\nHello there`,
+      );
+      expect(agent.lmsCalls().filter((call) => call.startsWith(`load ${QWEN}`))).toHaveLength(2);
+      expect(model.requests.map((request) => request.model)).toEqual([
+        "gemma-4-e4b-it",
+        "gemma-4-e4b-it",
+      ]);
     } finally {
       await model.close();
     }
