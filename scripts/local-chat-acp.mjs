@@ -286,6 +286,18 @@ export function parseMemoryPressure(text) {
   return match ? Number(match[1]) : undefined;
 }
 
+/** GiB held by loaded models in `lms ps` output other than `keep` (they get unloaded first). */
+export function loadedGiBExcept(psOutput, keep) {
+  let total = 0;
+  for (const line of String(psOutput).split("\n")) {
+    const id = line.trim().split(/\s+/)[0];
+    const size = /\s(\d+(?:\.\d+)?)\s*GB\b/.exec(line);
+    if (!id || id === keep || !size || /embed/i.test(id)) continue;
+    total += (Number(size[1]) * 1e9) / 2 ** 30;
+  }
+  return total;
+}
+
 export const loadRefused = (text) => /insufficient system resources/i.test(String(text));
 
 /**
@@ -296,6 +308,7 @@ export function judgeDeepFit({
   estimate,
   freePercent,
   refusedAt,
+  reclaimGiB = 0,
   now = Date.now(),
   totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
 }) {
@@ -310,8 +323,8 @@ export function judgeDeepFit({
   if (freePercent === undefined) return { ok: true, reason: "" };
   // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
   const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
-  const after =
-    needGiB === undefined ? freePercent : Math.round(freePercent - (needGiB / totalGiB) * 100);
+  // The other local model is unloaded before this one loads, so its memory counts as free.
+  const after = Math.round(freePercent + ((reclaimGiB - (needGiB ?? 0)) / totalGiB) * 100);
   if (after < DEEP_MIN_FREE_PERCENT)
     return {
       ok: false,
@@ -738,9 +751,11 @@ async function findDeepModel(available) {
 /** True when the deep model is already loaded or LM Studio and macOS say it fits. */
 async function deepFits(deepId) {
   const hasLms = NodeFS.existsSync(LMS);
+  let reclaimGiB = 0;
   if (hasLms) {
     const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
     if (ps.stdout.includes(deepId)) return true;
+    reclaimGiB = loadedGiBExcept(ps.stdout, deepId);
   }
   let verdict = judgeDeepFit({ refusedAt: deepRefusedAt });
   if (verdict.ok) {
@@ -757,6 +772,7 @@ async function deepFits(deepId) {
     verdict = judgeDeepFit({
       estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
       freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
+      reclaimGiB,
     });
   }
   if (!verdict.ok) log(`deep model skipped: ${verdict.reason}`);

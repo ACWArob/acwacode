@@ -161,6 +161,18 @@ export function parseMemoryPressure(out) {
   return match ? Number(match[1]) : undefined;
 }
 
+/** GiB held by loaded models in `lms ps` output other than `keep` (they get unloaded first). */
+export function loadedGiBExcept(psOutput, keep) {
+  let total = 0;
+  for (const line of String(psOutput).split("\n")) {
+    const id = line.trim().split(/\s+/)[0];
+    const size = /\s(\d+(?:\.\d+)?)\s*GB\b/.exec(line);
+    if (!id || id === keep || !size || /embed/i.test(id)) continue;
+    total += (Number(size[1]) * 1e9) / 2 ** 30;
+  }
+  return total;
+}
+
 export const loadRefused = (out) => /insufficient system resources/i.test(out);
 
 /** estimate: { ok, output } of the estimate run; freePercent: undefined when memory_pressure was unreadable. */
@@ -168,6 +180,7 @@ export function judgeDeepFit({
   estimate,
   freePercent,
   refusedAt,
+  reclaimGiB = 0,
   now = Date.now(),
   totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
 }) {
@@ -182,8 +195,8 @@ export function judgeDeepFit({
   if (freePercent === undefined) return { ok: true, reason: "" };
   // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
   const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
-  const after =
-    needGiB === undefined ? freePercent : Math.round(freePercent - (needGiB / totalGiB) * 100);
+  // The other local model is unloaded before this one loads, so its memory counts as free.
+  const after = Math.round(freePercent + ((reclaimGiB - (needGiB ?? 0)) / totalGiB) * 100);
   if (after < MIN_FREE_PERCENT)
     return {
       ok: false,
@@ -277,17 +290,19 @@ async function deepIsVision(deepId) {
 async function checkDeepFit(deepId) {
   const refused = judgeDeepFit({ refusedAt: deepRefusedAt });
   if (!refused.ok) return refused;
-  const [estimate, pressure] = await Promise.all([
+  const [estimate, pressure, ps] = await Promise.all([
     runFull(
       LMS,
       ["load", deepId, "--context-length", String(MODELS.deep.context), "--estimate-only"],
       30000,
     ),
     runFull("memory_pressure", [], 10000),
+    run(LMS, ["ps"]),
   ]);
   return judgeDeepFit({
     estimate,
     freePercent: pressure.ok ? parseMemoryPressure(pressure.output) : undefined,
+    reclaimGiB: loadedGiBExcept(ps, deepId),
   });
 }
 

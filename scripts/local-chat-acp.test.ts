@@ -67,6 +67,7 @@ interface LocalChatModule {
   readonly parseMemoryPressure: (text: string) => number | undefined;
   readonly loadRefused: (text: string) => boolean;
   readonly judgeDeepFit: (input: {
+    readonly reclaimGiB?: number;
     readonly estimate?: { readonly ok: boolean; readonly output: string };
     readonly freePercent?: number;
     readonly refusedAt?: number;
@@ -450,6 +451,12 @@ describe("local models", () => {
       reason: "memory would drop to 1% free (need 25%); close apps or use the fast model",
     });
     expect(judgeDeepFit({ estimate: small, freePercent: 66, totalGiB: 24 }).ok).toBe(false);
+    // 50% free with the 6.29 GB fast model loaded: unloading it first leaves room for an 8.5 GiB model.
+    const gemma12 = { ok: true, output: estimateOutput(8.5, true) };
+    expect(judgeDeepFit({ estimate: gemma12, freePercent: 50, totalGiB: 24 }).ok).toBe(false);
+    expect(
+      judgeDeepFit({ estimate: gemma12, freePercent: 50, totalGiB: 24, reclaimGiB: 5.86 }).ok,
+    ).toBe(true);
     expect(judgeDeepFit({ estimate: small }).ok).toBe(true);
     expect(judgeDeepFit({}).ok).toBe(true);
     expect(judgeDeepFit({ freePercent: 24 }).ok).toBe(false);
