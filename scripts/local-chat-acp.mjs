@@ -1118,17 +1118,25 @@ const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun", "vp"]);
 const SCRIPT_VERBS = new Set(["run", "test", "lint", "build", "check", "fmt", "typecheck"]);
 
 /** Read-only commands, plus file and git work inside the folder and the project's own test/build scripts. */
-export function isWorkspaceCommand(command) {
-  return isAllowedCommand(command, true);
+export function isWorkspaceCommand(command, runnable) {
+  return isAllowedCommand(command, true, runnable);
 }
 
-function isAllowedCommand(command, workspace) {
+function isAllowedCommand(command, workspace, runnable = new Set()) {
   const text = String(command ?? "").trim();
+  if (!text || /'[^']*$/.test(text.replace(/'[^']*'/g, ""))) return false;
+  // Single-quoted text is literal to the shell (awk's $1, sed patterns), so only the rest is checked.
+  const bare = text.replace(/'[^']*'/g, "''");
   // No chaining, redirects or substitution, and nothing outside the folder (same rule as read_file).
-  if (!text || /[;&><`\n$]/.test(text) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
-  return text.split("|").every((segment) => {
+  if (/[;&><`\n$"\\]/.test(bare) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
+  return bare.split("|").every((segment) => {
     const words = segment.trim().split(/\s+/);
     const [program, sub] = words;
+    // awk can write files or run commands only through system, getline, or print/printf with > or |.
+    if (program === "awk") return !/system|getline|\bprintf?\b[^;}]*[>|]/.test(text);
+    // The project's own scripts, but not ones the agent wrote this turn.
+    if (workspace && /^(node|python3?|bash|sh)$/.test(program ?? "") && sub && !sub.startsWith("-"))
+      return runnable.has(sub);
     if (workspace && program === "git") {
       if (READ_ONLY_GIT.has(sub ?? "")) return true;
       if (!WORKSPACE_GIT.has(sub ?? "")) return false;
@@ -1153,10 +1161,32 @@ function isAllowedCommand(command, workspace) {
   });
 }
 
+/** Script paths in a command that are already in the folder and weren't written by the agent. */
+function existingScripts(cwd, command, written) {
+  const found = new Set();
+  for (const segment of String(command ?? "").split("|")) {
+    const [program, file] = segment.trim().split(/\s+/);
+    if (!/^(node|python3?|bash|sh)$/.test(program ?? "") || !file) continue;
+    const target = resolveInside(cwd, file);
+    if (target && !written.has(target) && NodeFS.existsSync(target)) found.add(file);
+  }
+  return found;
+}
+
 /** Runs one tool in `cwd`. Writes and commands that aren't read-only run after `approve` says yes. */
-export async function runAgentTool(cwd, tool, args, approve, lookupSecret = keychainLookup) {
+export async function runAgentTool(
+  cwd,
+  tool,
+  args,
+  approve,
+  lookupSecret = keychainLookup,
+  written = new Set(),
+) {
   const usesSecrets = tool === "run" && secretNames(args.command).length > 0;
-  if (tool === "run" && (usesSecrets || !isWorkspaceCommand(args.command))) {
+  if (
+    tool === "run" &&
+    (usesSecrets || !isWorkspaceCommand(args.command, existingScripts(cwd, args.command, written)))
+  ) {
     if (!(await approve()))
       return "The user declined this. Do not retry it; work without it or finish.";
   }
@@ -1235,6 +1265,7 @@ export async function runAgentTool(cwd, tool, args, approve, lookupSecret = keyc
     try {
       NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
       NodeFS.writeFileSync(target, String(args.content ?? ""));
+      written.add(target);
       return `Wrote ${String(args.content ?? "").length} characters to ${args.path}.`;
     } catch (error) {
       return `Error: ${error.code ?? error.message}`;
@@ -1261,6 +1292,7 @@ export async function runLocalAgent({
     { role: "user", content: `Folder: ${cwd}\n\nTask:\n${task}` },
   ];
   const calls = new Map();
+  const written = new Set();
   let unreadable = 0;
   for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
     if (signal?.aborted) return "";
@@ -1295,8 +1327,13 @@ export async function runLocalAgent({
       output = `Not run: you already made this exact call ${earlier.count} times. Its result was:\n${earlier.output}\nUse it and take the next step, or finish with final.`;
       onToolResult?.(id, false, "Skipped a repeated call.");
     } else {
-      output = await runAgentTool(cwd, parsed.tool, parsed.args, () =>
-        approve(id, parsed.tool, parsed.args),
+      output = await runAgentTool(
+        cwd,
+        parsed.tool,
+        parsed.args,
+        () => approve(id, parsed.tool, parsed.args),
+        undefined,
+        written,
       );
       onToolResult?.(
         id,
@@ -1601,7 +1638,13 @@ function runAgent() {
       cwd: session.cwd,
       task: recent ? `${turn.content}\n\nEarlier in this chat:\n${recent}` : turn.content,
       signal,
-      complete: (messages) => completeAgentStep(deepId, messages, signal),
+      // Another local helper can swap models mid-task; reload once instead of failing the turn.
+      complete: (messages) =>
+        completeAgentStep(deepId, messages, signal).catch(async (error) => {
+          if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
+          await ensureModel(deepId, true);
+          return completeAgentStep(deepId, messages, signal);
+        }),
       onToolCall: (id, tool, args) =>
         send({
           method: "session/update",

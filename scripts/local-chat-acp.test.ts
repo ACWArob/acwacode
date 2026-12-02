@@ -58,6 +58,7 @@ interface LocalChatModule {
     args: Record<string, unknown>,
     approve: () => Promise<boolean>,
     lookupSecret?: (name: string) => Promise<string | undefined>,
+    written?: Set<string>,
   ) => Promise<string>;
   readonly ASSISTED: string;
   readonly DEEP: string;
@@ -398,7 +399,7 @@ describe("local agent", () => {
     ["grep -r key /etc", false],
     ["cat ../secret", false],
     ["echo $GITHUB_TOKEN", false],
-    ["wc -l f | awk '{print}'", false],
+    ["wc -l f | awk '{print}'", true],
   ])("treats %s as read-only: %s", (command, readOnly) => {
     expect(isReadOnlyCommand(command)).toBe(readOnly);
   });
@@ -418,8 +419,38 @@ describe("local agent", () => {
     ["python3 script.py", false],
     ["rm a.js", false],
     ["mv a.js /tmp/a.js", false],
+    ["wc -l data/*.csv | awk 'NR>1 {print $2, $1}'", true],
+    ["awk '{system(\"rm x\")}' f", false],
+    ["awk '{print | \"sh\"}' f", false],
+    ['echo "$HOME"', false],
   ])("runs %s without asking: %s", (command, allowed) => {
     expect(isWorkspaceCommand(command)).toBe(allowed);
+  });
+
+  it("runs the project's own scripts at once but asks before running one it just wrote", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    NodeFS.writeFileSync(NodePath.join(dir, "test.js"), "console.log('ok')\n");
+    let asked = 0;
+    const approve = async () => {
+      asked += 1;
+      return true;
+    };
+    const written = new Set<string>();
+    expect(
+      await runAgentTool(dir, "run", { command: "node test.js" }, approve, undefined, written),
+    ).toContain("ok");
+    expect(asked).toBe(0);
+    await runAgentTool(
+      dir,
+      "write_file",
+      { path: "new.js", content: "console.log(1)" },
+      approve,
+      undefined,
+      written,
+    );
+    await runAgentTool(dir, "run", { command: "node new.js" }, approve, undefined, written);
+    expect(asked).toBe(1);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
   it("fills secrets only after approval and never shows their values", async () => {
