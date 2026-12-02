@@ -50,6 +50,7 @@ interface AgentRun {
 interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
+  readonly isReadOnlyCommand: (command: string) => boolean;
   readonly ASSISTED: string;
   readonly DEEP: string;
   readonly DEEP_BUSY: string;
@@ -140,6 +141,7 @@ const {
   parsePlan,
   parseSseLines,
   pickDeepModel,
+  isReadOnlyCommand,
   promptToUserTurn,
   runLocalAgent,
   stripThinking,
@@ -369,6 +371,25 @@ describe("local agent", () => {
     await run(true);
     expect(NodeFS.existsSync(NodePath.join(dir, "made.txt"))).toBe(true);
     NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    ["grep -rn TODO src", true],
+    ["wc -l data/*.csv | sort", true],
+    ["git log --oneline -5", true],
+    ["find . -name '*.js'", true],
+    ["find . -name x -delete", false],
+    ["git push", false],
+    ["cat a > b", false],
+    ["ls && rm -rf x", false],
+    ["grep x $(rm y)", false],
+    ["sed -i s/a/b/ f", false],
+    ["cat ~/.ssh/config", false],
+    ["grep -r key /etc", false],
+    ["cat ../secret", false],
+    ["wc -l f | awk '{print}'", false],
+  ])("treats %s as read-only: %s", (command, readOnly) => {
+    expect(isReadOnlyCommand(command)).toBe(readOnly);
   });
 
   it("refuses a looping call, asks for a final answer at the limit, then stops", async () => {

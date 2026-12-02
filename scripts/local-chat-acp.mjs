@@ -953,7 +953,7 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
 - list_dir {"path": "."}: list a folder
 - read_file {"path": "...", "start_line": 1}: read up to 200 lines of a text file
 - search {"pattern": "...", "path": "."}: find lines containing text (plain text, not regex)
-- run {"command": "..."}: run a shell command in the folder (the user approves each one)
+- run {"command": "..."}: run a shell command in the folder (read-only ones like grep, wc, ls run at once; others wait for the user's approval)
 - write_file {"path": "...", "content": "..."}: create or replace a file (the user approves each one)
 - final {"text": "..."}: your answer to the user; ends the task
 Paths are relative to the folder. Use tool results only: never invent file contents or command output.
@@ -1025,9 +1025,47 @@ const AGENT_TOOL_INFO = {
   write_file: { kind: "edit", title: (a) => `Write ${a.path ?? ""}` },
 };
 
-/** Runs one tool in `cwd`. Commands and writes only run after `approve` says yes. */
+const READ_ONLY_COMMANDS = new Set([
+  "ls",
+  "cat",
+  "head",
+  "tail",
+  "wc",
+  "grep",
+  "rg",
+  "find",
+  "sort",
+  "uniq",
+  "cut",
+  "pwd",
+  "file",
+  "stat",
+  "du",
+  "tree",
+]);
+const READ_ONLY_GIT = new Set(["status", "log", "diff", "show"]);
+
+/** True for a command that only reads: allowlisted programs, pipes allowed, no redirects or chaining. */
+export function isReadOnlyCommand(command) {
+  const text = String(command ?? "").trim();
+  // No chaining, redirects or substitution, and nothing outside the folder (same rule as read_file).
+  if (!text || /[;&><`\n]|\$\(/.test(text) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
+  return text.split("|").every((segment) => {
+    const words = segment.trim().split(/\s+/);
+    const [program, sub] = words;
+    if (program === "git") return READ_ONLY_GIT.has(sub ?? "");
+    if (
+      program === "find" &&
+      words.some((w) => /^-(exec|execdir|ok|okdir|delete|fprint|fprintf|fls)$/.test(w))
+    )
+      return false;
+    return READ_ONLY_COMMANDS.has(program ?? "");
+  });
+}
+
+/** Runs one tool in `cwd`. Writes and commands that aren't read-only run after `approve` says yes. */
 export async function runAgentTool(cwd, tool, args, approve) {
-  if (tool === "run" || tool === "write_file") {
+  if ((tool === "run" && !isReadOnlyCommand(args.command)) || tool === "write_file") {
     if (!(await approve()))
       return "The user declined this. Do not retry it; work without it or finish.";
   }
