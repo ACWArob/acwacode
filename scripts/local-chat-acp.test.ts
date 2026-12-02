@@ -51,6 +51,7 @@ interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
   readonly isReadOnlyCommand: (command: string) => boolean;
+  readonly isWorkspaceCommand: (command: string) => boolean;
   readonly runAgentTool: (
     cwd: string,
     tool: string,
@@ -149,6 +150,7 @@ const {
   parseSseLines,
   pickDeepModel,
   isReadOnlyCommand,
+  isWorkspaceCommand,
   promptToUserTurn,
   runAgentTool,
   runLocalAgent,
@@ -359,7 +361,7 @@ describe("local agent", () => {
     const run = (approved: boolean) => {
       const model = scripted([
         '{"tool":"read_file","args":{"path":"../../etc/hosts"}}',
-        '{"tool":"run","args":{"command":"touch made.txt"}}',
+        '{"tool":"run","args":{"command":"ln -s notes.txt made.txt"}}',
         '{"tool":"final","args":{"text":"done"}}',
       ]);
       return runLocalAgent({
@@ -399,6 +401,25 @@ describe("local agent", () => {
     ["wc -l f | awk '{print}'", false],
   ])("treats %s as read-only: %s", (command, readOnly) => {
     expect(isReadOnlyCommand(command)).toBe(readOnly);
+  });
+
+  it.each([
+    ["git add -A", true],
+    ["git commit -m fix", true],
+    ["git push origin main", true],
+    ["git pull --rebase", true],
+    ["git push --force", false],
+    ["git branch -D old", false],
+    ["git reset --hard", false],
+    ["mv a.js b.js", true],
+    ["pnpm test", true],
+    ["npm install left-pad", false],
+    ["python3 -m pytest", true],
+    ["python3 script.py", false],
+    ["rm a.js", false],
+    ["mv a.js /tmp/a.js", false],
+  ])("runs %s without asking: %s", (command, allowed) => {
+    expect(isWorkspaceCommand(command)).toBe(allowed);
   });
 
   it("fills secrets only after approval and never shows their values", async () => {

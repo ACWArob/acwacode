@@ -183,9 +183,10 @@ the first message, with a 16k context, and the conversation is trimmed to fit.
    environment overrides if LM Studio isn't on port 1111 or you use another model.
 
 Pick **Local agent (tools)** in its model menu to have the deep local model work in the thread's
-folder: it lists, reads and searches files on its own, and asks before it runs a command or writes a
-file. Read-only commands such as `grep`, `wc` and `ls` run without asking. It handles short,
-concrete jobs best; leave long multi-step work to a bigger agent.
+folder. It reads, searches and writes files there, moves files, runs git (including pull and push)
+and the project's test and build scripts without asking. It asks before anything else: deleting
+files, installing packages, force-pushing, running its own scripts, or touching paths outside the
+folder. It handles short, concrete jobs best; leave long multi-step work to a bigger agent.
 
 To let it use a password or token without seeing it, save it in your Keychain with a `kotrai-`
 name, for example `security add-generic-password -s kotrai-github -a kotrai -w`, and tell it to

@@ -953,9 +953,9 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
 - list_dir {"path": "."}: list a folder
 - read_file {"path": "...", "start_line": 1}: read up to 200 lines of a text file
 - search {"pattern": "...", "path": "."}: find lines containing text (plain text, not regex)
-- run {"command": "..."}: run a shell command in the folder (read-only ones like grep, wc, ls run at once; others wait for the user's approval)
+- run {"command": "..."}: run a shell command in the folder (reads, file moves, git and test/build scripts run at once; others wait for the user's approval)
   A saved password or token goes in a command as {{secret:NAME}}; you never see its value.
-- write_file {"path": "...", "content": "..."}: create or replace a file (the user approves each one)
+- write_file {"path": "...", "content": "..."}: create or replace a file in the folder
 - final {"text": "..."}: your answer to the user; ends the task
 Paths are relative to the folder. Use tool results only: never invent file contents or command output.
 For counts and sums, have a command compute them (grep -c, wc -l, awk); don't count by eye.
@@ -1094,12 +1094,55 @@ const redact = (text, values) =>
 
 /** True for a command that only reads: allowlisted programs, pipes allowed, no redirects or chaining. */
 export function isReadOnlyCommand(command) {
+  return isAllowedCommand(command, false);
+}
+
+// Everyday work inside the folder that the user doesn't want to approve one by one.
+const WORKSPACE_COMMANDS = new Set(["mkdir", "touch", "cp", "mv", "sed"]);
+const WORKSPACE_GIT = new Set([
+  "add",
+  "commit",
+  "pull",
+  "fetch",
+  "push",
+  "checkout",
+  "switch",
+  "stash",
+  "merge",
+  "restore",
+  "tag",
+  "branch",
+  "remote",
+]);
+const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun", "vp"]);
+const SCRIPT_VERBS = new Set(["run", "test", "lint", "build", "check", "fmt", "typecheck"]);
+
+/** Read-only commands, plus file and git work inside the folder and the project's own test/build scripts. */
+export function isWorkspaceCommand(command) {
+  return isAllowedCommand(command, true);
+}
+
+function isAllowedCommand(command, workspace) {
   const text = String(command ?? "").trim();
   // No chaining, redirects or substitution, and nothing outside the folder (same rule as read_file).
   if (!text || /[;&><`\n$]/.test(text) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
   return text.split("|").every((segment) => {
     const words = segment.trim().split(/\s+/);
     const [program, sub] = words;
+    if (workspace && program === "git") {
+      if (READ_ONLY_GIT.has(sub ?? "")) return true;
+      if (!WORKSPACE_GIT.has(sub ?? "")) return false;
+      // History rewrites and deletions still ask.
+      return !words.some((w) =>
+        /^(-f|--force|--force-with-lease|-D|-d|--delete|--hard|remove|rm|set-url)$/.test(w),
+      );
+    }
+    if (workspace && WORKSPACE_COMMANDS.has(program ?? "")) return true;
+    if (workspace && SCRIPT_RUNNERS.has(program ?? "")) return SCRIPT_VERBS.has(sub ?? "");
+    if (workspace && (program === "pytest" || (program === "node" && sub === "--test")))
+      return true;
+    if (workspace && /^python3?$/.test(program ?? "") && sub === "-m")
+      return /^(pytest|unittest)$/.test(words[2] ?? "");
     if (program === "git") return READ_ONLY_GIT.has(sub ?? "");
     if (
       program === "find" &&
@@ -1113,10 +1156,7 @@ export function isReadOnlyCommand(command) {
 /** Runs one tool in `cwd`. Writes and commands that aren't read-only run after `approve` says yes. */
 export async function runAgentTool(cwd, tool, args, approve, lookupSecret = keychainLookup) {
   const usesSecrets = tool === "run" && secretNames(args.command).length > 0;
-  if (
-    (tool === "run" && (usesSecrets || !isReadOnlyCommand(args.command))) ||
-    tool === "write_file"
-  ) {
+  if (tool === "run" && (usesSecrets || !isWorkspaceCommand(args.command))) {
     if (!(await approve()))
       return "The user declined this. Do not retry it; work without it or finish.";
   }
