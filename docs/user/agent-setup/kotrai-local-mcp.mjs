@@ -22,7 +22,8 @@ const MODELS = {
   deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 3000, ttl: 300 },
 };
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
-const DEEP_PATTERN = /qwen3\.8.*27b/i;
+// The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
+const DEEP_PATTERNS = [/qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 // vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
 const MIN_FREE_PERCENT = 25;
 const REFUSAL_BACKOFF_MS = 5 * 60000;
@@ -198,7 +199,11 @@ export const isVisionModel = (listing, id) =>
 export function pickDeepId(lmsLs, modelIds = []) {
   if (process.env.LOCAL_DEEP_MODEL) return process.env.LOCAL_DEEP_MODEL;
   const candidates = [...lmsLs.split(/\s+/), ...modelIds];
-  return candidates.find((id) => DEEP_PATTERN.test(id)) ?? null;
+  return (
+    DEEP_PATTERNS.map((pattern) => candidates.find((id) => pattern.test(id))).find(
+      (id) => id !== undefined,
+    ) ?? null
+  );
 }
 
 // Pure routing. Deep is the main model; `fit` is the memory verdict, needed only when deep is not loaded:
@@ -320,7 +325,7 @@ async function ensureModel(target, other) {
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
 const tokens = { input: 0, output: 0 };
 
-async function complete(cfg, content, maxWords, extraTokens) {
+async function complete(cfg, content, maxWords, extraTokens, thinking = true) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -328,6 +333,8 @@ async function complete(cfg, content, maxWords, extraTokens) {
       model: cfg.id,
       temperature: 0.2,
       max_tokens: Math.max(256, Math.round(maxWords * 2)) + extraTokens,
+      // "/no_think" alone is ignored by some Qwen builds; LM Studio honours this field.
+      ...(thinking ? {} : { reasoning_effort: "none" }),
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content },
@@ -347,7 +354,7 @@ async function complete(cfg, content, maxWords, extraTokens) {
 async function chat(cfg, content, maxWords) {
   const raw = await complete(cfg, content, maxWords, cfg.extraTokens);
   if (cfg.key !== "deep" || !unfinishedThinking(raw)) return stripThinking(raw);
-  return stripThinking(await complete(cfg, withNoThink(content), maxWords, 0));
+  return stripThinking(await complete(cfg, withNoThink(content), maxWords, 0, false));
 }
 
 async function readFiles(files) {

@@ -336,6 +336,9 @@ describe("local models", () => {
       "Qwen3.8-27B-Uncensored-MLX-4bit",
     );
     expect(pickDeepModel(["qwen3-4b", "qwen3.8-8b"])).toBeUndefined();
+    expect(pickDeepModel(["huihui-qwen3.8-27b-abliterated", "huihui-qwen3.5-9b-abliterated"])).toBe(
+      "huihui-qwen3.5-9b-abliterated",
+    );
     expect(parseLmsModelIds(JSON.stringify([{ modelKey: QWEN }, { path: "a/b" }]))).toEqual([
       QWEN,
       "a/b",
@@ -439,6 +442,7 @@ describe("local models", () => {
 interface FakeModel {
   readonly url: string;
   readonly requests: Array<{
+    reasoning_effort?: string;
     model: string;
     messages: Array<{ role: string; content: unknown }>;
     max_tokens: number;
@@ -936,6 +940,10 @@ describe("local chat agent over stdio", () => {
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
       expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("/no_think");
+      expect(model.requests.map((request) => request.reasoning_effort)).toEqual([
+        undefined,
+        "none",
+      ]);
       expect(messageText(agent.notifications)).toBe("Hello there");
     } finally {
       await model.close();

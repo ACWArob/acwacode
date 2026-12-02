@@ -30,7 +30,8 @@ const LOAD_TIMEOUT_MS = 180000;
 const COMPLETION_TIMEOUT_MS = 300000;
 const DESCRIBE_MAX_TOKENS = 700;
 
-const DEEP_MODEL_PATTERN = /qwen3\.8.*27b/i;
+// The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
+const DEEP_MODEL_PATTERNS = [/qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 const DEEP_CONTEXT_LENGTH = 8192;
 // Input + output must stay under the 8k context; token estimates are rough (chars / 4).
 const DEEP_INPUT_TOKEN_BUDGET = 4500;
@@ -250,7 +251,10 @@ export function toTextOnlyHistory(history, description, lastTurnChars = DEEP_LAS
   });
 }
 
-export const pickDeepModel = (ids) => ids.find((id) => DEEP_MODEL_PATTERN.test(id));
+export const pickDeepModel = (ids) =>
+  DEEP_MODEL_PATTERNS.map((pattern) => ids.find((id) => pattern.test(id))).find(
+    (id) => id !== undefined,
+  );
 
 /** Model keys from `lms ls --json`, or the first column of its plain table output. */
 export function parseLmsModelIds(stdout) {
@@ -617,6 +621,7 @@ async function streamCompletion({
   signal,
   onText,
   onThought,
+  thinking = true,
   timeoutMs = COMPLETION_TIMEOUT_MS,
 }) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -628,6 +633,7 @@ async function streamCompletion({
       signal: AbortSignal.any([signal, timeout]),
       onText,
       onThought,
+      thinking,
     });
   } catch (error) {
     if (timeout.aborted && !signal.aborted) {
@@ -639,7 +645,15 @@ async function streamCompletion({
   }
 }
 
-async function streamCompletionUntil({ model, messages, maxTokens, signal, onText, onThought }) {
+async function streamCompletionUntil({
+  model,
+  messages,
+  maxTokens,
+  signal,
+  onText,
+  onThought,
+  thinking,
+}) {
   let response;
   try {
     response = await fetch(`${BASE}/chat/completions`, {
@@ -652,6 +666,8 @@ async function streamCompletionUntil({ model, messages, maxTokens, signal, onTex
         stream_options: { include_usage: true },
         max_tokens: maxTokens,
         temperature: 0.3,
+        // "/no_think" alone is ignored by some Qwen builds; LM Studio honours this field.
+        ...(thinking ? {} : { reasoning_effort: "none" }),
       }),
       signal,
     });
@@ -927,10 +943,11 @@ function runAgent() {
           maxImages: vision ? MAX_IMAGES : 0,
         })
       : buildChatMessages(SYSTEM_PROMPT, history);
-    const run = (messages) =>
+    const run = (messages, thinking = true) =>
       streamCompletion({
         model,
         messages,
+        thinking,
         maxTokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
         timeoutMs: deep ? DEEP_COMPLETION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS,
         signal,
@@ -940,7 +957,7 @@ function runAgent() {
     const text = await run(messages);
     if (!deep || stripThinking(text).length > 0 || signal.aborted) return text;
     // Qwen spent every token thinking: one retry with thinking switched off.
-    return run(withNoThink(messages));
+    return run(withNoThink(messages), false);
   };
 
   const answerBasic = (sessionId, session, signal, history) =>
