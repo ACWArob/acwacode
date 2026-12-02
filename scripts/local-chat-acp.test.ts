@@ -51,6 +51,13 @@ interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
   readonly isReadOnlyCommand: (command: string) => boolean;
+  readonly runAgentTool: (
+    cwd: string,
+    tool: string,
+    args: Record<string, unknown>,
+    approve: () => Promise<boolean>,
+    lookupSecret?: (name: string) => Promise<string | undefined>,
+  ) => Promise<string>;
   readonly ASSISTED: string;
   readonly DEEP: string;
   readonly DEEP_BUSY: string;
@@ -143,6 +150,7 @@ const {
   pickDeepModel,
   isReadOnlyCommand,
   promptToUserTurn,
+  runAgentTool,
   runLocalAgent,
   stripThinking,
   toTextOnlyHistory,
@@ -387,9 +395,26 @@ describe("local agent", () => {
     ["cat ~/.ssh/config", false],
     ["grep -r key /etc", false],
     ["cat ../secret", false],
+    ["echo $GITHUB_TOKEN", false],
     ["wc -l f | awk '{print}'", false],
   ])("treats %s as read-only: %s", (command, readOnly) => {
     expect(isReadOnlyCommand(command)).toBe(readOnly);
+  });
+
+  it("fills secrets only after approval and never shows their values", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    const lookup = async (name: string) => (name === "gh" ? "s3cr3t-value" : undefined);
+    const command = { command: "echo token={{secret:gh}}" };
+    expect(await runAgentTool(dir, "run", command, async () => false, lookup)).toContain(
+      "declined",
+    );
+    const shown = await runAgentTool(dir, "run", command, async () => true, lookup);
+    expect(shown).toContain("token=[secret]");
+    expect(shown).not.toContain("s3cr3t-value");
+    expect(
+      await runAgentTool(dir, "run", { command: "echo {{secret:nope}}" }, async () => true, lookup),
+    ).toContain('no Keychain item "kotrai-nope"');
+    NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
   it("refuses a looping call, asks for a final answer at the limit, then stops", async () => {

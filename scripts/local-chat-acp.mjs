@@ -954,6 +954,7 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
 - read_file {"path": "...", "start_line": 1}: read up to 200 lines of a text file
 - search {"pattern": "...", "path": "."}: find lines containing text (plain text, not regex)
 - run {"command": "..."}: run a shell command in the folder (read-only ones like grep, wc, ls run at once; others wait for the user's approval)
+  A saved password or token goes in a command as {{secret:NAME}}; you never see its value.
 - write_file {"path": "...", "content": "..."}: create or replace a file (the user approves each one)
 - final {"text": "..."}: your answer to the user; ends the task
 Paths are relative to the folder. Use tool results only: never invent file contents or command output.
@@ -1042,14 +1043,60 @@ const READ_ONLY_COMMANDS = new Set([
   "stat",
   "du",
   "tree",
+  "echo",
+  "date",
+  "which",
+  "diff",
+  "jq",
+  "nl",
+  "basename",
+  "dirname",
+  "shasum",
+  "md5",
+  "df",
+  "uptime",
+  "ps",
 ]);
-const READ_ONLY_GIT = new Set(["status", "log", "diff", "show"]);
+const READ_ONLY_GIT = new Set(["status", "log", "diff", "show", "blame", "shortlog"]);
+const SECRET_TOKEN = /\{\{secret:([A-Za-z0-9_.-]+)\}\}/g;
+// Only Keychain items the user saved for kotrai, never their other passwords.
+const SECRET_SERVICE_PREFIX = "kotrai-";
+
+/** Names of the {{secret:NAME}} tokens in a command. */
+export const secretNames = (command) => [
+  ...new Set([...String(command ?? "").matchAll(SECRET_TOKEN)].map((m) => m[1])),
+];
+
+/** The command with each secret token swapped for its value, or the name of the missing one. */
+export async function fillSecrets(command, lookup) {
+  let filled = String(command);
+  const values = [];
+  for (const name of secretNames(command)) {
+    const value = await lookup(name);
+    if (!value) return { missing: name };
+    values.push(value);
+    filled = filled.replaceAll(`{{secret:${name}}}`, value);
+  }
+  return { filled, values };
+}
+
+const keychainLookup = async (name) => {
+  const found = await execFile(
+    "security",
+    ["find-generic-password", "-s", `${SECRET_SERVICE_PREFIX}${name}`, "-w"],
+    { timeout: 15000 },
+  );
+  return found.ok ? found.stdout.replace(/\n$/, "") : undefined;
+};
+
+const redact = (text, values) =>
+  values.reduce((out, value) => out.replaceAll(value, "[secret]"), String(text));
 
 /** True for a command that only reads: allowlisted programs, pipes allowed, no redirects or chaining. */
 export function isReadOnlyCommand(command) {
   const text = String(command ?? "").trim();
   // No chaining, redirects or substitution, and nothing outside the folder (same rule as read_file).
-  if (!text || /[;&><`\n]|\$\(/.test(text) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
+  if (!text || /[;&><`\n$]/.test(text) || /(^|\s|=)(\/|~)|\.\./.test(text)) return false;
   return text.split("|").every((segment) => {
     const words = segment.trim().split(/\s+/);
     const [program, sub] = words;
@@ -1064,23 +1111,36 @@ export function isReadOnlyCommand(command) {
 }
 
 /** Runs one tool in `cwd`. Writes and commands that aren't read-only run after `approve` says yes. */
-export async function runAgentTool(cwd, tool, args, approve) {
-  if ((tool === "run" && !isReadOnlyCommand(args.command)) || tool === "write_file") {
+export async function runAgentTool(cwd, tool, args, approve, lookupSecret = keychainLookup) {
+  const usesSecrets = tool === "run" && secretNames(args.command).length > 0;
+  if (
+    (tool === "run" && (usesSecrets || !isReadOnlyCommand(args.command))) ||
+    tool === "write_file"
+  ) {
     if (!(await approve()))
       return "The user declined this. Do not retry it; work without it or finish.";
   }
   if (tool === "run") {
     const command = String(args.command ?? "").trim();
     if (!command) return "Error: give a command.";
+    // Secret values go straight into the command and are cut from the output: the model never sees them.
+    const secrets = usesSecrets
+      ? await fillSecrets(command, lookupSecret)
+      : { filled: command, values: [] };
+    if (secrets.missing)
+      return `Error: no Keychain item "${SECRET_SERVICE_PREFIX}${secrets.missing}". The user can add it with: security add-generic-password -s ${SECRET_SERVICE_PREFIX}${secrets.missing} -a kotrai -w`;
     // A login shell, so Homebrew and the user's PATH are there as in their own terminal.
     const shell = NodeFS.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/sh";
-    const result = await execFile(shell, ["-lc", command], {
+    const result = await execFile(shell, ["-lc", secrets.filled], {
       cwd,
       timeout: AGENT_COMMAND_TIMEOUT_MS,
     });
     const exit = result.ok ? 0 : (result.error?.code ?? "error");
     return capOutput(
-      `exit ${exit}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ""}`,
+      redact(
+        `exit ${exit}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ""}`,
+        secrets.values,
+      ),
     );
   }
   if (tool === "search") {

@@ -184,7 +184,12 @@ the first message, with a 16k context, and the conversation is trimmed to fit.
 
 Pick **Local agent (tools)** in its model menu to have the deep local model work in the thread's
 folder: it lists, reads and searches files on its own, and asks before it runs a command or writes a
-file. It handles short, concrete jobs best; leave long multi-step work to a bigger agent.
+file. Read-only commands such as `grep`, `wc` and `ls` run without asking. It handles short,
+concrete jobs best; leave long multi-step work to a bigger agent.
+
+To let it use a password or token without seeing it, save it in your Keychain with a `kotrai-`
+name, for example `security add-generic-password -s kotrai-github -a kotrai -w`, and tell it to
+use `{{secret:github}}`. You approve each command that uses one, and the value is cut from the output.
 
 Once it's added, hover any of your messages in another chat and select **Ask local model** (the
 laptop icon). Your words go into the composer unchanged, addressed to the local model, for you to
