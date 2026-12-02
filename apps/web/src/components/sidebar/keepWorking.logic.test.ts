@@ -80,10 +80,18 @@ describe("decideNudge", () => {
   });
 
   it("leaves a finished thread, a question, and a run with no reply alone", async () => {
+    // A summary is asked once what is left; a bare DONE, or a second finished run, is left alone.
     expect(await decideNudge({ thread: idle, lastAssistantText: "All done." })).toEqual({
+      nudge: true,
+      reason: "probe",
+    });
+    expect(await decideNudge({ thread: idle, lastAssistantText: "DONE" })).toEqual({
       nudge: false,
       reason: "done",
     });
+    expect(
+      await decideNudge({ thread: { ...idle, probed: true }, lastAssistantText: "All done." }),
+    ).toEqual({ nudge: false, reason: "done" });
     expect(await decideNudge({ thread: idle, lastAssistantText: "Shall I go on?" })).toEqual({
       nudge: false,
       reason: "waiting",
@@ -193,13 +201,16 @@ describe("session", () => {
 
   it("counts nudges per thread and remembers the run it decided about", () => {
     let session = startKeepWorkingSession(["a", "b"], 3, 10);
-    session = recordKeepWorkingRun(session, "a", "run-1", true);
-    session = recordKeepWorkingRun(session, "a", "run-2", true);
-    session = recordKeepWorkingRun(session, "b", "run-9", false);
-    session = recordKeepWorkingRun(session, "missing", "run-1", true);
+    session = recordKeepWorkingRun(session, "a", "run-1", { nudge: true, reason: "continue" });
+    session = recordKeepWorkingRun(session, "a", "run-2", { nudge: true, reason: "probe" });
+    session = recordKeepWorkingRun(session, "b", "run-9", { nudge: false, reason: "done" });
+    session = recordKeepWorkingRun(session, "missing", "run-1", {
+      nudge: true,
+      reason: "continue",
+    });
     expect(session.threads).toEqual({
-      a: { nudges: 2, judgedRunId: "run-2" },
-      b: { nudges: 0, judgedRunId: "run-9" },
+      a: { nudges: 2, judgedRunId: "run-2", probed: true, note: "asked what is left" },
+      b: { nudges: 0, judgedRunId: "run-9", probed: false, note: "finished" },
     });
     expect(keepWorkingNudgeTotal(session)).toBe(2);
   });

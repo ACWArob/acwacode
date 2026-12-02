@@ -3,6 +3,9 @@ import * as Schema from "effect/Schema";
 
 export const KEEP_WORKING_MESSAGE =
   "Continue. Keep going until the task is done; stop only if you need my approval.";
+/** Sent once per thread when its last message reads as finished: the agent itself says what is left. */
+export const KEEP_WORKING_PROBE_MESSAGE =
+  "Check this task against what I asked for. If anything is left, do it now and keep going until it is done. If nothing is left, reply with only: DONE";
 export const KEEP_WORKING_INTERVAL_MS = 2 * 60_000;
 /** Nudges one thread gets per session, so an agent that loops can't burn credits. */
 export const KEEP_WORKING_NUDGE_CAP = 6;
@@ -32,6 +35,8 @@ export interface KeepWorkingThreadState {
   readonly nudges: number;
   /** The run this session already decided about, so one run is read and nudged at most once. */
   readonly judgedRunId: string | null;
+  /** Whether this session already asked the agent if anything is left. */
+  readonly probed?: boolean | undefined;
 }
 
 const LIVE_STATUSES: ReadonlySet<string> = new Set([
@@ -80,7 +85,7 @@ export function classifyStopText(text: string): KeepWorkingVerdict {
 
 export interface KeepWorkingDecision {
   readonly nudge: boolean;
-  readonly reason: KeepWorkingSkipReason | KeepWorkingVerdict;
+  readonly reason: KeepWorkingSkipReason | KeepWorkingVerdict | "probe";
 }
 
 /**
@@ -102,6 +107,15 @@ export async function decideNudge(input: {
     input.classify === undefined
       ? classifyStopText(text)
       : await input.classify(text).catch(() => classifyStopText(text));
+  // To the keyword check a summary reads as finished even when work is left, so each thread is
+  // asked once. A real classifier's "done" is trusted.
+  if (
+    input.classify === undefined &&
+    verdict === "done" &&
+    input.thread.probed !== true &&
+    !/^\W*done\W*$/i.test(text)
+  )
+    return { nudge: true, reason: "probe" };
   return { nudge: verdict === "continue", reason: verdict };
 }
 
@@ -130,7 +144,12 @@ export const KeepWorkingSession = Schema.Struct({
   windowHours: Schema.Number,
   threads: Schema.Record(
     Schema.String,
-    Schema.Struct({ nudges: Schema.Number, judgedRunId: Schema.NullOr(Schema.String) }),
+    Schema.Struct({
+      nudges: Schema.Number,
+      judgedRunId: Schema.NullOr(Schema.String),
+      probed: Schema.optional(Schema.Boolean),
+      note: Schema.optional(Schema.String),
+    }),
   ),
 });
 export type KeepWorkingSession = typeof KeepWorkingSession.Type;
@@ -189,12 +208,28 @@ export function startKeepWorkingSession(
   };
 }
 
+const NOTES: Record<KeepWorkingDecision["reason"], string> = {
+  continue: "told to continue",
+  probe: "asked what is left",
+  done: "finished",
+  waiting: "waiting on you",
+  busy: "working",
+  failed: "last run failed",
+  stopped: "stopped by you",
+  capped: "nudge limit reached",
+  unstarted: "never ran",
+  judged: "",
+};
+
+/** What the status list says about a thread after a decision; empty keeps the previous note. */
+const keepWorkingNote = (reason: KeepWorkingDecision["reason"]): string => NOTES[reason];
+
 /** Records the decision made about a thread's run; a nudge also counts against the cap. */
 export function recordKeepWorkingRun(
   session: KeepWorkingSession,
   key: string,
   runId: string,
-  nudged: boolean,
+  decision: KeepWorkingDecision,
 ): KeepWorkingSession {
   const thread = session.threads[key];
   if (thread === undefined) return session;
@@ -202,9 +237,26 @@ export function recordKeepWorkingRun(
     ...session,
     threads: {
       ...session.threads,
-      [key]: { nudges: thread.nudges + (nudged ? 1 : 0), judgedRunId: runId },
+      [key]: {
+        nudges: thread.nudges + (decision.nudge ? 1 : 0),
+        judgedRunId: runId,
+        probed: thread.probed === true || decision.reason === "probe",
+        note: keepWorkingNote(decision.reason) || thread.note,
+      },
     },
   };
+}
+
+/** Notes why a thread was left alone this round without marking its run as decided. */
+export function noteKeepWorkingSkip(
+  session: KeepWorkingSession,
+  key: string,
+  reason: KeepWorkingSkipReason,
+): KeepWorkingSession {
+  const thread = session.threads[key];
+  const note = keepWorkingNote(reason);
+  if (thread === undefined || note === "" || thread.note === note) return session;
+  return { ...session, threads: { ...session.threads, [key]: { ...thread, note } } };
 }
 
 export function keepWorkingNudgeTotal(session: KeepWorkingSession): number {

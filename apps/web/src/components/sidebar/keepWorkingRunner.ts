@@ -12,9 +12,11 @@ import {
   decideNudge,
   KEEP_WORKING_INTERVAL_MS,
   KEEP_WORKING_MESSAGE,
+  KEEP_WORKING_PROBE_MESSAGE,
   keepWorkingSkipReason,
   type KeepWorkingSession,
   lastAssistantText,
+  noteKeepWorkingSkip,
   recordKeepWorkingRun,
 } from "./keepWorking.logic";
 import { KEEP_WORKING_STORAGE_KEY, useKeepWorkingStore } from "./keepWorkingStore";
@@ -56,9 +58,19 @@ async function nudgeThread(
         .get(ref.threadId)?.latestRunStopRequested === true,
     nudges: progress.nudges,
     judgedRunId: progress.judgedRunId,
+    probed: progress.probed,
   };
   const runId = state.latestRunId;
-  if (runId === null || keepWorkingSkipReason(state) !== null) return;
+  const skip = keepWorkingSkipReason(state);
+  if (runId === null || skip !== null) {
+    if (skip !== null)
+      useKeepWorkingStore.setState(({ session }) =>
+        session === null || session.endsAt !== endsAt
+          ? { session }
+          : { session: noteKeepWorkingSkip(session, key, skip) },
+      );
+    return;
+  }
 
   // Shell rows carry no message text, so the run's last message comes from the thread itself.
   const projection = await runAtomCommand(
@@ -86,7 +98,7 @@ async function nudgeThread(
           message: {
             messageId: newMessageId(),
             role: "user",
-            text: KEEP_WORKING_MESSAGE,
+            text: decision.reason === "probe" ? KEEP_WORKING_PROBE_MESSAGE : KEEP_WORKING_MESSAGE,
             attachments: [],
           },
           ...(selection === null ? {} : { modelSelection: selection }),
@@ -102,7 +114,7 @@ async function nudgeThread(
   useKeepWorkingStore.setState(({ session }) =>
     session === null || session.endsAt !== endsAt
       ? { session }
-      : { session: recordKeepWorkingRun(session, key, runId, decision.nudge) },
+      : { session: recordKeepWorkingRun(session, key, runId, decision) },
   );
 }
 

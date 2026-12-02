@@ -123,8 +123,8 @@ function KeepWorkingSetup({ onStarted }: { onStarted: () => void }) {
         ) : null}
       </div>
       <p className="text-muted-foreground text-xs">
-        Idle agents that stopped with work left are told to continue, at most{" "}
-        {KEEP_WORKING_NUDGE_CAP} times each. Approvals and questions still wait for you.
+        Each idle agent is asked once what is left, then told to continue while work remains, at
+        most {KEEP_WORKING_NUDGE_CAP} times each. Approvals and questions still wait for you.
       </p>
       <Button size="sm" disabled={count === 0 || resolveEnd(openedAt) === null} onClick={start}>
         {count === 0
@@ -158,7 +158,7 @@ function KeepWorkingStatus({ session }: { session: KeepWorkingSession }) {
           <li key={key} className="flex items-center justify-between gap-2">
             <span className="min-w-0 truncate">{titles.get(key) ?? "Unavailable thread"}</span>
             <span className="shrink-0 text-muted-foreground tabular-nums">
-              {thread.nudges}/{KEEP_WORKING_NUDGE_CAP}
+              {thread.note ?? "checking soon"} · {thread.nudges}/{KEEP_WORKING_NUDGE_CAP}
             </span>
           </li>
         ))}
