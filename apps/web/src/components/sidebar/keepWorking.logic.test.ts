@@ -213,5 +213,7 @@ describe("session", () => {
       b: { nudges: 0, judgedRunId: "run-9", probed: false, note: "finished" },
     });
     expect(keepWorkingNudgeTotal(session)).toBe(2);
+    expect(session.nextTask).toBe(false);
+    expect(startKeepWorkingSession(["a"], 3, 10, true).nextTask).toBe(true);
   });
 });

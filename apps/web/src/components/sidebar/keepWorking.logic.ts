@@ -6,6 +6,9 @@ export const KEEP_WORKING_MESSAGE =
 /** Sent once per thread when its last message reads as finished: the agent itself says what is left. */
 export const KEEP_WORKING_PROBE_MESSAGE =
   "Check this task against what I asked for. If anything is left, do it now and keep going until it is done. If nothing is left, reply with only: DONE";
+/** The probe for "then take the next task": a finished agent picks follow-on work itself. */
+export const KEEP_WORKING_NEXT_MESSAGE =
+  "Check this task against what I asked for. If anything is left, do it now and keep going until it is done. If nothing is left, pick the single most useful next or adjacent task for this project from its plan, notes and open items, say in one line what you picked and why, then do it. Do not start anything that sends, buys, deletes or needs my approval. If there is truly nothing worth doing, reply with only: DONE";
 export const KEEP_WORKING_INTERVAL_MS = 2 * 60_000;
 /** Nudges one thread gets per session, so an agent that loops can't burn credits. */
 export const KEEP_WORKING_NUDGE_CAP = 6;
@@ -142,6 +145,8 @@ export function lastAssistantText(
 export const KeepWorkingSession = Schema.Struct({
   endsAt: Schema.Number,
   windowHours: Schema.Number,
+  /** Finished agents pick a follow-on task instead of stopping. */
+  nextTask: Schema.optional(Schema.Boolean),
   threads: Schema.Record(
     Schema.String,
     Schema.Struct({
@@ -200,10 +205,12 @@ export function startKeepWorkingSession(
   threadKeys: ReadonlyArray<string>,
   windowHours: number,
   endsAt: number,
+  nextTask = false,
 ): KeepWorkingSession {
   return {
     endsAt,
     windowHours,
+    nextTask,
     threads: Object.fromEntries(threadKeys.map((key) => [key, { nudges: 0, judgedRunId: null }])),
   };
 }

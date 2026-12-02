@@ -12,6 +12,7 @@ import {
   decideNudge,
   KEEP_WORKING_INTERVAL_MS,
   KEEP_WORKING_MESSAGE,
+  KEEP_WORKING_NEXT_MESSAGE,
   KEEP_WORKING_PROBE_MESSAGE,
   keepWorkingSkipReason,
   type KeepWorkingSession,
@@ -98,7 +99,12 @@ async function nudgeThread(
           message: {
             messageId: newMessageId(),
             role: "user",
-            text: decision.reason === "probe" ? KEEP_WORKING_PROBE_MESSAGE : KEEP_WORKING_MESSAGE,
+            text:
+              decision.reason !== "probe"
+                ? KEEP_WORKING_MESSAGE
+                : activeSession(endsAt)?.nextTask === true
+                  ? KEEP_WORKING_NEXT_MESSAGE
+                  : KEEP_WORKING_PROBE_MESSAGE,
             attachments: [],
           },
           ...(selection === null ? {} : { modelSelection: selection }),

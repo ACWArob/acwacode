@@ -38,6 +38,7 @@ function KeepWorkingSetup({ onStarted }: { onStarted: () => void }) {
   const [windowHours, setWindowHours] = useState<number>(KEEP_WORKING_WINDOW_HOURS[0]);
   const [until, setUntil] = useState(String(KEEP_WORKING_DURATION_HOURS[0]));
   const [time, setTime] = useState("21:00");
+  const [whenDone, setWhenDone] = useState<"stop" | "next">("stop");
   const [openedAt] = useState(() => new Date());
   const selectKeys = (now: number) =>
     selectKeepWorkingThreads(
@@ -64,7 +65,9 @@ function KeepWorkingSetup({ onStarted }: { onStarted: () => void }) {
     const endsAt = resolveEnd(startedAt);
     const keys = selectKeys(startedAt.getTime());
     if (endsAt === null || keys.length === 0) return;
-    useKeepWorkingStore.setState({ session: startKeepWorkingSession(keys, windowHours, endsAt) });
+    useKeepWorkingStore.setState({
+      session: startKeepWorkingSession(keys, windowHours, endsAt, whenDone === "next"),
+    });
     onStarted();
   };
 
@@ -121,6 +124,22 @@ function KeepWorkingSetup({ onStarted }: { onStarted: () => void }) {
             onChange={(event) => setTime(event.target.value)}
           />
         ) : null}
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-muted-foreground text-xs" id={`${id}-done`}>
+          When an agent finishes
+        </span>
+        <ToggleGroup
+          aria-labelledby={`${id}-done`}
+          className="w-full *:flex-1"
+          value={[whenDone]}
+          onValueChange={(next) => {
+            if (next[0] === "stop" || next[0] === "next") setWhenDone(next[0]);
+          }}
+        >
+          <Toggle value="stop">Stop there</Toggle>
+          <Toggle value="next">Take the next task</Toggle>
+        </ToggleGroup>
       </div>
       <p className="text-muted-foreground text-xs">
         Each idle agent is asked once what is left, then told to continue while work remains, at
