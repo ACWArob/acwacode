@@ -23,7 +23,7 @@ const MODELS = {
 };
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
-const DEEP_PATTERNS = [/qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
+const DEEP_PATTERNS = [/gemma-4-12b/i, /qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 // vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
 const MIN_FREE_PERCENT = 25;
 const REFUSAL_BACKOFF_MS = 5 * 60000;

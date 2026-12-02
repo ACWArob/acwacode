@@ -38,7 +38,18 @@ interface PickerModel {
   readonly modelId: string;
   readonly name: string;
 }
+interface AgentRun {
+  readonly cwd: string;
+  readonly task: string;
+  readonly complete: (
+    messages: ReadonlyArray<{ role: string; content: string }>,
+  ) => Promise<string>;
+  readonly approve: (id: string, tool: string, args: Record<string, unknown>) => Promise<boolean>;
+  readonly onToolResult?: (id: string, ok: boolean, output: string) => void;
+}
 interface LocalChatModule {
+  readonly AGENT: string;
+  readonly runLocalAgent: (run: AgentRun) => Promise<string>;
   readonly ASSISTED: string;
   readonly DEEP: string;
   readonly DEEP_BUSY: string;
@@ -106,6 +117,7 @@ interface LocalChatModule {
 }
 
 const {
+  AGENT: AGENT_MODEL,
   ASSISTED,
   DEEP,
   DEEP_BUSY,
@@ -128,6 +140,7 @@ const {
   parseSseLines,
   pickDeepModel,
   promptToUserTurn,
+  runLocalAgent,
   stripThinking,
   toTextOnlyHistory,
   withNoThink,
@@ -316,6 +329,66 @@ describe("prompt assembly", () => {
   });
 });
 
+describe("local agent", () => {
+  const scripted = (replies: ReadonlyArray<string>) => {
+    const seen: string[] = [];
+    let turn = 0;
+    return {
+      seen,
+      complete: async (messages: ReadonlyArray<{ role: string; content: string }>) => {
+        seen.push(messages.at(-1)!.content);
+        return replies[turn++] ?? '{"tool":"final","args":{"text":"out of script"}}';
+      },
+    };
+  };
+
+  it("keeps reads inside the folder and runs commands only after approval", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    NodeFS.writeFileSync(NodePath.join(dir, "notes.txt"), "hello\n");
+    const run = (approved: boolean) => {
+      const model = scripted([
+        '{"tool":"read_file","args":{"path":"../../etc/hosts"}}',
+        '{"tool":"run","args":{"command":"touch made.txt"}}',
+        '{"tool":"final","args":{"text":"done"}}',
+      ]);
+      return runLocalAgent({
+        cwd: dir,
+        task: "t",
+        complete: model.complete,
+        approve: async () => approved,
+      }).then((answer) => ({ answer, seen: model.seen }));
+    };
+
+    const declined = await run(false);
+    expect(declined.answer).toBe("done");
+    expect(declined.seen[1]).toContain("outside the folder");
+    expect(declined.seen[2]).toContain("declined");
+    expect(NodeFS.existsSync(NodePath.join(dir, "made.txt"))).toBe(false);
+
+    await run(true);
+    expect(NodeFS.existsSync(NodePath.join(dir, "made.txt"))).toBe(true);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("asks for a final answer on the last step and stops at the limit", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    const model = scripted(
+      Array.from({ length: 30 }, () => '{"tool":"list_dir","args":{"path":"."}}'),
+    );
+    const answer = await runLocalAgent({
+      cwd: dir,
+      task: "t",
+      complete: model.complete,
+      approve: async () => true,
+    });
+    expect(answer).toBe("The local model ran out of steps before finishing.");
+    expect(model.seen).toHaveLength(20);
+    expect(model.seen.at(-1)).toContain("last tool call");
+    expect(model.seen[2]).toContain("already made this exact call");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe("local models", () => {
   it("advertises the deep model only when Qwen is installed, without a duplicate basic entry", () => {
     const available = [{ id: "gemma-4-e4b-it" }, { id: QWEN }, { id: "nomic-embed" }];
@@ -323,8 +396,9 @@ describe("local models", () => {
       "gemma-basic",
       "gemma-assisted",
       DEEP,
+      AGENT_MODEL,
     ]);
-    expect(modelList(available, QWEN)[2]!.name).toBe("Qwen 3.8 (deep, local)");
+    expect(modelList(available, QWEN)[2]!.name).toBe("Deep (local)");
     expect(modelList([{ id: "gemma-4-e4b-it" }], undefined).map((model) => model.modelId)).toEqual([
       "gemma-basic",
       "gemma-assisted",
@@ -836,6 +910,7 @@ describe("local chat agent over stdio", () => {
         "gemma-basic",
         "gemma-assisted",
         DEEP,
+        AGENT_MODEL,
       ]);
       await agent.request("session/prompt", {
         sessionId,

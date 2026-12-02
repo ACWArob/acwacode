@@ -31,7 +31,7 @@ const COMPLETION_TIMEOUT_MS = 300000;
 const DESCRIBE_MAX_TOKENS = 700;
 
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
-const DEEP_MODEL_PATTERNS = [/qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
+const DEEP_MODEL_PATTERNS = [/gemma-4-12b/i, /qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 const DEEP_CONTEXT_LENGTH = 8192;
 // Input + output must stay under the 8k context; token estimates are rough (chars / 4).
 const DEEP_INPUT_TOKEN_BUDGET = 4500;
@@ -880,8 +880,13 @@ export function modelList(available, deepId) {
   if (deepId) {
     models.push({
       modelId: DEEP,
-      name: "Qwen 3.8 (deep, local)",
+      name: "Deep (local)",
       description: `${deepId} on this Mac: main local model, stronger answers, reads images when its vision file is installed, no tools`,
+    });
+    models.push({
+      modelId: AGENT,
+      name: "Local agent (tools)",
+      description: `${deepId} works in this thread's folder: reads and searches files; commands and file writes wait for your approval`,
     });
   }
   for (const entry of available ?? []) {
@@ -917,21 +922,292 @@ function readTextFile(path) {
   }
 }
 
+// The deep model works in the thread's folder with a few tools. Every reply is grammar-constrained to
+// one tool call ("final" is a tool), which took Gemma 12B from 13/30 to 27/30 on simulated agent tasks.
+// Reads stay inside the folder; running a command or writing a file waits for the user's approval.
+export const AGENT = "local-agent";
+const AGENT_MAX_STEPS = 20;
+const AGENT_REPLY_TOKENS = 1200;
+const AGENT_CONTEXT_CHARS = 20000;
+const AGENT_OUTPUT_CAP = 6000;
+const AGENT_COMMAND_TIMEOUT_MS = 60000;
+const AGENT_TOOLS = ["list_dir", "read_file", "search", "run", "write_file", "final"];
+const AGENT_SYSTEM_PROMPT = `You are a local agent working in the user's folder on their Mac.
+Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
+- list_dir {"path": "."}: list a folder
+- read_file {"path": "...", "start_line": 1}: read up to 200 lines of a text file
+- search {"pattern": "...", "path": "."}: find lines containing text (plain text, not regex)
+- run {"command": "..."}: run a shell command in the folder (the user approves each one)
+- write_file {"path": "...", "content": "..."}: create or replace a file (the user approves each one)
+- final {"text": "..."}: your answer to the user; ends the task
+Paths are relative to the folder. Use tool results only: never invent file contents or command output.
+Finish with final as soon as the task is done, and say what you changed.`;
+const AGENT_REPLY_FORMAT = {
+  type: "json_schema",
+  json_schema: {
+    name: "agent_step",
+    strict: true,
+    schema: {
+      type: "object",
+      properties: { tool: { type: "string", enum: AGENT_TOOLS }, args: { type: "object" } },
+      required: ["tool", "args"],
+      additionalProperties: false,
+    },
+  },
+};
+
+/** One agent step from a model reply, or undefined when it can't be read. */
+export function parseAgentStep(text) {
+  const body = stripThinking(String(text ?? ""));
+  const start = body.indexOf("{");
+  if (start < 0) return undefined;
+  for (let end = body.lastIndexOf("}"); end > start; end = body.lastIndexOf("}", end - 1)) {
+    try {
+      const step = JSON.parse(body.slice(start, end + 1));
+      if (step && typeof step.tool === "string" && AGENT_TOOLS.includes(step.tool)) {
+        return {
+          tool: step.tool,
+          args: step.args && typeof step.args === "object" ? step.args : {},
+        };
+      }
+      return undefined;
+    } catch {}
+  }
+  return undefined;
+}
+
+/** The absolute path for `path` when it stays inside `root`, else undefined. */
+export function resolveInside(root, path) {
+  const base = NodePath.resolve(root);
+  const target = NodePath.resolve(base, String(path ?? "."));
+  const real = (p) => {
+    try {
+      return NodeFS.realpathSync(p);
+    } catch {
+      return NodePath.join(real(NodePath.dirname(p)), NodePath.basename(p));
+    }
+  };
+  const realBase = real(base);
+  const realTarget = real(target);
+  return realTarget === realBase || realTarget.startsWith(realBase + NodePath.sep)
+    ? target
+    : undefined;
+}
+
+const capOutput = (text) =>
+  text.length > AGENT_OUTPUT_CAP
+    ? `${text.slice(0, AGENT_OUTPUT_CAP)}\n[... ${text.length - AGENT_OUTPUT_CAP} more characters cut]`
+    : text;
+
+const AGENT_TOOL_INFO = {
+  list_dir: { kind: "read", title: (a) => `List ${a.path ?? "."}` },
+  read_file: { kind: "read", title: (a) => `Read ${a.path ?? ""}` },
+  search: { kind: "search", title: (a) => `Search "${String(a.pattern ?? "").slice(0, 60)}"` },
+  run: { kind: "execute", title: (a) => String(a.command ?? "").slice(0, 120) },
+  write_file: { kind: "edit", title: (a) => `Write ${a.path ?? ""}` },
+};
+
+/** Runs one tool in `cwd`. Commands and writes only run after `approve` says yes. */
+export async function runAgentTool(cwd, tool, args, approve) {
+  if (tool === "run" || tool === "write_file") {
+    if (!(await approve()))
+      return "The user declined this. Do not retry it; work without it or finish.";
+  }
+  if (tool === "run") {
+    const command = String(args.command ?? "").trim();
+    if (!command) return "Error: give a command.";
+    // A login shell, so Homebrew and the user's PATH are there as in their own terminal.
+    const shell = NodeFS.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/sh";
+    const result = await execFile(shell, ["-lc", command], {
+      cwd,
+      timeout: AGENT_COMMAND_TIMEOUT_MS,
+    });
+    const exit = result.ok ? 0 : (result.error?.code ?? "error");
+    return capOutput(
+      `exit ${exit}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ""}`,
+    );
+  }
+  if (tool === "search") {
+    const pattern = String(args.pattern ?? "");
+    const target = resolveInside(cwd, args.path ?? ".");
+    if (!pattern) return "Error: give a pattern.";
+    if (target === undefined) return "Error: that path is outside the folder.";
+    const result = await execFile(
+      "grep",
+      [
+        "-rnIF",
+        "--exclude-dir=.git",
+        "--exclude-dir=node_modules",
+        "-m",
+        "20",
+        "--",
+        pattern,
+        target,
+      ],
+      { cwd, timeout: 30000 },
+    );
+    const lines = result.stdout.split("\n").filter(Boolean).slice(0, 80);
+    return lines.length
+      ? capOutput(lines.map((l) => l.replace(`${cwd}/`, "")).join("\n"))
+      : "No matches.";
+  }
+  const target = resolveInside(cwd, args.path ?? ".");
+  if (target === undefined) return "Error: that path is outside the folder.";
+  if (tool === "list_dir") {
+    try {
+      const entries = NodeFS.readdirSync(target, { withFileTypes: true })
+        .filter((e) => e.name !== ".git" && e.name !== "node_modules")
+        .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
+        .sort();
+      return entries.length ? capOutput(entries.join("\n")) : "(empty)";
+    } catch (error) {
+      return `Error: ${error.code ?? error.message}`;
+    }
+  }
+  if (tool === "read_file") {
+    try {
+      const lines = NodeFS.readFileSync(target, "utf8").split("\n");
+      const start = Math.max(1, Number.parseInt(String(args.start_line ?? 1), 10) || 1);
+      const slice = lines.slice(start - 1, start - 1 + 200);
+      const more = lines.length > start - 1 + 200 ? `\n[${lines.length} lines in total]` : "";
+      return capOutput(slice.map((l, i) => `${start + i}: ${l}`).join("\n") + more);
+    } catch (error) {
+      return `Error: ${error.code ?? error.message}`;
+    }
+  }
+  if (tool === "write_file") {
+    try {
+      NodeFS.mkdirSync(NodePath.dirname(target), { recursive: true });
+      NodeFS.writeFileSync(target, String(args.content ?? ""));
+      return `Wrote ${String(args.content ?? "").length} characters to ${args.path}.`;
+    } catch (error) {
+      return `Error: ${error.code ?? error.message}`;
+    }
+  }
+  return `Error: unknown tool ${tool}.`;
+}
+
+/**
+ * The agent loop. `complete(messages)` returns the model's reply text; `onToolCall(id, tool, args)`
+ * and `onToolResult(id, ok, output)` report progress; `approve(id, tool, args)` asks the user.
+ */
+export async function runLocalAgent({
+  cwd,
+  task,
+  complete,
+  approve,
+  onToolCall,
+  onToolResult,
+  signal,
+}) {
+  const messages = [
+    { role: "system", content: AGENT_SYSTEM_PROMPT },
+    { role: "user", content: `Folder: ${cwd}\n\nTask:\n${task}` },
+  ];
+  let previous = "";
+  let unreadable = 0;
+  for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
+    if (signal?.aborted) return "";
+    while (
+      messages.reduce((n, m) => n + m.content.length, 0) > AGENT_CONTEXT_CHARS &&
+      messages.length > 4
+    ) {
+      messages.splice(2, 2);
+    }
+    const reply = await complete(messages);
+    const parsed = parseAgentStep(reply);
+    if (parsed === undefined) {
+      unreadable += 1;
+      if (unreadable >= 3) return "The local model couldn't produce a valid step, so it stopped.";
+      messages.push(
+        { role: "assistant", content: reply.slice(0, 500) },
+        {
+          role: "user",
+          content: 'Reply with one JSON object only: {"tool": "...", "args": {...}}.',
+        },
+      );
+      continue;
+    }
+    if (parsed.tool === "final") return String(parsed.args.text ?? parsed.args.answer ?? "").trim();
+    const id = `local-${step}-${NodeCrypto.randomUUID().slice(0, 6)}`;
+    onToolCall?.(id, parsed.tool, parsed.args);
+    const key = JSON.stringify(parsed);
+    let output = await runAgentTool(cwd, parsed.tool, parsed.args, () =>
+      approve(id, parsed.tool, parsed.args),
+    );
+    onToolResult?.(
+      id,
+      !output.startsWith("Error") && !output.startsWith("The user declined"),
+      output,
+    );
+    if (key === previous)
+      output = `You already made this exact call; use its result or do something else.\n${output}`;
+    previous = key;
+    const left = AGENT_MAX_STEPS - step;
+    const footer =
+      left <= 1 ? "This was your last tool call. Reply now with final." : `(${left} steps left)`;
+    messages.push(
+      { role: "assistant", content: JSON.stringify(parsed) },
+      { role: "user", content: `RESULT of ${parsed.tool}:\n${output}\n${footer}` },
+    );
+  }
+  return "The local model ran out of steps before finishing.";
+}
+
+/** One non-streamed agent step, constrained to the step format. */
+async function completeAgentStep(model, messages, signal) {
+  const response = await fetch(`${BASE}/chat/completions`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model,
+      messages,
+      max_tokens: AGENT_REPLY_TOKENS,
+      temperature: 0.2,
+      reasoning_effort: "none",
+      response_format: AGENT_REPLY_FORMAT,
+    }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(DEEP_COMPLETION_TIMEOUT_MS)]),
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).slice(0, 300);
+    throw new UserFacingError(
+      `The local model returned ${response.status}: ${detail || "no details"}`,
+    );
+  }
+  const body = await response.json();
+  if (body.usage) logUsage(model, body.usage);
+  return String(body.choices?.[0]?.message?.content ?? "");
+}
+
 function runAgent() {
   const sessions = new Map();
   const send = (message) =>
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const pending = new Map();
+  let nextRequestId = 0;
+  const requestClient = (method, params) =>
+    new Promise((resolve) => {
+      const id = `local-agent-${(nextRequestId += 1)}`;
+      pending.set(id, resolve);
+      send({ id, method, params });
+    });
   const update = (sessionId, sessionUpdate, text) =>
     send({
       method: "session/update",
       params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } },
     });
 
-  const newSession = async (sessionId) => {
+  const newSession = async (sessionId, cwd) => {
     const available = await modelsUp(1500);
     const deepId = await findDeepModel(available);
     const mode = deepId ? DEEP : BASIC;
-    sessions.set(sessionId, { mode, history: [], controller: undefined });
+    sessions.set(sessionId, {
+      mode,
+      history: [],
+      controller: undefined,
+      cwd: typeof cwd === "string" && cwd ? cwd : process.cwd(),
+    });
     return { currentModelId: mode, availableModels: modelList(available, deepId) };
   };
 
@@ -1132,6 +1408,66 @@ function runAgent() {
     return `${assembled}\n\n${CHECKER_UNAVAILABLE}`;
   };
 
+  const answerAgent = async (sessionId, session, signal, turn) => {
+    const deepId = await findDeepModel();
+    if (deepId === undefined)
+      throw new UserFacingError("The local agent needs the deep model installed in LM Studio.");
+    if (!(await deepFits(deepId)))
+      throw new UserFacingError(DEEP_BUSY.replace(", so Gemma answered instead", ""));
+    await ensureModel(deepId, true);
+    const recent = session.history
+      .slice(-4)
+      .map((e) => `${e.role}: ${capText(e.content, 1500)}`)
+      .join("\n");
+    const toolCall = (toolCallId, tool, args, status) => ({
+      toolCallId,
+      title: AGENT_TOOL_INFO[tool]?.title(args) ?? tool,
+      kind: AGENT_TOOL_INFO[tool]?.kind ?? "other",
+      status,
+      rawInput: args,
+    });
+    const text = await runLocalAgent({
+      cwd: session.cwd,
+      task: recent ? `${turn.content}\n\nEarlier in this chat:\n${recent}` : turn.content,
+      signal,
+      complete: (messages) => completeAgentStep(deepId, messages, signal),
+      onToolCall: (id, tool, args) =>
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: { sessionUpdate: "tool_call", ...toolCall(id, tool, args, "in_progress") },
+          },
+        }),
+      onToolResult: (id, ok, output) =>
+        send({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: id,
+              status: ok ? "completed" : "failed",
+              content: [{ type: "content", content: { type: "text", text: output } }],
+            },
+          },
+        }),
+      approve: async (id, tool, args) => {
+        const reply = await requestClient("session/request_permission", {
+          sessionId,
+          toolCall: toolCall(id, tool, args, "pending"),
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        });
+        return reply?.outcome?.outcome === "selected" && reply.outcome.optionId === "allow";
+      },
+    });
+    if (text) update(sessionId, "agent_message_chunk", text);
+    return text;
+  };
+
   const prompt = async (params) => {
     const sessionId = String(params.sessionId);
     const session = sessions.get(sessionId);
@@ -1148,14 +1484,16 @@ function runAgent() {
     let answer = "";
     try {
       answer =
-        session.mode === ASSISTED
-          ? await answerAssisted(sessionId, session, controller.signal, turn)
-          : session.mode === DEEP
-            ? await answerDeep(sessionId, session, controller.signal, turn)
-            : await answerBasic(sessionId, session, controller.signal, [
-                ...session.history,
-                { role: "user", content: turn.content, images: turn.images },
-              ]);
+        session.mode === AGENT
+          ? await answerAgent(sessionId, session, controller.signal, turn)
+          : session.mode === ASSISTED
+            ? await answerAssisted(sessionId, session, controller.signal, turn)
+            : session.mode === DEEP
+              ? await answerDeep(sessionId, session, controller.signal, turn)
+              : await answerBasic(sessionId, session, controller.signal, [
+                  ...session.history,
+                  { role: "user", content: turn.content, images: turn.images },
+                ]);
     } catch (error) {
       if (!controller.signal.aborted) {
         log(error?.stack ?? String(error));
@@ -1190,10 +1528,10 @@ function runAgent() {
         };
       case "session/new": {
         const sessionId = NodeCrypto.randomUUID();
-        return { sessionId, models: await newSession(sessionId) };
+        return { sessionId, models: await newSession(sessionId, params.cwd) };
       }
       case "session/load":
-        return { models: await newSession(String(params.sessionId)) };
+        return { models: await newSession(String(params.sessionId), params.cwd) };
       case "session/set_model": {
         const session = sessions.get(String(params.sessionId));
         const modelId = String(params.modelId);
@@ -1201,6 +1539,7 @@ function runAgent() {
           modelId !== BASIC &&
           modelId !== ASSISTED &&
           modelId !== DEEP &&
+          modelId !== AGENT &&
           !modelId.startsWith("basic:")
         ) {
           throw Object.assign(new Error(`Unknown model ${modelId}`), { code: -32602 });
@@ -1232,7 +1571,12 @@ function runAgent() {
       log("ignored a line that is not JSON");
       return;
     }
-    if (message.method === undefined) return;
+    if (message.method === undefined) {
+      const resolve = pending.get(message.id);
+      pending.delete(message.id);
+      resolve?.(message.result);
+      return;
+    }
     if (message.id === undefined || message.id === null) {
       if (message.method === "session/cancel")
         sessions.get(String(message.params?.sessionId))?.controller?.abort();
@@ -1246,6 +1590,7 @@ function runAgent() {
   });
   input.on("close", () => {
     for (const session of sessions.values()) session.controller?.abort();
+    for (const resolve of pending.values()) resolve(undefined);
     if (reasonerDir) NodeFS.rmSync(reasonerDir, { recursive: true, force: true });
   });
 }
