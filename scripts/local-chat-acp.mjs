@@ -941,6 +941,8 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
 - write_file {"path": "...", "content": "..."}: create or replace a file (the user approves each one)
 - final {"text": "..."}: your answer to the user; ends the task
 Paths are relative to the folder. Use tool results only: never invent file contents or command output.
+For counts and sums, have a command compute them (grep -c, wc -l, awk); don't count by eye.
+Once a result answers your question, move on: never repeat a call that already worked.
 Finish with final as soon as the task is done, and say what you changed.`;
 const AGENT_REPLY_FORMAT = {
   type: "json_schema",
@@ -1104,7 +1106,7 @@ export async function runLocalAgent({
     { role: "system", content: AGENT_SYSTEM_PROMPT },
     { role: "user", content: `Folder: ${cwd}\n\nTask:\n${task}` },
   ];
-  let previous = "";
+  const calls = new Map();
   let unreadable = 0;
   for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
     if (signal?.aborted) return "";
@@ -1132,17 +1134,25 @@ export async function runLocalAgent({
     const id = `local-${step}-${NodeCrypto.randomUUID().slice(0, 6)}`;
     onToolCall?.(id, parsed.tool, parsed.args);
     const key = JSON.stringify(parsed);
-    let output = await runAgentTool(cwd, parsed.tool, parsed.args, () =>
-      approve(id, parsed.tool, parsed.args),
-    );
-    onToolResult?.(
-      id,
-      !output.startsWith("Error") && !output.startsWith("The user declined"),
-      output,
-    );
-    if (key === previous)
-      output = `You already made this exact call; use its result or do something else.\n${output}`;
-    previous = key;
+    const earlier = calls.get(key);
+    let output;
+    if (earlier && earlier.count >= 2) {
+      // Small models loop on one call; a third identical call is refused rather than run again.
+      output = `Not run: you already made this exact call ${earlier.count} times. Its result was:\n${earlier.output}\nUse it and take the next step, or finish with final.`;
+      onToolResult?.(id, false, "Skipped a repeated call.");
+    } else {
+      output = await runAgentTool(cwd, parsed.tool, parsed.args, () =>
+        approve(id, parsed.tool, parsed.args),
+      );
+      onToolResult?.(
+        id,
+        !output.startsWith("Error") && !output.startsWith("The user declined"),
+        output,
+      );
+      if (earlier)
+        output = `You already made this exact call; use its result or do something else.\n${output}`;
+    }
+    calls.set(key, { count: (earlier?.count ?? 0) + 1, output: earlier?.output ?? output });
     const left = AGENT_MAX_STEPS - step;
     const footer =
       left <= 1 ? "This was your last tool call. Reply now with final." : `(${left} steps left)`;
@@ -1151,6 +1161,13 @@ export async function runLocalAgent({
       { role: "user", content: `RESULT of ${parsed.tool}:\n${output}\n${footer}` },
     );
   }
+  // Out of steps: one last chance to report, so finished work isn't lost behind the limit.
+  messages.push({
+    role: "user",
+    content: "You are out of steps. Reply now with final: what you did and found.",
+  });
+  const last = signal?.aborted ? undefined : parseAgentStep(await complete(messages));
+  if (last?.tool === "final") return String(last.args.text ?? "").trim();
   return "The local model ran out of steps before finishing.";
 }
 

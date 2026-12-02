@@ -370,7 +370,7 @@ describe("local agent", () => {
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("asks for a final answer on the last step and stops at the limit", async () => {
+  it("refuses a looping call, asks for a final answer at the limit, then stops", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
     const model = scripted(
       Array.from({ length: 30 }, () => '{"tool":"list_dir","args":{"path":"."}}'),
@@ -382,9 +382,11 @@ describe("local agent", () => {
       approve: async () => true,
     });
     expect(answer).toBe("The local model ran out of steps before finishing.");
-    expect(model.seen).toHaveLength(20);
-    expect(model.seen.at(-1)).toContain("last tool call");
+    expect(model.seen).toHaveLength(21);
+    expect(model.seen.at(-2)).toContain("last tool call");
+    expect(model.seen.at(-1)).toContain("out of steps");
     expect(model.seen[2]).toContain("already made this exact call");
+    expect(model.seen[3]).toContain("Not run: you already made this exact call 2 times");
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 });
