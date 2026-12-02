@@ -182,6 +182,10 @@ the first message, with a 16k context, and the conversation is trimmed to fit.
    argument, and a name such as "Local chat". Add `LOCAL_MODEL_URL` or `LOCAL_MODEL` under
    environment overrides if LM Studio isn't on port 1111 or you use another model.
 
+Once it's added, hover any of your messages in another chat and select **Ask local model** (the
+laptop icon). Your words go into the composer unchanged, addressed to the local model, for you to
+send. Use it when another agent declines, hits a limit or fails. Attachments aren't carried over.
+
 The picker then offers:
 
 - **Gemma basic** answers directly. It's free and works offline.

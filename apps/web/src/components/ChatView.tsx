@@ -215,6 +215,7 @@ import { shortcutLabelForCommand } from "../keybindings";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
+import { buildAskLocalPrompt, findLocalModelEntry } from "./chat/askLocal.logic";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import {
@@ -1384,6 +1385,36 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
+  const localModelEntry = findLocalModelEntry(providerInstanceEntries);
+  const askLocal = useStableCallback((text: string) => {
+    if (!localModelEntry) return;
+    const store = useComposerDraftStore.getState();
+    const draft = store.getComposerDraft(composerDraftTarget)?.prompt.trim() ?? "";
+    const place = () => {
+      store.setPrompt(composerDraftTarget, buildAskLocalPrompt(localModelEntry.instanceId, text));
+      composerRef.current?.focusAtEnd();
+    };
+    if (draft.length === 0) {
+      place();
+      return;
+    }
+    const id = toastManager.add({
+      type: "info",
+      title: `Ask ${localModelEntry.displayName}?`,
+      description: "This replaces your draft with that message.",
+      actionProps: {
+        children: "Replace draft",
+        onClick: () => {
+          toastManager.close(id);
+          place();
+        },
+      },
+    });
+  });
+  const onAskLocal =
+    localModelEntry && localModelEntry.instanceId !== activeThreadModelInstanceId
+      ? askLocal
+      : undefined;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
@@ -3615,6 +3646,7 @@ export default function ChatView(props: ChatViewProps) {
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
                   failedRunRetry={failedRunRetry}
+                  onAskLocal={onAskLocal}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}

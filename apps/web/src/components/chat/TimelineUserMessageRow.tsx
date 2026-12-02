@@ -47,6 +47,7 @@ import {
   Redo2Icon,
   PencilIcon,
   LinkIcon,
+  LaptopIcon,
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
 import { FreshSessionRow, ModelSwitchRow } from "./V2LifecycleRow";
@@ -820,6 +821,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             variant="ghost"
           />
         )}
+        {!folded && plainText.trim() && <AskLocalButton text={plainText} />}
       </div>
     </div>
   );
@@ -1059,6 +1061,30 @@ function UserMessageIntentMarker({
             ? "Originally queued, then promoted to steer the active turn"
             : "Steered the active turn"}
       </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** The user takes their own words to their local model; Claude is not asked to pass them on. */
+function AskLocalButton({ text }: { text: string }) {
+  const ctx = use(TimelineRowCtx);
+  if (!ctx.onAskLocal) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => ctx.onAskLocal?.(text)}
+            aria-label="Ask local model"
+          />
+        }
+      >
+        <LaptopIcon className="size-3" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">Ask local model</TooltipPopup>
     </Tooltip>
   );
 }
