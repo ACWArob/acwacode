@@ -304,11 +304,11 @@ over the chat; tap outside it to close it. A hardware keyboard uses your usual s
 
 ### Notifications
 
-kotrai notifies you when a thread needs an approval or an answer, or fails. A usage limit isn't
-counted as a failure. For banners when runs finish too, turn on **Banners for finished runs** in
-**Settings → General → Notifications**.
+kotrai sends push and desktop notifications when a thread needs an approval or an answer, or
+fails. Finished chats appear quietly under **Finished** in **Updates**.
 
-- **Phone, iPad or another browser:** turn on **Push notifications** in the same place. It works
+- **Phone, iPad or another browser:** turn on **Push notifications** in
+  **Settings → General → Notifications**. It works
   with the page closed, needs the HTTPS address, and on iPhone and iPad only from the Home Screen
   app. Tap a notification to open its thread. Nothing is pushed for a thread you're looking at.
 - **Mac app:** choose a banner option under **Thread notifications**. Closing the window now hides

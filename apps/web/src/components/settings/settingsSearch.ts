@@ -739,12 +739,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification sound alert completion input approval desktop"],
   },
   {
-    id: "completion-banners",
-    title: "Banners for finished runs",
-    to: "/settings/general",
-    searchTerms: ["notification banner completion finished usage limit"],
-  },
-  {
     id: "push-notifications",
     title: "Push notifications",
     to: "/settings/general",

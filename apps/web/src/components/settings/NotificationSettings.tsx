@@ -86,24 +86,6 @@ export function NotificationSettings() {
   );
 }
 
-export function CompletionBannerSettings() {
-  const enabled = useScopedSettings((settings) => settings.completionBannersEnabled);
-  const updateSettings = useUpdateScopedSettings();
-  return (
-    <SettingsRow
-      {...searchableSetting("completion-banners")}
-      description="Also show a system banner when a run finishes or hits a usage limit."
-      control={
-        <Switch
-          checked={enabled}
-          onCheckedChange={(checked) => updateSettings({ completionBannersEnabled: checked })}
-          aria-label="Banners for finished runs"
-        />
-      }
-    />
-  );
-}
-
 export function PushNotificationSettings() {
   const { environments } = useEnvironments();
   const [enabled, setEnabled] = useState(false);

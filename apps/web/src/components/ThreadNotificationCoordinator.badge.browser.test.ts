@@ -280,7 +280,7 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
-it("presents completion notifications and sound as soon as the shell completes", async () => {
+it("keeps completions quiet with legacy completion banners enabled", async () => {
   await using app = setup();
   state.mode = "notifications-and-sound";
   app.start();
@@ -290,12 +290,12 @@ it("presents completion notifications and sound as soon as the shell completes",
       latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:00:01.000Z" },
     }),
   );
-  expect(TestNotification.sent.map((sent) => sent.title)).toEqual(["Thread completed"]);
-  expect(state.sound).toHaveBeenCalledWith("completion", expect.any(Function));
+  expect(TestNotification.sent).toEqual([]);
+  expect(state.sound).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
-  "presents one completion when a monitor ends with a final wake (disconnected: %s)",
+  "keeps completions quiet when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
     await using app = setup();
     using _timers = fakeTimers();
@@ -328,37 +328,37 @@ it.each([false, true])(
       "one",
       watching("turn", "completed", "2026-09-13T07:00:01.000Z", false, monitor),
     );
-    expect(titles()).toEqual(["Thread completed"]);
+    expect(titles()).toEqual([]);
 
     state.shells.set("one", watching("wake", "running", null, true, monitor));
     state.shells.set(
       "one",
       watching("wake", "completed", "2026-09-13T07:00:09.000Z", true, monitor),
     );
-    expect(titles()).toEqual(["Thread completed"]);
+    expect(titles()).toEqual([]);
 
     // The adapter drains the roster before the final wake starts.
     state.shells.set("one", watching("wake", "completed", "2026-09-13T07:00:09.000Z", true, []));
-    expect(titles()).toEqual(["Thread completed"]);
+    expect(titles()).toEqual([]);
     if (disconnect) {
       state.shells.set("one", {
         ...watching("wake", "completed", "2026-09-13T07:00:09.000Z", true, []),
         status: "cached",
       });
       vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
-      expect(titles()).toEqual(["Thread completed"]);
+      expect(titles()).toEqual([]);
     }
 
     state.shells.set("one", watching("final", "running", null, false, []));
     vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
     state.shells.set("one", watching("final", "completed", "2026-09-13T07:00:11.000Z", false, []));
-    expect(titles()).toEqual(["Thread completed", "Thread completed"]);
-    expect(state.sound).toHaveBeenCalledTimes(2);
+    expect(titles()).toEqual([]);
+    expect(state.sound).not.toHaveBeenCalled();
   },
 );
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
-  "notifies for offline completion and %s once across reconnects",
+  "notifies for offline %s once across reconnects",
   async (flag) => {
     await using app = setup();
     const asking = { id: "asking", hasPendingApprovals: true };
@@ -391,21 +391,19 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
 
     expect(TestNotification.sent.map(({ title }) => title)).toEqual([
       "Approval needed",
-      "Thread completed",
       flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
     ]);
     state.shells.set("one", { ...shell(completed, asking, offline, done), status: "cached" });
     state.shells.set("one", shell(completed, asking, offline, done));
     expect(TestNotification.sent.map(({ title }) => title)).toEqual([
       "Approval needed",
-      "Thread completed",
       flag === "hasPendingApprovals" ? "Approval needed" : "Input needed",
     ]);
   },
 );
 
 it.each([false, true])(
-  "does not replay a notified completion after reconnect (continued: %s)",
+  "keeps a completion quiet after reconnect (continued: %s)",
   async (continued) => {
     await using app = setup();
     app.start();
@@ -414,9 +412,9 @@ it.each([false, true])(
     });
     state.shells.set("one", completed);
     state.shells.set("one", { ...completed, status: "cached" });
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+    expect(TestNotification.sent.map(({ title }) => title)).toEqual([]);
     state.shells.set("one", continued ? shell() : completed);
-    expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+    expect(TestNotification.sent.map(({ title }) => title)).toEqual([]);
   },
 );
 
@@ -426,32 +424,25 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = true;
   focused = true;
   state.toast
-    .mockReturnValueOnce("one-completed")
     .mockReturnValueOnce("one-approval")
     .mockReturnValueOnce("one-other")
-    .mockReturnValueOnce("two-completed");
+    .mockReturnValueOnce("two-approval");
   state.shells.set("one", shell({}, { id: "other" }));
   app.start();
-  const completed = {
-    latestTurn: { turnId: "turn", state: "completed", completedAt: "2026-09-13T07:01:00Z" },
-  };
-  state.shells.set("one", shell(completed, { id: "other" }));
-  state.shells.set("one", shell({ ...completed, hasPendingApprovals: true }, { id: "other" }));
-  state.shells.set(
-    "one",
-    shell({ ...completed, hasPendingApprovals: true }, { ...completed, id: "other" }),
-  );
-  state.shells.set("two", shell(completed));
-  expect(state.toast).toHaveBeenCalledTimes(4);
+  const approval = { hasPendingApprovals: true };
+  state.shells.set("one", shell(approval, { id: "other" }));
+  state.shells.set("one", shell(approval, { ...approval, id: "other" }));
+  state.shells.set("two", shell(approval));
+  expect(state.toast).toHaveBeenCalledTimes(3);
 
   app.openThread("one", "thread");
-  expect(state.closeToast.mock.calls).toEqual([["one-completed"], ["one-approval"]]);
+  expect(state.closeToast.mock.calls).toEqual([["one-approval"]]);
 
   app.setEnvironmentIds(["one"]);
-  expect(state.closeToast.mock.calls.slice(2)).toEqual([["two-completed"]]);
+  expect(state.closeToast.mock.calls.slice(1)).toEqual([["two-approval"]]);
 
   state.mode = "off";
   state.inApp = false;
   app.changeSettings();
-  expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+  expect(state.closeToast.mock.calls.slice(2)).toEqual([["one-other"]]);
 });
