@@ -73,6 +73,8 @@ export type T3McpToolSummaryAction =
   | "note-sheet-add-page"
   | "note-sheet-read"
   | "note-sheet-delete-pages"
+  | "note-sheet-go-to-page"
+  | "note-sheet-replace-page"
   | "send-to-user";
 
 export interface T3McpToolDefinition {
@@ -373,6 +375,14 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   note_sheet_delete_pages: tool(
     ["Delete", "Deleting", "Deleted", "note sheet pages"],
     "note-sheet-delete-pages",
+  ),
+  note_sheet_go_to_page: tool(
+    ["Turn", "Turning", "Turned", "the note sheet page"],
+    "note-sheet-go-to-page",
+  ),
+  note_sheet_replace_page: tool(
+    ["Rewrite", "Rewriting", "Rewrote", "a note sheet page"],
+    "note-sheet-replace-page",
   ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };

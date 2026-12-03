@@ -19,7 +19,12 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 export const NOTE_SHEET_ADD_PAGE_TOOL_NAME = "note_sheet_add_page";
-const NOTE_SHEET_DELETE_PAGES_TOOL_NAME = "note_sheet_delete_pages";
+/** Tools whose result carries the sheet revision they left. */
+const NOTE_SHEET_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  NOTE_SHEET_ADD_PAGE_TOOL_NAME,
+  "note_sheet_delete_pages",
+  "note_sheet_replace_page",
+]);
 
 /** Pages `note_sheet_add_page` appended to a thread's note sheet. */
 export interface NoteSheetPagesReference {
@@ -234,15 +239,13 @@ export function htmlRenderFromToolItem(item: {
   return output?.isError ? undefined : output?.htmlRender;
 }
 
-/** The sheet revision a completed `note_sheet_add_page` or `note_sheet_delete_pages` call left. */
+/** The sheet revision a completed call that changed the note sheet left. */
 export function noteSheetPagesFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): NoteSheetPagesReference | undefined {
   const toolId = resolveT3McpToolId(item.toolName);
-  if (toolId !== NOTE_SHEET_ADD_PAGE_TOOL_NAME && toolId !== NOTE_SHEET_DELETE_PAGES_TOOL_NAME) {
-    return undefined;
-  }
+  if (toolId === null || !NOTE_SHEET_WRITE_TOOL_NAMES.has(toolId)) return undefined;
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.noteSheetPages;
 }

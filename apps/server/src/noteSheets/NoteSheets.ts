@@ -36,12 +36,14 @@ import * as ServerConfig from "../config.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
+import * as RemoteUiCommands from "./RemoteUiCommands.ts";
 import {
   appendToSheet,
   deletePagesFromSheet,
   emptyStoredSheet,
   type NoteSheetSummary,
   parseStoredSheet,
+  replacePageInSheet,
   summarizeSheet,
 } from "./noteSheetDocument.ts";
 
@@ -160,6 +162,26 @@ export class NoteSheets extends Context.Service<
       },
       NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
     >;
+    /**
+     * Rewrites one page's agent content, keeping the user's, makes it current and bumps the
+     * revision, so an open client reloads.
+     */
+    readonly replacePage: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndex: number;
+      readonly page: NotePageJson;
+    }) => Effect.Effect<
+      { readonly revision: number },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetFullError | NoteSheetStorageError
+    >;
+    /** Asks every device with the thread's sheet to turn to a 0-based page; stores nothing. */
+    readonly showPage: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndex: number;
+    }) => Effect.Effect<
+      { readonly pageCount: number },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
+    >;
     /** What is on each page without images: titles, typed text, and stroke counts. */
     readonly summarize: (input: {
       readonly threadId: ThreadId;
@@ -174,6 +196,7 @@ const make = Effect.gen(function* () {
   const threads = yield* ThreadManagementService.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const workspaceFiles = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+  const remoteUi = yield* RemoteUiCommands.RemoteUiCommands;
   // One writer at a time keeps the revision check and the write together.
   const writeLock = yield* Semaphore.make(1);
 
@@ -347,6 +370,36 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const replacePage: NoteSheets["Service"]["replacePage"] = Effect.fn("NoteSheets.replacePage")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          if (Option.isNone(stored)) {
+            return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
+          }
+          const sheet = parseStoredSheet(stored.value.document);
+          if (sheet === null) {
+            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+          }
+          const outcome = replacePageInSheet(sheet, input.pageIndex, input.page);
+          if (outcome._tag === "OutOfRange") {
+            return yield* new NoteSheetPageRangeError({
+              threadId: input.threadId,
+              pageCount: outcome.pageCount,
+            });
+          }
+          if (outcome._tag === "Full") {
+            return yield* new NoteSheetFullError({ threadId: input.threadId, limit: "size" });
+          }
+          const revision = stored.value.revision + 1;
+          yield* writeStored(input.threadId, revision, outcome.document);
+          return { revision };
+        }),
+      );
+    },
+  );
+
   const summarize: NoteSheets["Service"]["summarize"] = Effect.fn("NoteSheets.summarize")(
     function* (input) {
       const stored = yield* readStored(input.threadId);
@@ -354,6 +407,26 @@ const make = Effect.gen(function* () {
       const sheet = parseStoredSheet(stored.value.document);
       if (sheet === null) return yield* new NoteSheetMalformedError({ threadId: input.threadId });
       return summarizeSheet(sheet);
+    },
+  );
+
+  const showPage: NoteSheets["Service"]["showPage"] = Effect.fn("NoteSheets.showPage")(
+    function* (input) {
+      const { pageCount } = yield* summarize({ threadId: input.threadId });
+      if (!Number.isSafeInteger(input.pageIndex) || input.pageIndex < 0) {
+        return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount });
+      }
+      if (input.pageIndex >= pageCount) {
+        return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount });
+      }
+      yield* remoteUi.publish({
+        threadId: input.threadId,
+        command: "go-to-page",
+        pageIndex: input.pageIndex,
+        originClientId: "server",
+        issuedAt: DateTime.toEpochMillis(yield* DateTime.now),
+      });
+      return { pageCount };
     },
   );
 
@@ -415,7 +488,17 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return NoteSheets.of({ get, listRecent, save, savePdf, appendPages, deletePages, summarize });
+  return NoteSheets.of({
+    get,
+    listRecent,
+    save,
+    savePdf,
+    appendPages,
+    deletePages,
+    replacePage,
+    showPage,
+    summarize,
+  });
 });
 
 export const layer = Layer.effect(NoteSheets, make);

@@ -263,7 +263,11 @@ export function useNoteSheetSync(options: {
   readonly onRemoteDocument: (document: string) => void;
   /** Writes and returns a local save that is still deferred; undefined when none is. */
   readonly takePendingDocument: () => string | null | undefined;
-}): { readonly status: NoteSheetSyncStatus; readonly loadSettled: boolean } {
+}): {
+  readonly status: NoteSheetSyncStatus;
+  readonly loadSettled: boolean;
+  readonly reload: () => void;
+} {
   const { threadKey, serialized } = options;
   const { environmentId, threadId } = options.threadRef;
   const registry = useContext(RegistryContext);
@@ -319,6 +323,7 @@ export function useNoteSheetSync(options: {
   return {
     status: canSync ? status : "no-permission",
     loadSettled: !canSync || firstLoadDone,
+    reload: () => engineRef.current?.reload(),
   };
 }
 

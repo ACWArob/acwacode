@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   clearNoteSheetJump,
+  noteSheetJumpStep,
   noteSheetPagesLabel,
   readNoteSheetJump,
   requestNoteSheetJump,
@@ -15,6 +16,17 @@ describe("noteSheetPagesLabel", () => {
     [{ firstPageIndex: 9, pageCount: 3 }, "Pages 10–12"],
   ])("%o → %s", (pages, label) => {
     expect(noteSheetPagesLabel(pages)).toBe(label);
+  });
+});
+
+describe("noteSheetJumpStep", () => {
+  it.each([
+    ["shows a page the sheet has", { pageIndex: 1 }, 100, "show"],
+    ["waits for a chip's page", { pageIndex: 3 }, 100, "wait"],
+    ["fetches a remote turn's missing page", { pageIndex: 3, expiresAt: 200 }, 100, "fetch"],
+    ["drops a remote turn that came too late", { pageIndex: 1, expiresAt: 200 }, 201, "drop"],
+  ] as const)("%s", (_name, request, now, step) => {
+    expect(noteSheetJumpStep({ revision: 0, ...request }, 3, now)).toBe(step);
   });
 });
 

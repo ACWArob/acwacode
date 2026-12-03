@@ -14,6 +14,20 @@ export function noteSheetPagesLabel(
 export interface NoteSheetJumpRequest {
   readonly pageIndex: number;
   readonly revision: number;
+  /** Epoch ms after which an unshown request is dropped; unset waits for the page. */
+  readonly expiresAt?: number;
+}
+
+/** What a sheet holding `pageCount` pages does with a request. */
+export function noteSheetJumpStep(
+  request: NoteSheetJumpRequest,
+  pageCount: number,
+  now: number,
+): "show" | "wait" | "fetch" | "drop" {
+  if (request.expiresAt !== undefined && now > request.expiresAt) return "drop";
+  if (request.pageIndex < pageCount) return "show";
+  // A remote turn names a page the server has, so a copy without it is behind.
+  return request.expiresAt === undefined ? "wait" : "fetch";
 }
 
 const requests = new Map<string, NoteSheetJumpRequest>();

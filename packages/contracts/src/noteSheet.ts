@@ -148,12 +148,15 @@ export const RemoteUiCommandKind = Schema.Literals([
   "save-pdf",
   "open-notes",
   "close-notes",
+  "go-to-page",
 ]);
 export type RemoteUiCommandKind = typeof RemoteUiCommandKind.Type;
 
 export const RemoteUiCommand = Schema.Struct({
   threadId: ThreadId,
   command: RemoteUiCommandKind,
+  /** The 0-based page "go-to-page" turns to. */
+  pageIndex: Schema.optionalKey(NonNegativeInt),
   /** The sending client tab, which never receives its own command back. */
   originClientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   /** Epoch milliseconds on the sender; receivers drop stale commands. */

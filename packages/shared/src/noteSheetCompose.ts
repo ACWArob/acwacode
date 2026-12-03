@@ -24,7 +24,7 @@ const NOTE_COMPOSE_MAX_SHAPES = 40;
 const NOTE_COMPOSE_MAX_POINTS = 200;
 const NOTE_COMPOSE_MAX_LABEL = 80;
 const NOTE_COMPOSE_MAX_OUTPUT_PAGES = 12;
-const MAX_PAGE_ITEMS = 200;
+export const NOTE_SHEET_MAX_PAGE_ITEMS = 200;
 
 type NoteTextStyle = "heading" | "body" | "step" | "note";
 type NoteSpaceHeight = "small" | "medium" | "large";
@@ -707,10 +707,10 @@ export function composeNotePage(
     }
   }
 
-  if (pages.some((entry) => entry.i.length > MAX_PAGE_ITEMS)) {
+  if (pages.some((entry) => entry.i.length > NOTE_SHEET_MAX_PAGE_ITEMS)) {
     return {
       ok: false,
-      problem: `A page would hold over ${MAX_PAGE_ITEMS} text boxes; use fewer table cells or labels.`,
+      problem: `A page would hold over ${NOTE_SHEET_MAX_PAGE_ITEMS} text boxes; use fewer table cells or labels.`,
     };
   }
   return { ok: true, pages };

@@ -18,6 +18,11 @@ export function registerNoteSheetCommands(
   };
 }
 
+/** True while the thread's sheet is mounted here. */
+export function isNoteSheetOpen(threadKey: string): boolean {
+  return handlersByThread.has(threadKey);
+}
+
 /** Runs the command on the thread's open sheet; false when no sheet is open or it lacks the command. */
 export function runNoteSheetCommand(threadKey: string, command: NoteSheetCommand): boolean {
   const handler = handlersByThread.get(threadKey)?.[command];

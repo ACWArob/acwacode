@@ -19,6 +19,7 @@ import { toastManager } from "../ui/toast";
 import {
   addItems,
   addPage,
+  adoptUnderTextBox,
   openBlankPage,
   pageHasContent,
   addPdfPages,
@@ -125,6 +126,7 @@ import {
 import { undoPageMove, sameStripEntries, stripEntries, thumbnailKey } from "./notePageStrip.logic";
 import {
   clearNoteSheetJump,
+  noteSheetJumpStep,
   type NoteSheetJumpRequest,
   useNoteSheetJump,
   takeNoteSheetBlankPage,
@@ -1078,8 +1080,13 @@ export function NoteSheetPanel(props: {
       const remote = parseSheet(document);
       if (!remote) return;
       abandonGesture();
+      const edit = editingRef.current;
+      const adopted = edit
+        ? adoptUnderTextBox(sheetRef.current, remote, edit, textareaRef.current?.value ?? edit.text)
+        : { sheet: remote, close: false };
+      if (adopted.close) setEditing(null);
       // Adopted verbatim (parseSheet clamps the page) so the next save matches and is not re-pushed.
-      commit(remote, true);
+      commit(adopted.sheet, true);
     },
   });
 
@@ -1921,15 +1928,23 @@ export function NoteSheetPanel(props: {
     attach([sheet().current], 0, studyPrompt(action, onPaper), { send: true });
 
   const jump = useNoteSheetJump(threadKey);
-  const applyJump = useEffectEvent((request: NoteSheetJumpRequest) => {
-    if (sheetRef.current.pages.length <= request.pageIndex) return;
+  const applyJump = useEffectEvent((request: NoteSheetJumpRequest, pageCount: number) => {
+    const step = noteSheetJumpStep(request, pageCount, Date.now());
+    if (step === "drop") clearNoteSheetJump(threadKey, request);
+    if (step === "fetch") sync.reload();
+    if (step !== "show") return;
+    // A remote turn can land under a stroke or text box, which must not follow to the new page.
+    if (request.pageIndex !== sheetRef.current.current) {
+      abandonGesture();
+      finishEditing();
+    }
     commit(goToPage(sheetRef.current, request.pageIndex), true);
     clearNoteSheetJump(threadKey, request);
   });
   const pageCount = view.count;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the chat chip's page request, held outside React until this sheet has that page (re-checked when pages arrive)
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies a page request, held outside React until this sheet has that page (re-checked when pages arrive)
   useEffect(() => {
-    if (jump !== null && pageCount > jump.pageIndex) applyJump(jump);
+    if (jump !== null) applyJump(jump, pageCount);
   }, [jump, pageCount]);
 
   const wantsBlankPage = useNoteSheetBlankPageRequest(threadKey);

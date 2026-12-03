@@ -484,6 +484,12 @@ export function summarizeT3ToolCalls(
     case "note-sheet-delete-pages":
       label = phrase("Deleted", "delete", `note sheet pages ${times}`);
       break;
+    case "note-sheet-go-to-page":
+      label = phrase("Turned", "turn", `the note sheet page ${times}`);
+      break;
+    case "note-sheet-replace-page":
+      label = phrase("Rewrote", "rewrite", `note sheet pages ${times}`);
+      break;
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;

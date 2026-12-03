@@ -191,6 +191,30 @@ export function updateCurrentPage(
   };
 }
 
+/**
+ * Adopts another copy of the sheet while a text box is open. `close` is set when the box can no
+ * longer stay where it was; what was typed in it then goes to the page it was opened on.
+ */
+export function adoptUnderTextBox(
+  before: NoteSheet,
+  incoming: NoteSheet,
+  edit: NoteTextItem,
+  typed: string,
+): { readonly sheet: NoteSheet; readonly close: boolean } {
+  const holds = (sheet: NoteSheet) =>
+    sheet.pages[before.current]?.items.some((item) => item.id === edit.id) ?? false;
+  const close = incoming.current !== before.current || (holds(before) && !holds(incoming));
+  if (!close || typed === edit.text) return { sheet: incoming, close };
+  const at = Math.min(before.current, incoming.pages.length - 1);
+  const page = incoming.pages[at]!;
+  const items = upsertTextItem(page.items, { ...edit, text: typed, author: "me" });
+  if (items === page.items) return { sheet: incoming, close };
+  const pages = incoming.pages.map((entry, index) =>
+    index === at ? editItems(entry, items) : entry,
+  );
+  return { sheet: { ...incoming, pages }, close };
+}
+
 export function goToPage(sheet: NoteSheet, index: number): NoteSheet {
   const current = Math.max(0, Math.min(sheet.pages.length - 1, index));
   return current === sheet.current ? sheet : { ...sheet, current };
@@ -600,9 +624,11 @@ export function upsertTextItem(items: PageItems, item: NoteTextItem): PageItems 
   const index = items.findIndex((entry) => entry.id === item.id);
   const text = item.text.slice(0, MAX_TEXT_CHARS);
   if (text.trim() === "") return index < 0 ? items : items.filter((_, k) => k !== index);
-  const next = { ...item, text };
-  if (index < 0) return addItems(items, [next]);
+  if (index < 0) return addItems(items, [{ ...item, text }]);
   const old = items[index]!;
+  // Typing in an agent's box makes it the user's, so a page rewrite cannot erase their words.
+  const typedIn = old.kind === "text" && old.text !== text;
+  const next: NoteTextItem = { ...item, text, author: typedIn ? "me" : item.author };
   if (old.kind === "text" && old.text === text && old.x === next.x && old.y === next.y) {
     if (old.width === next.width && old.size === next.size && old.color === next.color) {
       return items;

@@ -17,7 +17,8 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect } from "react";
 
 import { openNoteSheet } from "../components/chat/ComposerNotesButton";
-import { runNoteSheetCommand } from "../components/notes/noteSheetCommands";
+import { requestNoteSheetJump } from "../components/chat/noteSheetJump";
+import { isNoteSheetOpen, runNoteSheetCommand } from "../components/notes/noteSheetCommands";
 import { toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { rightPanelHostRef, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -44,7 +45,7 @@ const commandStream = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomR
 const visibleThreads = new Map<string, number>();
 
 const isSheetCommand = (command: RemoteUiCommandKind) =>
-  command !== "open-notes" && command !== "close-notes";
+  command !== "open-notes" && command !== "close-notes" && command !== "go-to-page";
 
 function notesOpen(threadRef: ScopedThreadRef): boolean {
   return (
@@ -67,8 +68,18 @@ function receive(environmentId: EnvironmentId, received: RemoteUiCommand): void 
     ageMs: Date.now() - received.issuedAt,
     sameThreadVisible: visibleThreads.has(threadKey),
   });
+  let title = `${remoteUiCommandFeedback(command)} (from another device)`;
   switch (action) {
     case "run-locally":
+      if (command === "go-to-page") {
+        const { pageIndex } = received;
+        if (pageIndex === undefined || !isNoteSheetOpen(threadKey)) return;
+        // A copy that is behind gets a short while to fetch the page; the revision is unused.
+        const expiresAt = Date.now() + 10_000;
+        requestNoteSheetJump(threadKey, { pageIndex, revision: 0, expiresAt });
+        title = `Turned to page ${pageIndex + 1}`;
+        break;
+      }
       // Open notes in the store do not mean a mounted sheet; only a mounted one runs it.
       if (!isSheetCommand(command) || !runNoteSheetCommand(threadKey, command)) return;
       break;
@@ -81,11 +92,7 @@ function receive(environmentId: EnvironmentId, received: RemoteUiCommand): void 
     default:
       return;
   }
-  toastManager.add({
-    type: "info",
-    title: `${remoteUiCommandFeedback(command)} (from another device)`,
-    timeout: 1_500,
-  });
+  toastManager.add({ type: "info", title, timeout: 1_500 });
 }
 
 const commandSyncAtom = Atom.family((environmentId: EnvironmentId) => {

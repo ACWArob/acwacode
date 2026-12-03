@@ -9,6 +9,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import { composeNotePage, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
 
 import * as ServerConfig from "../config.ts";
@@ -16,6 +17,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as NoteSheets from "./NoteSheets.ts";
+import * as RemoteUiCommands from "./RemoteUiCommands.ts";
 
 const WORKTREE_THREAD = ThreadId.make("thread-worktree");
 const PROJECT_THREAD = ThreadId.make("thread-project");
@@ -29,6 +31,7 @@ const PDF_BASE64 = PDF_BYTES.toString("base64");
 const setup = () => {
   const writes: Array<{ cwd: string; relativePath: string; contents: string | Uint8Array }> = [];
   const layer = NoteSheets.layer.pipe(
+    Layer.provideMerge(RemoteUiCommands.layer),
     Layer.provide(
       Layer.mock(ThreadManagementService.ThreadManagementService)({
         getThreadShell: (threadId) =>
@@ -343,6 +346,70 @@ describe("NoteSheets", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+
+  it.effect("rewrites a page's agent content and keeps the user's own", () => {
+    const { layer } = setup();
+    const userInk = { t: "p", c: "#111827", w: 2, d: [1, 2, 0.5, 3, 4, 0.5] };
+    const userText = { k: "t", id: "mine", x: 9, y: 9, w: 200, text: "my note", z: 28, a: "m" };
+    const image = {
+      k: "i",
+      id: "photo",
+      x: 0,
+      y: 0,
+      w: 10,
+      h: 10,
+      src: "data:image/png;base64,AA",
+    };
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const [first] = agentPages("Old");
+      const mixed = { ...first!, s: [...first!.s, userInk], i: [...first!.i, userText, image] };
+      yield* sheets.save({
+        threadId: WORKTREE_THREAD,
+        document: JSON.stringify({ v: 1, current: 1, paper: "grid", pages: [mixed, []] }),
+        baseRevision: 0,
+      });
+      const [next] = agentPages("New");
+      expect(
+        yield* sheets.replacePage({ threadId: WORKTREE_THREAD, pageIndex: 0, page: next! }),
+      ).toEqual({ revision: 2 });
+      const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+      expect(stored.current).toBe(0);
+      expect(stored.pages).toHaveLength(2);
+      expect(stored.pages[0].n).toBe("New 1");
+      expect(stored.pages[0].s).toEqual([...next!.s, userInk]);
+      expect(stored.pages[0].i).toEqual([...next!.i, userText, image]);
+      const error = yield* sheets
+        .replacePage({ threadId: WORKTREE_THREAD, pageIndex: 2, page: next! })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 2 });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("asks open sheets to turn to a page that exists, without changing the sheet", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const commands = yield* RemoteUiCommands.RemoteUiCommands;
+      const ipad = yield* Stream.toPull(yield* commands.subscribe({ clientId: "ipad" }));
+      yield* sheets.appendPages({
+        threadId: WORKTREE_THREAD,
+        pages: agentPages("P", 3),
+        focus: true,
+      });
+      expect(yield* sheets.showPage({ threadId: WORKTREE_THREAD, pageIndex: 2 })).toEqual({
+        pageCount: 3,
+      });
+      const error = yield* sheets
+        .showPage({ threadId: WORKTREE_THREAD, pageIndex: 3 })
+        .pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 3 });
+      expect((yield* ipad).map(({ command, pageIndex }) => ({ command, pageIndex }))).toEqual([
+        { command: "go-to-page", pageIndex: 2 },
+      ]);
+      expect((yield* sheets.get({ threadId: WORKTREE_THREAD })).revision).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
 
   it.effect("refuses pages past the page cap without changing the sheet", () => {
     const { layer } = setup();

@@ -1,4 +1,6 @@
 import {
+  NOTE_SHEET_AGENT_INK,
+  NOTE_SHEET_MAX_PAGE_ITEMS,
   NOTE_SHEET_MAX_PAGES,
   NOTE_SHEET_MAX_STORED_CHARS,
   NOTE_SHEET_STORAGE_VERSION,
@@ -118,6 +120,50 @@ export function deletePagesFromSheet(
     pageCount: pages.length,
     current,
   };
+}
+
+type ReplaceOutcome =
+  | { readonly _tag: "Replaced"; readonly document: string }
+  | { readonly _tag: "OutOfRange"; readonly pageCount: number }
+  | { readonly _tag: "Full" };
+
+const isAgentStroke = (stroke: unknown) => isRecord(stroke) && stroke.c === NOTE_SHEET_AGENT_INK;
+const isAgentItem = (item: unknown) => isRecord(item) && item.a === "a";
+
+/**
+ * Swaps one page's agent ink and agent text for `page`'s, keeping the user's handwriting, text,
+ * images and PDF background on top, and makes that page current.
+ */
+export function replacePageInSheet(
+  sheet: StoredSheet,
+  pageIndex: number,
+  page: NotePageJson,
+): ReplaceOutcome {
+  const old = sheet.pages[pageIndex];
+  if (old === undefined) return { _tag: "OutOfRange", pageCount: sheet.pages.length };
+  const record = isRecord(old) ? old : {};
+  const strokes: ReadonlyArray<unknown> = Array.isArray(old)
+    ? old
+    : Array.isArray(record.s)
+      ? record.s
+      : [];
+  const items: ReadonlyArray<unknown> = Array.isArray(record.i) ? record.i : [];
+  const merged = [...page.i, ...items.filter((item) => !isAgentItem(item))];
+  if (merged.length > NOTE_SHEET_MAX_PAGE_ITEMS) return { _tag: "Full" };
+  const replaced = {
+    ...record,
+    s: [...page.s, ...strokes.filter((stroke) => !isAgentStroke(stroke))],
+    i: merged,
+    n: page.n,
+  };
+  const document = JSON.stringify({
+    ...sheet,
+    current: pageIndex,
+    pages: sheet.pages.map((entry, index) => (index === pageIndex ? replaced : entry)),
+  });
+  return document.length > NOTE_SHEET_MAX_STORED_CHARS
+    ? { _tag: "Full" }
+    : { _tag: "Replaced", document };
 }
 
 interface NoteSheetPageSummary {

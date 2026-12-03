@@ -717,7 +717,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
   ReplayMarkers.layer,
-  NoteSheets.layer,
+  NoteSheets.layer.pipe(Layer.provide(RemoteUiCommands.layer)),
   RemoteUiCommands.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(

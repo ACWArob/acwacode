@@ -169,8 +169,68 @@ const NoteSheetDeletePagesTool = Tool.make("note_sheet_delete_pages", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const SheetPageIndex = Schema.Int.annotate({ description: "0-based, from note_sheet_read." });
+
+// A view change on the user's devices: it stores nothing, so every sandbox mode may use it.
+const NoteSheetGoToPageTool = Tool.make("note_sheet_go_to_page", {
+  description:
+    "Turn the user's note sheet for this thread to a page, on all their devices showing it. Use when they ask to go to, show or open a page of their sheet.",
+  parameters: Schema.Struct({ pageIndex: SheetPageIndex }),
+  success: Schema.Struct({ message: Schema.String }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    NoteSheets.NoteSheets,
+  ],
+})
+  .annotate(Tool.Title, "Turn the note sheet to a page")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+// Like add_page it changes only the caller's thread's note sheet, never its workspace.
+const NoteSheetReplacePageTool = Tool.make("note_sheet_replace_page", {
+  description:
+    "Rewrite the agent-written content of one page of the user's note sheet, in place. Their handwriting, typed text, images and PDF page stay. Use when they ask to redo, fix or update a page. Takes blocks as note_sheet_add_page does, and they must fit one page. Call note_sheet_read first.",
+  parameters: Schema.Struct({
+    pageIndex: SheetPageIndex,
+    title: Schema.String,
+    blocks: Schema.Array(Block),
+  }),
+  success: Schema.Struct({
+    // Same shape as add_page's, so open clients reload the sheet.
+    noteSheetPages: Schema.Struct({
+      threadId: Schema.String,
+      firstPageIndex: Schema.Int,
+      pageCount: Schema.Int,
+      revision: Schema.Int,
+    }),
+    message: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    SecureRandom.SecureRandom,
+    ThreadManagementService.ThreadManagementService,
+    NoteSheets.NoteSheets,
+  ],
+})
+  .annotate(Tool.Title, "Rewrite a note sheet page")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const NoteSheetToolkit = Toolkit.make(
   NoteSheetAddPageTool,
   NoteSheetReadTool,
   NoteSheetDeletePagesTool,
+  NoteSheetGoToPageTool,
+  NoteSheetReplacePageTool,
 );

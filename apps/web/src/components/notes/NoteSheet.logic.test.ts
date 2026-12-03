@@ -4,6 +4,7 @@ import {
   addItems,
   addPage,
   addPdfPages,
+  adoptUnderTextBox,
   appendPage,
   buildJpegPdf,
   clearPage,
@@ -524,6 +525,29 @@ describe("items", () => {
     const fraction = textItemHeight({ ...wide, text: "$f(n) = \\frac{n}{2}$" }, measure);
     expect(fraction).toBeGreaterThan(plain);
     expect(textItemHeight({ ...box, text: "$$\\sum_{i=1}^{n} i$$" })).toBeGreaterThan(2 * 13);
+  });
+
+  it("keeps typing in an agent box, and under a sheet replaced beneath an open box", () => {
+    const agent = text("a", { author: "agent" });
+    expect(upsertTextItem([agent], { ...agent, text: "mine" })[0]).toMatchObject({ author: "me" });
+    const sheet = (current: number, ...ids: ReadonlyArray<ReadonlyArray<string>>) => ({
+      ...emptySheet(),
+      current,
+      pages: ids.map((page) => ({ ...pageOf(), items: page.map((id) => text(id)) })),
+    });
+    const before = sheet(1, [], ["a"]);
+    const turned = adoptUnderTextBox(before, sheet(0, ["new"], ["a"]), text("a"), "typed");
+    expect(turned.close).toBe(true);
+    expect(turned.sheet.pages[1]!.items).toMatchObject([{ id: "a", text: "typed" }]);
+    expect(turned.sheet.pages[0]!.items).toHaveLength(1);
+    const rewritten = adoptUnderTextBox(before, sheet(1, [], ["new"]), text("a"), "hello");
+    expect(rewritten).toMatchObject({ close: true });
+    expect(rewritten.sheet.pages[1]!.items.map((item) => item.id)).toEqual(["new"]);
+    const same = sheet(1, [], ["a", "new"]);
+    expect(adoptUnderTextBox(before, same, text("a"), "typed")).toEqual({
+      sheet: same,
+      close: false,
+    });
   });
 
   it("upserts text items by id and removes blank ones", () => {

@@ -46,6 +46,11 @@ describe("decideRemoteUiCommand", () => {
     ["received with the sheet runs it", { origin: "remote", hasLocalSheet: true }, "run-locally"],
     ["received without a sheet is ignored", { origin: "remote" }, "ignore"],
     [
+      "received page turn runs on an open sheet",
+      { origin: "remote", command: "go-to-page", hasLocalSheet: true },
+      "run-locally",
+    ],
+    [
       "received too late is ignored",
       { origin: "remote", hasLocalSheet: true, ageMs: REMOTE_UI_COMMAND_MAX_AGE_MS + 1 },
       "ignore",
