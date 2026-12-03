@@ -2220,6 +2220,21 @@ export const layerWsRpc = (
                     })
                     .pipe(
                       Effect.andThen(
+                        input.initialMessage === undefined
+                          ? Effect.succeed(null)
+                          : CouncilMode.toolModelFor(
+                              input.modelSelection,
+                              input.initialMessage.text,
+                              input.initialMessage.attachments,
+                            ).pipe(
+                              Effect.provideService(
+                                ProviderRegistry.ProviderRegistry,
+                                providerRegistry,
+                              ),
+                              Effect.provide(FetchHttpClient.layer),
+                            ),
+                      ),
+                      Effect.flatMap((toolModel) =>
                         ThreadMessageIntake.launchThread({
                           commandId: input.commandId,
                           ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -2231,7 +2246,7 @@ export const layerWsRpc = (
                           ...(input.generateTitle === undefined
                             ? {}
                             : { generateTitle: input.generateTitle }),
-                          modelSelection: input.modelSelection,
+                          modelSelection: toolModel ?? input.modelSelection,
                           runtimeMode: input.runtimeMode,
                           interactionMode: input.interactionMode,
                           workspaceStrategy: input.workspaceStrategy,

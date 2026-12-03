@@ -291,6 +291,10 @@
       "types": "./src/localHandoff.ts",
       "import": "./src/localHandoff.ts"
     },
+    "./actionRequest": {
+      "types": "./src/actionRequest.ts",
+      "import": "./src/actionRequest.ts"
+    },
     "./composerTrigger": {
       "types": "./src/composerTrigger.ts",
       "import": "./src/composerTrigger.ts"

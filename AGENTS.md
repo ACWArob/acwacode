@@ -220,3 +220,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-03 — Arrow shortcuts in a full-screen dialog did nothing from a window listener — Base UI's dialog popup stops arrow-key propagation; listen in the capture phase.
 - 2026-12-03 — On phones, tapping a button beside a focused textarea did nothing in a bottom-anchored layout — blur brings the tab bar back and moves the button before the click; prevent default on its mousedown.
 - 2026-12-03 — A new settings patch key with no matching setting saved nowhere on web — add patch-only keys to `SERVER_SETTINGS_KEYS` in `useSettings.ts`, or they route to client settings.
+- 2026-12-03 — Action requests reached chat-only local models because only `message.dispatch` was rerouted and new chats go through `launchThread` — apply send-time routing to both paths.

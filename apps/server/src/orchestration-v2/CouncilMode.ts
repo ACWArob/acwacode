@@ -6,6 +6,7 @@ import {
   type OrchestrationV2Command,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { isActionRequest } from "@t3tools/shared/actionRequest";
 import {
   handoffTask,
   readHandoffPhrase,
@@ -16,6 +17,7 @@ import { Effect } from "effect";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { classifyHandoff } from "../textGeneration/handoffClassifier.ts";
+import { localGemmaReady } from "../textGeneration/localGemma.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
@@ -181,6 +183,29 @@ function localAgent(providers: ReadonlyArray<ServerProvider>): ModelSelection | 
   return provider ? { instanceId: provider.instanceId, model: LOCAL_AGENT_MODEL } : null;
 }
 
+// The local chat agent's models that only talk; they cannot run or change anything.
+const CHAT_ONLY_MODEL = /^(gemma-basic|gemma-assisted|qwen-deep|basic:.+)$/;
+
+/**
+ * The tool-using model a message should go to instead of `selection`, or null to leave it: the
+ * local agent while LM Studio answers, otherwise Claude Sonnet.
+ */
+export const toolModelFor = Effect.fn("CouncilMode.toolModelFor")(function* (
+  selection: ModelSelection,
+  text: string,
+  attachments: ReadonlyArray<{ readonly type: string }> = [],
+) {
+  if (!CHAT_ONLY_MODEL.test(selection.model) || !isActionRequest(text)) return null;
+  const registry = yield* ProviderRegistry.ProviderRegistry;
+  const providers = yield* registry.getProviders;
+  const local = localAgent(providers);
+  // The local agent reads text only, so a picture goes to Sonnet.
+  const hasImage = attachments.some((attachment) => attachment.type === "image");
+  if (!hasImage && local !== null && (yield* localGemmaReady)) return local;
+  const sonnet = seatSelection(providers, { driver: "claudeAgent", model: /sonnet/i }, 100);
+  return sonnet !== null && /sonnet/i.test(sonnet.model) ? sonnet : local;
+});
+
 /** The message rewritten for the local agent, or null when it is not a hand-off. */
 const planHandoff = Effect.fn("CouncilMode.planHandoff")(function* (
   command: MessageDispatch,
@@ -279,25 +304,31 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
     rowLimit: 400,
   });
   const providers = yield* registry.getProviders;
-  const previous = modelBeforeHandoff(command, projection);
-  if (previous !== null) {
-    return {
-      type: "reroute",
-      command: { ...command, modelSelection: previous },
-    } satisfies CouncilPlan;
-  }
-  if (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)) {
-    // Clients without a picker would keep sending to the open model; hand the thread back.
-    const lead = seatSelection(providers, COUNCIL_SEATS[2], 100);
-    if (lead) {
+  // Clients without a picker would keep sending to a one-off model; hand the thread back.
+  const back =
+    modelBeforeHandoff(command, projection) ??
+    (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)
+      ? seatSelection(providers, COUNCIL_SEATS[2], 100)
+      : null);
+  const members =
+    back === null && councilActive(projection.messages) ? councilMembers(providers) : [];
+  const council = members.length > 1;
+  if (!council && isActionRequest(command.text)) {
+    const tool = yield* toolModelFor(
+      back ?? command.modelSelection ?? projection.thread.modelSelection,
+      command.text,
+      command.attachments,
+    );
+    if (tool !== null) {
       return {
         type: "reroute",
-        command: { ...command, modelSelection: lead },
+        command: { ...command, modelSelection: tool },
       } satisfies CouncilPlan;
     }
   }
-  if (!councilActive(projection.messages)) return { type: "pass" } satisfies CouncilPlan;
-  const members = councilMembers(providers);
+  if (back !== null) {
+    return { type: "reroute", command: { ...command, modelSelection: back } } satisfies CouncilPlan;
+  }
   const [first, ...rest] = members;
   if (!first || rest.length === 0) return { type: "pass" } satisfies CouncilPlan;
   const {

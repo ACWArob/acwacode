@@ -53,11 +53,10 @@ export const ASSISTED = "gemma-assisted";
 export const DEEP = "qwen-deep";
 const PLANNER_UNAVAILABLE = "(Planner unavailable, answered by Gemma alone.)";
 const CHECKER_UNAVAILABLE = "(Checker unavailable, this answer was not verified.)";
-export const DEEP_BUSY =
-  "Your Mac is too busy for the deep model right now, so Gemma answered instead.";
-export const DEEP_REFUSED =
-  "LM Studio refused to load Qwen (insufficient system resources), so Gemma answered instead.";
-const DEEP_MISSING = "Qwen isn't installed in LM Studio, so Gemma answered instead.";
+// Shown as a small chip beside the answer, never as part of the reply.
+export const DEEP_BUSY = "Mac busy · ran on Gemma E4B";
+export const DEEP_REFUSED = "LM Studio refused Qwen · ran on Gemma E4B";
+const DEEP_MISSING = "Qwen not installed · ran on Gemma E4B";
 const IMAGE_DESCRIPTION_HEADER = "[Description of the attached image(s), written by Gemma]";
 
 const SYSTEM_PROMPT =
@@ -899,12 +898,12 @@ export function modelList(available, deepId) {
       name: "Deep (local)",
       description: `${deepId} on this Mac: main local model, stronger answers, reads images when its vision file is installed, no tools`,
     });
-    models.push({
-      modelId: AGENT,
-      name: "Local agent (tools)",
-      description: `${deepId} works in this thread's folder: reads and searches files; commands and file writes wait for your approval`,
-    });
   }
+  models.push({
+    modelId: AGENT,
+    name: "Local agent (tools)",
+    description: `${deepId ?? LOCAL_MODEL} works in this thread's folder, or ${LOCAL_MODEL} when the Mac is busy: reads and searches files; commands and file writes wait for your approval`,
+  });
   for (const entry of available ?? []) {
     const id = String(entry?.id ?? "");
     if (!id || id === LOCAL_MODEL || id === deepId || /embed/i.test(id)) continue;
@@ -944,6 +943,9 @@ function readTextFile(path) {
 export const AGENT = "local-agent";
 const AGENT_MAX_STEPS = 20;
 const AGENT_REPLY_TOKENS = 1200;
+// E4B answers essays here when the deep model is busy, and other helpers may load it with 8k context.
+const FAST_AGENT_REPLY_TOKENS = 2000;
+const FAST_AGENT_TASK_CHARS = 8000;
 const AGENT_CONTEXT_CHARS = 20000;
 const AGENT_OUTPUT_CAP = 6000;
 const AGENT_COMMAND_TIMEOUT_MS = 60000;
@@ -1140,9 +1142,12 @@ function isAllowedCommand(command, workspace, runnable = new Set()) {
     if (workspace && program === "git") {
       if (READ_ONLY_GIT.has(sub ?? "")) return true;
       if (!WORKSPACE_GIT.has(sub ?? "")) return false;
-      // History rewrites and deletions still ask.
+      // History rewrites and deletions still ask, including forced and deleting push refspecs.
+      if (sub === "push" && words.some((w) => /^[+:]/.test(w))) return false;
       return !words.some((w) =>
-        /^(-f|--force|--force-with-lease|-D|-d|--delete|--hard|remove|rm|set-url)$/.test(w),
+        /^(-f|--force|--force-with-lease|-D|-d|--delete|--hard|remove|rm|set-url|drop|clear)$/.test(
+          w,
+        ),
       );
     }
     if (workspace && WORKSPACE_COMMANDS.has(program ?? "")) return true;
@@ -1173,7 +1178,10 @@ function existingScripts(cwd, command, written) {
   return found;
 }
 
-/** Runs one tool in `cwd`. Writes and commands that aren't read-only run after `approve` says yes. */
+/**
+ * Runs one tool in `cwd`. Commands outside everyday folder work run after `approve` says yes; a
+ * `cautious` run, for the small model, asks before writing or running anything that isn't read-only.
+ */
 export async function runAgentTool(
   cwd,
   tool,
@@ -1181,12 +1189,14 @@ export async function runAgentTool(
   approve,
   lookupSecret = keychainLookup,
   written = new Set(),
+  cautious = false,
 ) {
   const usesSecrets = tool === "run" && secretNames(args.command).length > 0;
-  if (
-    tool === "run" &&
-    (usesSecrets || !isWorkspaceCommand(args.command, existingScripts(cwd, args.command, written)))
-  ) {
+  const runsUnasked = () =>
+    cautious
+      ? isReadOnlyCommand(args.command)
+      : isWorkspaceCommand(args.command, existingScripts(cwd, args.command, written));
+  if ((cautious && tool === "write_file") || (tool === "run" && (usesSecrets || !runsUnasked()))) {
     if (!(await approve()))
       return "The user declined this. Do not retry it; work without it or finish.";
   }
@@ -1286,6 +1296,7 @@ export async function runLocalAgent({
   onToolCall,
   onToolResult,
   signal,
+  cautious = false,
 }) {
   const messages = [
     { role: "system", content: AGENT_SYSTEM_PROMPT },
@@ -1334,6 +1345,7 @@ export async function runLocalAgent({
         () => approve(id, parsed.tool, parsed.args),
         undefined,
         written,
+        cautious,
       );
       onToolResult?.(
         id,
@@ -1363,14 +1375,14 @@ export async function runLocalAgent({
 }
 
 /** One non-streamed agent step, constrained to the step format. */
-async function completeAgentStep(model, messages, signal) {
+async function completeAgentStep(model, messages, signal, maxTokens) {
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model,
       messages,
-      max_tokens: AGENT_REPLY_TOKENS,
+      max_tokens: maxTokens,
       temperature: 0.2,
       reasoning_effort: "none",
       response_format: AGENT_REPLY_FORMAT,
@@ -1453,9 +1465,11 @@ function runAgent() {
       { role: "user", content: turn.content, images: turn.images },
     ];
     const deepId = await findDeepModel();
-    const fallback = async (line) => {
-      update(sessionId, "agent_message_chunk", `${line}\n\n`);
-      return `${line}\n\n${await answerWith(sessionId, LOCAL_MODEL, signal, history)}`;
+    const fallback = (notice) => {
+      // The agent loop reads text only, so a picture stays with E4B's vision chat.
+      if (turn.images.length === 0) return answerOnE4B(sessionId, session, signal, turn, notice);
+      showNotice(sessionId, notice);
+      return answerWith(sessionId, LOCAL_MODEL, signal, history);
     };
     if (deepId === undefined) return fallback(DEEP_MISSING);
     if (!(await deepFits(deepId))) return fallback(DEEP_BUSY);
@@ -1616,13 +1630,44 @@ function runAgent() {
     return `${assembled}\n\n${CHECKER_UNAVAILABLE}`;
   };
 
+  const showNotice = (sessionId, title) =>
+    send({
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          // kotrai draws this id prefix as a small notice rather than a tool call.
+          toolCallId: `kotrai-notice:${NodeCrypto.randomUUID()}`,
+          title,
+          kind: "other",
+          status: "completed",
+        },
+      },
+    });
+
+  /** The local agent on the fast model, for when the deep one can't load. */
+  const answerOnE4B = async (sessionId, session, signal, turn, notice) => {
+    showNotice(sessionId, notice);
+    await ensureModel(LOCAL_MODEL);
+    return runTools(sessionId, session, signal, turn, LOCAL_MODEL, false);
+  };
+
   const answerAgent = async (sessionId, session, signal, turn) => {
     const deepId = await findDeepModel();
-    if (deepId === undefined)
-      throw new UserFacingError("The local agent needs the deep model installed in LM Studio.");
-    if (!(await deepFits(deepId)))
-      throw new UserFacingError(DEEP_BUSY.replace(", so Gemma answered instead", ""));
-    await ensureModel(deepId, true);
+    const fallback = (notice) => answerOnE4B(sessionId, session, signal, turn, notice);
+    if (deepId === undefined) return fallback(DEEP_MISSING);
+    if (!(await deepFits(deepId))) return fallback(DEEP_BUSY);
+    try {
+      await ensureModel(deepId, true);
+    } catch (error) {
+      if (error instanceof DeepRefusedError) return fallback(DEEP_REFUSED);
+      throw error;
+    }
+    return runTools(sessionId, session, signal, turn, deepId, true);
+  };
+
+  const runTools = async (sessionId, session, signal, turn, model, deep) => {
     const recent = session.history
       .slice(-4)
       .map((e) => `${e.role}: ${capText(e.content, 1500)}`)
@@ -1634,16 +1679,19 @@ function runAgent() {
       status,
       rawInput: args,
     });
+    const content = deep ? turn.content : capText(turn.content, FAST_AGENT_TASK_CHARS);
+    const maxTokens = deep ? AGENT_REPLY_TOKENS : FAST_AGENT_REPLY_TOKENS;
     const text = await runLocalAgent({
       cwd: session.cwd,
-      task: recent ? `${turn.content}\n\nEarlier in this chat:\n${recent}` : turn.content,
+      task: recent ? `${content}\n\nEarlier in this chat:\n${recent}` : content,
+      cautious: !deep,
       signal,
       // Another local helper can swap models mid-task; reload once instead of failing the turn.
       complete: (messages) =>
-        completeAgentStep(deepId, messages, signal).catch(async (error) => {
+        completeAgentStep(model, messages, signal, maxTokens).catch(async (error) => {
           if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
-          await ensureModel(deepId, true);
-          return completeAgentStep(deepId, messages, signal);
+          await ensureModel(model, deep);
+          return completeAgentStep(model, messages, signal, maxTokens);
         }),
       onToolCall: (id, tool, args) =>
         send({

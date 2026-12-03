@@ -240,6 +240,13 @@ To let it use a password or token without seeing it, save it in your Keychain wi
 name, for example `security add-generic-password -s kotrai-github -a kotrai -w`, and tell it to
 use `{{secret:github}}`. You approve each command that uses one, and the value is cut from the output.
 
+Only the local agent has tools. When you send a request to act while a chat-only local model is
+selected, such as "install this", a link to act on, "do it" or "continue", kotrai hands it to the
+local agent, or to Claude Sonnet if LM Studio isn't answering. Questions and summaries stay where
+you sent them. When the Mac is too busy for the deep model, the local agent runs on Gemma E4B and a
+small note in the chat says so; on E4B it asks before writing files or running anything that
+changes them.
+
 Once it's added, hover any of your messages in another chat and select **Ask local model** (the
 laptop icon). Your words go into the composer unchanged, addressed to the local model, for you to
 send. Use it when another agent declines, hits a limit or fails. Attachments aren't carried over.
@@ -253,7 +260,8 @@ The picker then offers:
   installed (daily limits, and it may keep what you send), otherwise a little Claude Haiku through
   `claude`. With neither, it answers with Gemma alone and says so. Set `ASSIST_REASONER` to
   `opencode` or `claude` to use only one, and `ASSIST_OPENCODE_MODEL` to pick the OpenCode model.
-- **Qwen 3.8 (deep, local)** appears only when Qwen is installed.
+- **Qwen 3.8 (deep, local)** appears only when Qwen is installed. When the Mac is too busy for it,
+  Gemma E4B takes the turn with the local agent's tools.
 
 Other models loaded in LM Studio also appear, as basic chat.
 

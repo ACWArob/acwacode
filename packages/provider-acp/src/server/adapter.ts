@@ -4432,7 +4432,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ),
           });
           let turnItem: OrchestrationV2TurnItem;
-          if (toolCall.toolCallId.startsWith("acp-compaction:")) {
+          if (toolCall.toolCallId.startsWith("kotrai-notice:")) {
+            // The local chat agent's own remarks stay visible instead of folding into the work.
+            turnItem = {
+              ...base,
+              title: null,
+              type: "system_notice",
+              message: nonEmptyText(toolCall.data.title, title ?? "Local chat notice"),
+              level: "info",
+            };
+          } else if (toolCall.toolCallId.startsWith("acp-compaction:")) {
             const summary = textFromUnknown(rawOutput);
             turnItem = {
               ...base,

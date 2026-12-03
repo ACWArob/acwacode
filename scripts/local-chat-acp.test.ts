@@ -59,6 +59,7 @@ interface LocalChatModule {
     approve: () => Promise<boolean>,
     lookupSecret?: (name: string) => Promise<string | undefined>,
     written?: Set<string>,
+    cautious?: boolean,
   ) => Promise<string>;
   readonly ASSISTED: string;
   readonly DEEP: string;
@@ -410,6 +411,9 @@ describe("local agent", () => {
     ["git push origin main", true],
     ["git pull --rebase", true],
     ["git push --force", false],
+    ["git push origin +main", false],
+    ["git push origin :main", false],
+    ["git stash clear", false],
     ["git branch -D old", false],
     ["git reset --hard", false],
     ["mv a.js b.js", true],
@@ -450,6 +454,13 @@ describe("local agent", () => {
     );
     await runAgentTool(dir, "run", { command: "node new.js" }, approve, undefined, written);
     expect(asked).toBe(1);
+    // The small model asks before anything that changes the folder.
+    const cautious = (tool: string, args: Record<string, unknown>) =>
+      runAgentTool(dir, tool, args, approve, undefined, written, true);
+    await cautious("run", { command: "ls" });
+    await cautious("run", { command: "touch other.js" });
+    await cautious("write_file", { path: "other.js", content: "" });
+    expect(asked).toBe(3);
     NodeFS.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -503,6 +514,7 @@ describe("local models", () => {
     expect(modelList([{ id: "gemma-4-e4b-it" }], undefined).map((model) => model.modelId)).toEqual([
       "gemma-basic",
       "gemma-assisted",
+      AGENT_MODEL,
     ]);
   });
 
@@ -663,6 +675,13 @@ async function startFakeModel(
       const request = JSON.parse(body);
       requests.push(request);
       const last = JSON.stringify(request.messages.at(-1).content);
+      // A tool step is one unstreamed JSON reply.
+      if (request.response_format?.json_schema?.name === "agent_step") {
+        const content = JSON.stringify({ tool: "final", args: { text: "Done with tools" } });
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content } }] }));
+        return;
+      }
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       const chunk = (text: string) =>
         res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
@@ -788,7 +807,7 @@ function startAgent(
     if (message.method === "session/update") {
       const update = {
         sessionUpdate: message.params.update.sessionUpdate,
-        text: message.params.update.content?.text ?? "",
+        text: message.params.update.content?.text ?? message.params.update.title ?? "",
       };
       notifications.push(update);
       for (const listener of listeners) listener(update);
@@ -842,6 +861,11 @@ const messageText = (notifications: ReadonlyArray<Notification>) =>
     .filter((update) => update.sessionUpdate === "agent_message_chunk")
     .map((update) => update.text)
     .join("");
+
+const chips = (notifications: ReadonlyArray<Notification>) =>
+  notifications
+    .filter((update) => update.sessionUpdate === "tool_call")
+    .map((update) => update.text);
 
 const thoughts = (notifications: ReadonlyArray<Notification>) =>
   notifications
@@ -907,6 +931,7 @@ describe("local chat agent over stdio", () => {
       ).toEqual([
         ["gemma-basic", "Gemma basic (local)"],
         ["gemma-assisted", "Gemma assisted (local + planner)"],
+        ["local-agent", "Local agent (tools)"],
         ["basic:qwen3-4b", "qwen3-4b (local)"],
       ]);
 
@@ -1071,14 +1096,43 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it("answers with Gemma and says so when the Mac is too busy for Qwen", async () => {
+  it.each([DEEP, "local-agent"])(
+    "runs a busy %s turn with tools on E4B and shows the notice as a chip",
+    async (mode) => {
+      const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+      try {
+        await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
+        const { sessionId } = await openSession(agent, mode);
+        for (const text of ["ok do it", "continue"]) {
+          await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+        }
+        expect(messageText(agent.notifications)).toBe("Done with toolsDone with tools");
+        expect(chips(agent.notifications)).toEqual([DEEP_BUSY, DEEP_BUSY]);
+        expect(model.requests.map((request) => request.model)).toEqual([
+          "gemma-4-e4b-it",
+          "gemma-4-e4b-it",
+        ]);
+      } finally {
+        await model.close();
+      }
+    },
+  );
+
+  it("keeps a busy image turn on E4B's vision chat", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
       const { sessionId } = await openSession(agent, DEEP);
-      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(messageText(agent.notifications)).toBe(`${DEEP_BUSY}\n\nHello there`);
-      expect(model.requests.map((request) => request.model)).toEqual(["gemma-4-e4b-it"]);
+      await agent.request("session/prompt", {
+        sessionId,
+        prompt: [
+          { type: "text", text: "What is this?" },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      });
+      expect(JSON.stringify(model.requests[0]!.messages)).toContain("data:image/png;base64,AAAA");
+      expect(messageText(agent.notifications)).toBe("Hello there");
+      expect(chips(agent.notifications)).toEqual([DEEP_BUSY]);
     } finally {
       await model.close();
     }
@@ -1132,13 +1186,14 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it("uses Gemma when LM Studio estimates Qwen won't fit", async () => {
+  it("uses E4B when LM Studio estimates Qwen won't fit", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "too-big" });
       const { sessionId } = await openSession(agent, DEEP);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(messageText(agent.notifications)).toBe(`${DEEP_BUSY}\n\nHello there`);
+      expect(messageText(agent.notifications)).toBe("Done with tools");
+      expect(chips(agent.notifications)).toEqual([DEEP_BUSY]);
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
         `load ${QWEN} --context-length 8192 --estimate-only`,
         "load gemma-4-e4b-it --context-length 16384 --ttl 600 -y",
@@ -1154,11 +1209,10 @@ describe("local chat agent over stdio", () => {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "refuse" });
       const { sessionId } = await openSession(agent, DEEP);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(messageText(agent.notifications)).toBe(`${DEEP_REFUSED}\n\nHello there`);
+      expect(chips(agent.notifications)).toEqual([DEEP_REFUSED]);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(messageText(agent.notifications)).toBe(
-        `${DEEP_REFUSED}\n\nHello there${DEEP_BUSY}\n\nHello there`,
-      );
+      expect(chips(agent.notifications)).toEqual([DEEP_REFUSED, DEEP_BUSY]);
+      expect(messageText(agent.notifications)).toBe("Done with toolsDone with tools");
       expect(agent.lmsCalls().filter((call) => call.startsWith(`load ${QWEN}`))).toHaveLength(2);
       expect(model.requests.map((request) => request.model)).toEqual([
         "gemma-4-e4b-it",
@@ -1176,7 +1230,7 @@ describe("local chat agent over stdio", () => {
     await using agent = startAgent({ LOCAL_MODEL_URL: url });
     await agent.request("initialize", { protocolVersion: 1 });
     const { result } = await agent.request("session/new", { cwd: "/tmp", mcpServers: [] });
-    expect(result.models.availableModels).toHaveLength(2);
+    expect(result.models.availableModels).toHaveLength(3);
     const done = await agent.request("session/prompt", {
       sessionId: result.sessionId,
       prompt: [{ type: "text", text: "Hi" }],
