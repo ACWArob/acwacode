@@ -43,6 +43,8 @@ import ThreadSidebar from "../cabinet/sidebar/CabinetSidebar";
 import { TopBar } from "../cabinet/TopBar";
 import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
+import { PhoneTabBar } from "./PhoneTabBar";
+import { useDeviceLayout } from "../hooks/useDeviceLayout";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
@@ -487,6 +489,8 @@ export function AppSidebarLayout({
       ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
       : {}
   ) as CSSProperties;
+  const deviceLayout = useDeviceLayout();
+  const phone = deviceLayout === "phone";
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
@@ -494,7 +498,7 @@ export function AppSidebarLayout({
     "--workspace-titlebar-content-left": "var(--workspace-gutter-start)",
     ...windowControlsInsetStyle,
     // Without the top bar, fixed header controls move up and headers clear the traffic lights.
-    ...(studyFocusMode
+    ...(studyFocusMode || phone
       ? {
           "--workspace-controls-top": "env(titlebar-area-y, 0px)",
           ...(isMacosDesktop && !isWindowFullscreen
@@ -512,9 +516,10 @@ export function AppSidebarLayout({
         storageKey="chat_thread_sidebar_open"
         forceCollapsed={studyFocusMode}
         data-study-focus-mode={studyFocusMode ? "" : undefined}
+        data-device-layout={deviceLayout}
         style={sidebarProviderStyle}
       >
-        {showSidebar && !studyFocusMode ? (
+        {showSidebar && !studyFocusMode && !phone ? (
           <TopBar leading={<SidebarControl showSidebar />} />
         ) : null}
         <div className="flex min-h-0 min-w-0 flex-1">
@@ -547,6 +552,7 @@ export function AppSidebarLayout({
           ) : null}
           {children}
         </div>
+        {showSidebar && !studyFocusMode && phone ? <PhoneTabBar /> : null}
         <BackgroundThreadAnnouncer />
         {showSidebar ? null : <SidebarControl showSidebar={false} />}
         {studyFocusMode ? <SidebarControl showSidebar studyFocusMode /> : null}

@@ -2,7 +2,9 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 
+import { useDeviceLayout } from "../hooks/useDeviceLayout";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
+import { PHONE_TAB_BAR_HEIGHT, usePhoneTabBarHidden } from "./PhoneTabBar";
 import { useCloseAppModal } from "./sidebar/mainAppLocation";
 import { Button } from "./ui/button";
 import { DialogBackdrop } from "./ui/dialog";
@@ -25,10 +27,14 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
   // buttons). Below sm the modal fills the window and leaves that strip empty; up to lg its
   // 1.5rem inset is shorter than the strip.
   const nativeTitlebarHeight = useNativeTitlebarHeight();
+  // On a phone this is a page above the tab bar, not a dialog, so the bar stays usable.
+  const phone = useDeviceLayout() === "phone";
+  const tabBarHidden = usePhoneTabBarHidden();
 
   return (
     <DialogPrimitive.Root
       open={open}
+      modal={!phone}
       // Portaled layers outside this tree (toasts, Clerk, confirm dialogs) are not backdrop presses.
       disablePointerDismissal
       onOpenChange={(nextOpen, eventDetails) => {
@@ -54,13 +60,14 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
       }}
     >
       <DialogPrimitive.Portal>
-        <DialogBackdrop />
+        {phone ? null : <DialogBackdrop />}
         <DialogPrimitive.Viewport
           style={
             {
               "--app-modal-titlebar-height": `${nativeTitlebarHeight}px`,
               "--app-modal-top-inset": `max(env(safe-area-inset-top), ${nativeTitlebarHeight}px)`,
               "--app-modal-sm-top": `max(1.5rem, ${nativeTitlebarHeight}px)`,
+              ...(phone && !tabBarHidden ? { bottom: PHONE_TAB_BAR_HEIGHT } : {}),
             } as CSSProperties
           }
           // Electron hit-tests drag regions under the backdrop regardless of z-index; without
