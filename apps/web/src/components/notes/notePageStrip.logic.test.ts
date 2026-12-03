@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   editPage,
   editItems,
+  movePage,
   type NoteSheet,
   type NoteStroke,
   pageOf,
@@ -10,10 +11,16 @@ import {
   updateCurrentPage,
 } from "./NoteSheet.logic";
 import {
+  dragStep,
+  clampDrag,
+  dropIndex,
+  edgeScroll,
+  movedIndex,
   sameStripEntries,
   scrollToReveal,
   stripEntries,
   ThumbnailCache,
+  undoPageMove,
 } from "./notePageStrip.logic";
 
 const stroke = (x: number): NoteStroke => ({
@@ -129,4 +136,93 @@ it.each<[name: string, tileLeft: number, expected: number | null]>([
   ["never scrolls before the start", 4, 0],
 ])("%s", (_, tileLeft, expected) => {
   expect(scrollToReveal({ left: 50, width: 240 }, { left: tileLeft, width: 60 }, 8)).toBe(expected);
+});
+
+describe("dragging a page", () => {
+  // Tiles of differing widths, 4px apart, as titles make them.
+  const tiles = [
+    { left: 8, width: 68 },
+    { left: 80, width: 72 },
+    { left: 156, width: 68 },
+    { left: 228, width: 68 },
+  ];
+
+  it.each([
+    ["stays put before it passes a neighbour's middle", 1, 150, 1],
+    ["moves right past a neighbour's middle", 1, 191, 2],
+    ["moves left past a neighbour's middle", 2, 100, 1],
+    ["clamps to the first slot", 3, -500, 0],
+    ["clamps to the last slot", 0, 900, 3],
+  ])("%s", (_name, from, center, expected) => {
+    expect(dropIndex(tiles, from, center)).toBe(expected);
+  });
+
+  // Past the ends the lifted tile would widen the strip, which would then scroll without end.
+  it.each([
+    [40, 40],
+    [-500, -72],
+    [5000, 144],
+  ])("keeps the lifted tile among the pages (%i)", (dx, expected) => {
+    expect(clampDrag(tiles, 1, dx)).toBe(expected);
+  });
+
+  it("makes room by the dragged tile's width and gap", () => {
+    expect(dragStep(tiles, 1)).toBe(76);
+    expect(dragStep(tiles.slice(0, 1), 0)).toBe(68);
+  });
+
+  it.each([
+    [0, 2],
+    [3, 1],
+    [2, 2],
+  ])("shifts every page to where moving %i to %i puts it", (from, to) => {
+    const sheet: NoteSheet = {
+      pages: ["a", "b", "c", "d"].map((title) => pageOf([], { title })),
+      current: 0,
+      paper: "lined",
+    };
+    const moved = movePage(sheet, from, to);
+    sheet.pages.forEach((page, index) => {
+      expect(movedIndex(index, from, to)).toBe(moved.pages.indexOf(page));
+    });
+  });
+
+  it.each([
+    ["near the left edge", 110, -1],
+    ["near the right edge", 390, 1],
+    ["in the middle", 250, 0],
+  ])("scrolls the strip %s", (_name, x, direction) => {
+    expect(Math.sign(edgeScroll(x, { left: 100, right: 400 }))).toBe(direction);
+  });
+});
+
+describe("undoing a page move", () => {
+  const before: NoteSheet = {
+    pages: ["a", "b", "c"].map((title) => pageOf([], { title })),
+    current: 0,
+    paper: "lined",
+  };
+  const after = movePage(before, 2, 0);
+  const titles = (sheet: NoteSheet | null) => sheet?.pages.map((page) => page.title).join("");
+  const edit = (sheet: NoteSheet, index: number) =>
+    updateCurrentPage({ ...sheet, current: index }, (page) => editPage(page, [stroke(1)]));
+
+  it.each([
+    ["puts the page back", after, "abc"],
+    ["keeps ink added to the moved page", edit(after, 0), "abc"],
+    ["keeps ink added to another page", edit(after, 2), "abc"],
+  ])("%s", (_name, sheet, expected) => {
+    const undone = undoPageMove(sheet, after, 2, 0);
+    expect(titles(undone)).toBe(expected);
+    expect(undone!.pages.flatMap((page) => page.strokes)).toHaveLength(
+      sheet.pages.flatMap((page) => page.strokes).length,
+    );
+  });
+
+  it.each([
+    ["a page was added", { ...after, pages: [...after.pages, pageOf()] }],
+    ["it cannot tell which page moved", edit(edit(after, 0), 1)],
+  ])("gives up once %s", (_name, sheet) => {
+    expect(undoPageMove(sheet, after, 2, 0)).toBeNull();
+  });
 });

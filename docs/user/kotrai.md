@@ -404,8 +404,9 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   to typed notes, Attach all pages, Duplicate, Move page left or right, Clear, Delete, and the
   paper style (blank, narrow, lined, wide, grid, dots, Cornell).
 - The pages button next to **Add page** shows a strip of page thumbnails under the sheet. Tap one
-  to go to that page, or **+** to add a page at the end. A dot marks pages an agent wrote on. The
-  strip stays open or closed on each device.
+  to go to that page, hold one and drag it to reorder pages (a mouse just drags), or **+** to add a
+  page at the end. A dot marks pages an agent wrote on. The strip stays open or closed on each
+  device.
 - **Dark paper** in the paper section of the **⋯** menu turns the sheet dark and shows your ink in
   lighter colours. Only the screen changes: pages sent to the chat, copies, and **Save PDF** always
   use light paper and your original colours, which models and printers read best. PDF pages keep

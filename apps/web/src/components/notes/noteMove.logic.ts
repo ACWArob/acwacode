@@ -1,5 +1,12 @@
 import { hitTestSelection, type LassoBounds, type LassoPoint } from "./noteLasso.logic";
-import { itemAt, type ItemRect, type PageStrokes, strokeHit } from "./NoteSheet.logic";
+import {
+  itemAt,
+  type ItemRect,
+  PAGE_HEIGHT,
+  PAGE_WIDTH,
+  type PageStrokes,
+  strokeHit,
+} from "./NoteSheet.logic";
 
 /** How far apart (page units) two strokes' boxes may be and still move as one group. */
 const GROUP_GAP_X = 20;
@@ -88,4 +95,13 @@ export function movePress(
     pick.indexes.every((index) => current.indexes.includes(index)) &&
     pick.itemIds.every((id) => current.itemIds.includes(id));
   return selected ? "keep" : "pick";
+}
+
+/** Limits a drag so the selection's middle stays on the page, where it can still be picked up. */
+export function clampMove(bounds: LassoBounds, dx: number, dy: number) {
+  const x = (bounds.minX + bounds.maxX) / 2;
+  const y = (bounds.minY + bounds.maxY) / 2;
+  const within = (value: number, middle: number, size: number) =>
+    Math.max(Math.min(0, -middle), Math.min(Math.max(0, size - middle), value));
+  return { dx: within(dx, x, PAGE_WIDTH), dy: within(dy, y, PAGE_HEIGHT) };
 }

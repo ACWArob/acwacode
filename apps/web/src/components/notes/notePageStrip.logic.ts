@@ -1,4 +1,5 @@
 import {
+  movePage,
   type NotePage,
   type NoteSheet,
   pageExtrasFingerprint,
@@ -111,4 +112,69 @@ export function scrollToReveal(
     return tile.left + tile.width + margin - view.width;
   }
   return null;
+}
+
+export interface TileBox {
+  readonly left: number;
+  readonly width: number;
+}
+
+/** The position a tile dragged from `from` would take with its middle at `center`. */
+export function dropIndex(tiles: ReadonlyArray<TileBox>, from: number, center: number): number {
+  return tiles.filter((tile, index) => index !== from && tile.left + tile.width / 2 < center)
+    .length;
+}
+
+/** The drag offset that keeps the lifted tile between the first page and the last. */
+export function clampDrag(tiles: ReadonlyArray<TileBox>, from: number, dx: number): number {
+  const tile = tiles[from]!;
+  const last = tiles.at(-1)!;
+  const min = tiles[0]!.left - tile.left;
+  const max = last.left + last.width - (tile.left + tile.width);
+  return Math.max(min, Math.min(max, dx));
+}
+
+/** Where the page at `index` ends up once the page at `from` has moved to `to`. */
+export function movedIndex(index: number, from: number, to: number): number {
+  if (index === from) return to;
+  if (from < index && index <= to) return index - 1;
+  if (to <= index && index < from) return index + 1;
+  return index;
+}
+
+/** How far a neighbour slides to make room: the dragged tile's width plus the gap between tiles. */
+export function dragStep(tiles: ReadonlyArray<TileBox>, from: number): number {
+  const [first, second] = tiles;
+  const gap = first && second ? second.left - first.left - first.width : 0;
+  return (tiles[from]?.width ?? 0) + gap;
+}
+
+const EDGE_ZONE = 36;
+const EDGE_SPEED = 8;
+
+/** Pixels per frame to scroll the strip while a dragged tile is held near either end. */
+export function edgeScroll(
+  x: number,
+  view: { readonly left: number; readonly right: number },
+): number {
+  if (x < view.left + EDGE_ZONE) return -EDGE_SPEED;
+  return x > view.right - EDGE_ZONE ? EDGE_SPEED : 0;
+}
+
+/**
+ * Moves a page back after `after` moved it from `from` to `to`, keeping anything written since.
+ * Null when the pages changed so much that the moved one cannot be told apart.
+ */
+export function undoPageMove(
+  sheet: NoteSheet,
+  after: NoteSheet,
+  from: number,
+  to: number,
+): NoteSheet | null {
+  if (sheet.pages.length !== after.pages.length) return null;
+  const found = sheet.pages.indexOf(after.pages[to]!);
+  if (found >= 0) return movePage(sheet, found, from);
+  // The moved page itself was written on: it is still at `to` if every other page is untouched.
+  const others = after.pages.every((page, index) => index === to || sheet.pages[index] === page);
+  return others ? movePage(sheet, to, from) : null;
 }

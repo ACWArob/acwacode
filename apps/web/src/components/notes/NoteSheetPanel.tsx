@@ -105,7 +105,7 @@ import {
   strokesInLasso,
   translateStrokes,
 } from "./noteLasso.logic";
-import { movePress, pickAt } from "./noteMove.logic";
+import { clampMove, movePress, pickAt } from "./noteMove.logic";
 import {
   HIGHLIGHTER_INK,
   isUniformInk,
@@ -122,7 +122,7 @@ import {
   type RenderThumbnail,
   writePageStripOpen,
 } from "./NotePageStrip";
-import { sameStripEntries, stripEntries, thumbnailKey } from "./notePageStrip.logic";
+import { undoPageMove, sameStripEntries, stripEntries, thumbnailKey } from "./notePageStrip.logic";
 import {
   clearNoteSheetJump,
   type NoteSheetJumpRequest,
@@ -1013,6 +1013,8 @@ export function NoteSheetPanel(props: {
   const commit = (next: NoteSheet, redraw: boolean, deferSave = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
+    // A page turn or undo from the other hand would leave the drag holding the wrong strokes.
+    if (gestureRef.current?.kind === "transform") abandonGesture();
     if (selectionRef.current) setSelection(null);
     sheetRef.current = next;
     const nextView = sheetView(next);
@@ -1320,8 +1322,7 @@ export function NoteSheetPanel(props: {
     if (Math.hypot(dx, dy) < gesture.slop) return;
     gesture.slop = 0;
     if (gesture.mode === "move") {
-      gesture.dx = dx;
-      gesture.dy = dy;
+      Object.assign(gesture, clampMove(gesture.selection.bounds, dx, dy));
     } else {
       const { minX, minY } = gesture.selection.bounds;
       const sx = gesture.start.x - minX;
@@ -1854,6 +1855,28 @@ export function NoteSheetPanel(props: {
     onGoToPage: (index: number) => commit(goToPage(sheet(), index), true),
     onMovePage: (delta: -1 | 1) =>
       commit(movePage(sheet(), sheet().current, sheet().current + delta), true),
+    onReorderPage: (from: number, to: number) => {
+      const next = movePage(sheet(), from, to);
+      if (next === sheet()) return;
+      commit(next, true);
+      let undone = false;
+      toastManager.add({
+        type: "success",
+        title: `Moved page ${from + 1} to ${to + 1}`,
+        actionProps: {
+          children: "Undo",
+          onClick: () => {
+            // A closed sheet's copy is stale, and saving it would drop newer writing.
+            if (undone || !rootRef.current) return;
+            undone = true;
+            const reverted = undoPageMove(sheet(), next, from, to);
+            if (reverted) commit(reverted, true);
+            else
+              toastManager.add({ type: "error", title: "The pages changed; move it back by hand" });
+          },
+        },
+      });
+    },
     onDarkPaper: (dark: boolean) => commit(setDarkPaper(sheet(), dark), true),
     onTogglePageStrip: () => {
       const open = !stripOpenRef.current;
@@ -1870,7 +1893,11 @@ export function NoteSheetPanel(props: {
       toastManager.add({
         type: "success",
         title: before.pages.length > 1 ? "Page deleted" : "Page cleared",
-        actionProps: { children: "Undo", onClick: () => commit(before, true) },
+        actionProps: {
+          children: "Undo",
+          // A closed sheet's copy is stale, and saving it would drop newer writing.
+          onClick: () => rootRef.current && commit(before, true),
+        },
       });
     },
     onClearPage: () => {
@@ -2063,6 +2090,7 @@ export function NoteSheetPanel(props: {
           render={renderThumbnail}
           onSelect={actions.onGoToPage}
           onAdd={actions.onAppendPage}
+          onReorder={actions.onReorderPage}
         />
       ) : null}
     </div>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { movePress, pickAt, strokeGroup } from "./noteMove.logic";
+import { clampMove, movePress, pickAt, strokeGroup } from "./noteMove.logic";
 import type { NoteStroke } from "./NoteSheet.logic";
 
 const stroke = (x1: number, y1: number, x2: number, y2: number): NoteStroke => ({
@@ -71,5 +71,17 @@ describe("movePress", () => {
     const tiny = { indexes: [0], itemIds: [], bounds: { minX: 0, minY: 0, maxX: 24, maxY: 24 } };
     expect(movePress(tiny, inside, { x: 12, y: 12 }, 30)).toBe("keep");
     expect(movePress(tiny, null, { x: 28, y: 28 }, 30)).toBe("resize");
+  });
+});
+
+describe("clampMove", () => {
+  it.each([
+    ["leaves a move on the page alone", 100, 200, 300, 400, [300, 400]],
+    ["stops with the middle at the top left", 100, 200, -900, -900, [-150, -225]],
+    ["stops with the middle at the bottom right", 100, 200, 5000, 5000, [1050, 1375]],
+    ["never yanks back what is already off the page", -400, 200, 0, 10, [0, 10]],
+  ])("%s", (_name, x, y, dx, dy, [expectedX, expectedY]) => {
+    const bounds = { minX: x, minY: y, maxX: x + 100, maxY: y + 50 };
+    expect(clampMove(bounds, dx, dy)).toEqual({ dx: expectedX, dy: expectedY });
   });
 });
