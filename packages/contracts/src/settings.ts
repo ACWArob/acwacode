@@ -371,6 +371,10 @@ export type ModelPreferences = {
   readonly providerModelPreferences: typeof ProviderModelPreferences.Type;
 };
 
+/** What answers a voice call: transcribe, text model, then speech; or Gemini Live end to end. */
+export const VoiceCallEngine = Schema.Literals(["classic", "gemini-live"]);
+export type VoiceCallEngine = typeof VoiceCallEngine.Type;
+
 export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
 export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
 
@@ -575,6 +579,7 @@ export const ClientSettingsSchema = Schema.Struct({
   speechRemoveFillerWords: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   // Whole-utterance phrases such as "send it" or "next page" run as commands in the composer.
   speechVoiceCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  voiceCallEngine: VoiceCallEngine.pipe(Schema.withDecodingDefault(Effect.succeed("classic"))),
   speechPostProcessingPrompt: SpeechPostProcessingPromptSettings.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({ mode: "default" as const, customInstructions: "" }),
@@ -2154,6 +2159,7 @@ export const ClientSettingsPatch = Schema.Struct({
   speechSilenceFiltering: Schema.optionalKey(Schema.Boolean),
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
   speechVoiceCommands: Schema.optionalKey(Schema.Boolean),
+  voiceCallEngine: Schema.optionalKey(VoiceCallEngine),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
   language: Schema.optionalKey(Schema.String),

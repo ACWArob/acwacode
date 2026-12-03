@@ -96,7 +96,7 @@ function speak(
 }
 
 /** iOS and iPadOS only speak replies if speech was first started from a tap; a call starts with one. */
-function unlockSpeech() {
+export function unlockSpeech() {
   const synth = typeof window === "undefined" ? undefined : window.speechSynthesis;
   if (!synth) return;
   const utterance = new SpeechSynthesisUtterance(" ");

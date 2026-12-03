@@ -158,6 +158,24 @@ by itself when you start a call, and it stays open as you switch chats in that t
 - **Switch chats** by tapping the chat name at the top, then searching chats across all your
   projects by chat or project name.
 
+### Gemini Live calls
+
+A call can instead go speech to speech through Google's Gemini Live, which answers faster and can
+be interrupted mid-sentence. It is off until you turn on **Gemini Live calls** in
+**Settings** → **Voice**, and Google then receives your microphone audio and whatever the call
+reads from your threads. On Google's free tier it may use that to improve its products.
+
+Create a key in Google AI Studio and save it in the Keychain of the Mac that runs the chat:
+`security add-generic-password -s kotrai-gemini -a kotrai -w`, which asks for the key.
+
+In a Gemini Live call you can ask what's new in your threads, hear a thread's latest reply, send
+a message to a thread, start a thread, or be quizzed on your note sheet. It is told to read
+messages back to you before sending them. What you and Gemini say isn't saved in the chat.
+
+A **Gemini Live** label shows while it is answering. If you run out of quota, no key is saved, or
+the connection drops (Google ends one after about ten minutes), the call carries on with the usual
+voice. Team calls always use the usual voice.
+
 A browser only allows the microphone on `https://` addresses and on the same machine, so calls
 from a phone browser need an HTTPS route; see
 [phone access](./kotrai.md#phone-browser). Voice calls and the call screen are in the web and

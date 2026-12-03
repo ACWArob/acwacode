@@ -161,6 +161,8 @@ import {
   VOICE_TEAM_HINT,
   writeCallScreenOpen,
 } from "../../speech/voiceCall.logic";
+import { LIVE_FALLBACK_COPY } from "../../speech/geminiLive.logic";
+import { useGeminiLiveCall } from "../../speech/useGeminiLiveCall";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -2424,7 +2426,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return composerSendState.hasSendableContent;
   };
 
-  const voiceCall = useVoiceCall({
+  const classicCall = useVoiceCall({
     speech: speechInput,
     running: phase === "running" || phase === "connecting",
     messages: callMessages,
@@ -2445,6 +2447,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submit: () => submitComposerRef.current(),
     interrupt: () => void onInterrupt(),
   });
+  const draftAtLiveStart = useRef("");
+  const liveCall = useGeminiLiveCall({
+    threadRef: routeThreadRef,
+    threadTitle: activeThread?.title ?? "",
+    talkToCutIn: classicCall.talkToCutIn,
+    onFail: (reason) => {
+      // Starting the usual call replaces the draft, so keep anything typed during this one.
+      const typed = readComposerSnapshot().value !== draftAtLiveStart.current;
+      toastManager.add({
+        type: "warning",
+        title: LIVE_FALLBACK_COPY[reason],
+        description: typed
+          ? "Your draft is kept. Start the call again when you’ve sent it."
+          : "Carrying on with the usual voice.",
+      });
+      if (!typed) classicCall.startCall(false);
+    },
+  });
+  const live = liveCall.phase !== "off";
+  // Both engines drive the same call button and screen.
+  const voiceCall = live
+    ? {
+        ...classicCall,
+        phase: liveCall.phase,
+        council: false,
+        speaker: liveCall.phase === "speaking" ? "gemini" : null,
+        endCall: liveCall.endCall,
+        finishTurn: liveCall.finishTurn,
+        cutIn: liveCall.cutIn,
+      }
+    : classicCall;
   const [callScreenOpen, setCallScreenOpen] = useState(readCallScreenOpen);
   const showCallScreen = (open: boolean) => {
     writeCallScreenOpen(open);
@@ -2452,8 +2485,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const startCall = (council: boolean) => {
     if (window.matchMedia("(max-width: 640px)").matches) showCallScreen(true);
-    if (speechInput.transcriptionEnvironmentId === null) return;
-    voiceCall.startCall(council);
+    if (speechInput.transcriptionEnvironmentId === null || voiceCall.phase !== "off") return;
+    // Team calls need agents answering in turn, which only the usual voice does.
+    if (!council && settings.voiceCallEngine === "gemini-live") {
+      draftAtLiveStart.current = readComposerSnapshot().value;
+      liveCall.startCall();
+    } else classicCall.startCall(council);
   };
   const submitComposer = (
     event?: { preventDefault: () => void },
@@ -3741,6 +3778,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     >
       <ComposerNotesButton threadRef={routeThreadRef} />
       <ComposerCallButton
+        live={live}
         phase={voiceCall.phase}
         council={voiceCall.council}
         available={callScreenReadiness.kind === "ready"}
@@ -3757,19 +3795,22 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     callScreenOpen && !speechInput.setup.open
       ? createPortal(
           <CallScreen
+            live={live}
             threadId={activeThread?.id ?? ""}
             threadTitle={activeThread?.title ?? ""}
             phase={voiceCall.phase}
             council={voiceCall.council}
             speaker={voiceCall.speaker}
             readiness={callScreenReadiness}
-            micRecording={speechInput.state.phase === "recording"}
-            micError={speechInput.state.error}
-            level={speechInput.level}
+            micRecording={live ? liveCall.micRecording : speechInput.state.phase === "recording"}
+            micError={live ? null : speechInput.state.error}
+            level={live ? liveCall.level : speechInput.level}
             heard={
-              speechInput.preview
-                ? `${speechInput.preview.committed}${speechInput.preview.tentative}`
-                : ""
+              live
+                ? liveCall.heard
+                : speechInput.preview
+                  ? `${speechInput.preview.committed}${speechInput.preview.tentative}`
+                  : ""
             }
             activity={callActivity(callTurnItems)}
             onStart={startCall}

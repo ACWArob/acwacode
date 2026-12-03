@@ -27,6 +27,7 @@ import {
   type VoiceCallPhase,
 } from "~/speech/voiceCall.logic";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
@@ -56,6 +57,8 @@ export function CallScreen(props: {
   readonly threadTitle: string;
   readonly phase: VoiceCallPhase;
   readonly council: boolean;
+  /** Gemini Live is answering. */
+  readonly live: boolean;
   readonly speaker: string | null;
   readonly readiness: CallReadiness;
   readonly micRecording: boolean;
@@ -144,6 +147,7 @@ export function CallScreen(props: {
           </section>
 
           <section className="mx-auto flex w-full max-w-md flex-col items-center gap-3 px-6 text-center">
+            {props.live ? <Badge variant="info">Gemini Live</Badge> : null}
             {props.readiness.kind === "setup" ? (
               <>
                 <p className="text-sm">Voice needs a one-time setup on this device.</p>

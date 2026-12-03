@@ -336,6 +336,28 @@ export function readThreadTurnItems(ref: ScopedThreadRef) {
   );
 }
 
+export function readVisibleThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom);
+}
+
+/** The thread's synced detail, loading it first; null if it never catches up. */
+export async function loadThreadProjection(ref: ScopedThreadRef, timeoutMs = 8_000) {
+  const thread = environmentThreadDetails.threadAtom(ref);
+  const release = appAtomRegistry.mount(thread);
+  try {
+    // A cached copy may predate the latest reply, so wait for the live one.
+    const live = await waitForAtomValue({
+      registry: appAtomRegistry,
+      atom: environmentThreadDetails.statusAtom(ref),
+      predicate: (status) => status === "live",
+      timeoutMs,
+    });
+    return live ? appAtomRegistry.get(thread) : null;
+  } finally {
+    release();
+  }
+}
+
 export function readThreadShell(ref: ScopedThreadRef): EnvironmentThreadShell | null {
   return appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
 }

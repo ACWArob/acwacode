@@ -1570,6 +1570,20 @@ export function VoiceSettingsPanel() {
           }
         />
         <SettingsRow
+          {...searchableSetting("voice-call-engine")}
+          title="Gemini Live calls"
+          description="Calls go speech to speech through Google, which receives your mic audio. First save a key on that Mac: security add-generic-password -s kotrai-gemini -a kotrai -w"
+          control={
+            <Switch
+              aria-label="Gemini Live calls"
+              checked={settings.voiceCallEngine === "gemini-live"}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ voiceCallEngine: checked ? "gemini-live" : "classic" })
+              }
+            />
+          }
+        />
+        <SettingsRow
           {...searchableSetting("speech-voice-commands")}
           title="Voice commands"
           description="Say “send it”, “scratch that”, “next page”, or “give me a hint” on its own to act instead of typing it."

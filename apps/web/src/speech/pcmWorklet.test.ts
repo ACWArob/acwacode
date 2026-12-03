@@ -19,7 +19,9 @@ it("meters microphone-only capture like transcription without emitting PCM", asy
       return true;
     }
   }
-  let Processor!: new (options?: { processorOptions: { meterOnly: boolean } }) => Worklet;
+  let Processor!: new (options?: {
+    processorOptions: { meterOnly?: boolean; live?: boolean };
+  }) => Worklet;
   setGlobal("sampleRate", 48_000);
   setGlobal("AudioWorkletProcessor", Worklet);
   setGlobal("registerProcessor", (_name: string, processor: typeof Processor) => {
@@ -28,6 +30,15 @@ it("meters microphone-only capture like transcription without emitting PCM", asy
   await import("./pcmWorklet");
   const transcription = new Processor();
   const microphone = new Processor({ processorOptions: { meterOnly: true } });
+  const live = new Processor({ processorOptions: { live: true } });
+  live.port.onmessage?.({ data: "start" });
+  live.process([[new Float32Array(4_800).fill(0.1)]]);
+  // A live call needs its audio every tenth of a second, not every half.
+  expect(
+    live.port.postMessage.mock.calls.flatMap(([data]) =>
+      data instanceof Float32Array ? [data.length] : [],
+    ),
+  ).toEqual([1_600]);
   transcription.port.onmessage?.({ data: "start" });
   microphone.port.onmessage?.({ data: "start" });
   const feed = (samples: Float32Array) => {

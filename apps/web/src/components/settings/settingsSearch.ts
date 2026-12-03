@@ -654,6 +654,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["voice speech transcription hesitation um uh cleanup"],
   },
   {
+    id: "voice-call-engine",
+    title: "Gemini Live calls",
+    to: "/settings/voice",
+    searchTerms: ["voice call engine google speech to speech realtime talk"],
+  },
+  {
     id: "speech-voice-commands",
     title: "Voice commands",
     to: "/settings/voice",
