@@ -1490,6 +1490,12 @@ export function createServerEnvironmentAtoms<R, E>(
       staleTimeMs: 60_000,
       refreshIntervalMs: 5 * 60_000,
     }),
+    codexPlanUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:codex-plan-usage",
+      tag: WS_METHODS.serverGetCodexPlanUsage,
+      staleTimeMs: 30_000,
+      refreshIntervalMs: 60_000,
+    }),
     processDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-diagnostics",
       tag: WS_METHODS.serverGetProcessDiagnostics,

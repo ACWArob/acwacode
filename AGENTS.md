@@ -219,3 +219,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-03 — The Seen slide-out was invisible although the code had it — easing on a whole multi-step `element.animate` rushes the first keyframes, so ease each keyframe and sample the real values.
 - 2026-12-03 — Arrow shortcuts in a full-screen dialog did nothing from a window listener — Base UI's dialog popup stops arrow-key propagation; listen in the capture phase.
 - 2026-12-03 — On phones, tapping a button beside a focused textarea did nothing in a bottom-anchored layout — blur brings the tab bar back and moves the button before the click; prevent default on its mousedown.
+- 2026-12-03 — A new settings patch key with no matching setting saved nowhere on web — add patch-only keys to `SERVER_SETTINGS_KEYS` in `useSettings.ts`, or they route to client settings.

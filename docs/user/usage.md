@@ -146,6 +146,17 @@ or endpoint configurations do not report subscription limits.
 API-key accounts may not report subscription limits. This also applies to Claude connections
 using a proxy through `ANTHROPIC_AUTH_TOKEN`.
 
+## Plan usage and spare resets
+
+**Settings → Usage** shows the Codex 5-hour and weekly limits as of the last Codex run on the
+computer running the server, Claude's limits when Claude reports them, and whether agents may use
+Codex: **OK** under 50% of the 5-hour window and under 75% of the weekly, otherwise **STOP**. The
+sidebar footer keeps the Codex numbers in view.
+
+Keep your banked ChatGPT resets and their expiry times in **Spare ChatGPT resets**. When one expires
+within 48 hours while the weekly window is over 80% used, the sidebar warns you. **Use reset** opens
+ChatGPT's settings, where you redeem it, then remove it from the list.
+
 ## Connect a CLIProxyAPI hub
 
 To see pooled accounts, open **Settings → Providers → Usage providers → Add hub**. Choose the

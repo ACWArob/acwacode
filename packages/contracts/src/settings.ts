@@ -15,6 +15,7 @@ import {
   EnvironmentId,
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
+  IsoDateTime,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -1394,7 +1395,23 @@ export function cabinetAgentToolsOffReason(
   return reachable ? null : "offline";
 }
 
+/** A banked ChatGPT rate-limit reset, tracked by hand because only ChatGPT can redeem it. */
+export const SpareReset = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedString,
+  expiresAt: Schema.optionalKey(IsoDateTime),
+});
+export type SpareReset = typeof SpareReset.Type;
+
+const DEFAULT_SPARE_RESETS: ReadonlyArray<SpareReset> = [
+  { id: "reset-1", label: "Full reset", expiresAt: "2026-12-12T20:03:00.000Z" },
+  { id: "reset-2", label: "Full reset" },
+];
+
 export const ServerSettings = Schema.Struct({
+  spareResets: Schema.Array(SpareReset).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPARE_RESETS)),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1835,6 +1852,15 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  // Edits one reset at a time, so a save built from a stale list can't undo the one before it.
+  editSpareReset: Schema.optionalKey(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      label: Schema.optionalKey(TrimmedString),
+      expiresAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+    }),
+  ),
+  removeSpareReset: Schema.optionalKey(TrimmedNonEmptyString),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),

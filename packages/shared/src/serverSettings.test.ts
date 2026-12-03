@@ -1088,3 +1088,29 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
     ).toBeNull();
   });
 });
+
+describe("spare resets", () => {
+  it("edits one entry at a time, so a stale client can't undo an earlier edit", () => {
+    const apply = (settings: ServerSettings, patch: unknown) =>
+      applyServerSettingsPatch(settings, decodeServerSettingsPatch(patch));
+    let settings = apply(DEFAULT_SERVER_SETTINGS, {
+      editSpareReset: { id: "reset-1", label: "Weekly" },
+    });
+    settings = apply(settings, {
+      editSpareReset: { id: "reset-1", expiresAt: "2027-01-01T00:00:00.000Z" },
+    });
+    settings = apply(settings, { editSpareReset: { id: "new", label: "Extra" } });
+    expect(settings.spareResets[0]).toEqual({
+      id: "reset-1",
+      label: "Weekly",
+      expiresAt: "2027-01-01T00:00:00.000Z",
+    });
+
+    settings = apply(settings, { editSpareReset: { id: "reset-1", expiresAt: null } });
+    settings = apply(settings, { removeSpareReset: "reset-2" });
+    expect(settings.spareResets).toEqual([
+      { id: "reset-1", label: "Weekly" },
+      { id: "new", label: "Extra" },
+    ]);
+  });
+});

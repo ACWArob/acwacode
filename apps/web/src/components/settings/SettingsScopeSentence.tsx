@@ -54,6 +54,8 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/diffs",
   "/settings/snap-shot",
   "/settings/connections",
+  // Plan usage always describes the machine this app runs on.
+  "/settings/usage",
   // Access picks its environment on the page itself.
   "/settings/access",
   "/settings/about",
