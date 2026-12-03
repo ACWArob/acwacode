@@ -597,6 +597,7 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
+  serverSummarizeUpdate: "server.summarizeUpdate",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -1222,6 +1223,16 @@ const WsServerRetryResourceTelemetryRpc = Rpc.make(WS_METHODS.serverRetryResourc
 const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint, {
   payload: OtlpEndpointCheckInput,
   success: OtlpEndpointCheckResult,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerSummarizeUpdateRpc = Rpc.make(WS_METHODS.serverSummarizeUpdate, {
+  payload: Schema.Struct({
+    messageKey: Schema.String.check(Schema.isMaxLength(256)),
+    text: Schema.String.check(Schema.isMaxLength(6000)),
+    action: Schema.String.check(Schema.isMaxLength(500)),
+  }),
+  success: Schema.NullOr(Schema.String),
   error: EnvironmentAuthorizationError,
 });
 
@@ -2349,6 +2360,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsServerSummarizeUpdateRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,

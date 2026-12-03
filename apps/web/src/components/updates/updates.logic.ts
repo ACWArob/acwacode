@@ -53,3 +53,14 @@ export function threadUpdate(
         : "Done";
   return [{ key, at, status, ref, thread }];
 }
+
+export function firstUpdateSentence(text: string): string {
+  const plain = text
+    .trim()
+    .replace(/^[#>*\s-]+/, "")
+    .replaceAll(/[`*_]/g, "");
+  return (
+    plain.match(/^[^\n]*?[.!?](?=\s|$)/)?.[0].slice(0, 240) ??
+    plain.split("\n", 1)[0]!.slice(0, 240)
+  );
+}

@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { orderUpdates, setUpdateSeen } from "./updates.logic";
+import { firstUpdateSentence, orderUpdates, setUpdateSeen } from "./updates.logic";
 
 it("orders unseen updates by urgency and recency, and can restore a dismissed update", () => {
   const entries = [
@@ -16,4 +16,11 @@ it("orders unseen updates by urgency and recency, and can restore a dismissed up
   expect(keys(seen)).toEqual(["failed", "done", "older", "running"]);
   expect(orderUpdates([{ ...entries[4], at: 6 }], seen)).toHaveLength(1);
   expect(keys(setUpdateSeen(seen, { key: "input", at: undefined }))).toEqual(keys({}));
+});
+
+it("uses the first readable sentence when the local summary is unavailable", () => {
+  expect(firstUpdateSentence("**Checks passed.** Review the changes when ready.")).toBe(
+    "Checks passed.",
+  );
+  expect(firstUpdateSentence("# Waiting for review\nSecond line")).toBe("Waiting for review");
 });
