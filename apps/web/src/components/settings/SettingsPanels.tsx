@@ -1867,6 +1867,24 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+        {!isProjectScope && (
+          <SettingsRow
+            serverScoped
+            title="Automatically archive threads"
+            description="Archive cross-project originals and finished chats with two turns or fewer after a day of inactivity."
+            settingKeys={["autoArchiveThreads"]}
+            control={
+              <ScopedSwitch
+                settingKeys={["autoArchiveThreads"]}
+                checked={settings.autoArchiveThreads}
+                onCheckedChange={(checked) =>
+                  updateSettings({ autoArchiveThreads: Boolean(checked) })
+                }
+                aria-label="Automatically archive threads"
+              />
+            }
+          />
+        )}
         <SettingsRow
           serverScoped
           {...searchableSetting("snooze-limited-threads")}

@@ -630,6 +630,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.guest-message.submit":
     case "thread.guest-message.dismiss":
     case "thread.settle":
+    case "thread.auto-archive":
     case "thread.auto-settle":
     case "thread.unsettle":
     case "thread.snooze":
@@ -4144,6 +4145,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     >,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    automaticArchive = false,
   ) {
     const thread = yield* projectionStore.getThread(command.threadId).pipe(
       Effect.mapError(
@@ -4692,6 +4694,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return {
             ...thread,
             archivedAt: now,
+            ...(automaticArchive ? { autoArchivedAt: now } : {}),
             titleRegeneration: null,
             guestShare: null,
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
@@ -15109,6 +15112,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.visit":
         yield* dispatchThreadVisit(command, events);
         break;
+      case "thread.auto-archive": {
+        if (!(yield* serverSettings.getSettings.pipe(mapDispatchError(command))).autoArchiveThreads)
+          break;
+        const candidates = yield* projectionStore
+          .getAutoArchiveCandidates(yield* DateTime.now, command.threadId)
+          .pipe(mapDispatchError(command));
+        if (candidates.length === 0) break;
+        yield* dispatchThreadMutation(
+          { ...command, type: "thread.archive" },
+          events,
+          effects,
+          true,
+        );
+        break;
+      }
       case "thread.auto-settle": {
         // Recheck live state; changes and explicit overrides take precedence over the sweep snapshot.
         const thread = yield* projectionStore

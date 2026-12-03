@@ -1,3 +1,6 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
+import { threadEnvironment } from "../state/threads";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
@@ -322,6 +325,7 @@ export function startThreadNotifications(
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    let lastAutoArchiveSequence = 0;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -330,6 +334,39 @@ export function startThreadNotifications(
             ? shell.snapshot.value.threads
             : null;
         if (threads !== null) {
+          const archives =
+            shell.autoArchives?.filter((item) => item.sequence > lastAutoArchiveSequence) ?? [];
+          if (archives.length > 0) {
+            lastAutoArchiveSequence = archives.at(-1)!.sequence;
+            refreshArchivedThreadsForEnvironment(environmentId);
+            const recent = archives.filter((item) => Date.now() - item.archivedAt < 10_000);
+            if (
+              recent.length > 0 &&
+              document.visibilityState === "visible" &&
+              document.hasFocus()
+            ) {
+              const toastId = toastManager.add({
+                title:
+                  recent.length === 1
+                    ? "Thread archived automatically"
+                    : `${recent.length} threads archived automatically`,
+                actionProps: {
+                  children: "Undo",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void Promise.all(
+                      recent.map(({ threadId }) =>
+                        runAtomCommand(registry, threadEnvironment.unarchive, {
+                          environmentId,
+                          input: { threadId },
+                        }),
+                      ),
+                    ).then(() => refreshArchivedThreadsForEnvironment(environmentId));
+                  },
+                },
+              });
+            }
+          }
           observeThreads(environmentId, entry, threads);
           return;
         }

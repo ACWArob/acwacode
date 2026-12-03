@@ -1,3 +1,4 @@
+import { AUTO_ARCHIVE_IDLE_MS, shouldAutoArchive } from "./autoArchiveRules.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
@@ -641,6 +642,10 @@ export interface ProjectionStoreV2Shape {
   readonly getLimitRecoveryWakeAt: (
     now: DateTime.Utc,
   ) => Effect.Effect<number | null, ProjectionStoreV2Error>;
+  readonly getAutoArchiveCandidates: (
+    now: DateTime.Utc,
+    threadId?: ThreadId,
+  ) => Effect.Effect<readonly ThreadId[], ProjectionStoreV2Error>;
   readonly getSettlementCandidates: (
     threadId?: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ProjectionSettlementCandidate>, ProjectionStoreV2Error>;
@@ -1899,6 +1904,7 @@ export function threadShellFromProjection(
     snoozedAt: projection.thread.snoozedAt ?? null,
     pinnedAt: projection.thread.pinnedAt ?? null,
 
+    autoArchivedAt: projection.thread.autoArchivedAt ?? null,
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: projection.thread.pinOrderKey ?? null,
     ...(projection.thread.tags?.length ? { tags: projection.thread.tags } : {}),
@@ -2196,6 +2202,7 @@ function shellFromState(input: {
     snoozedAt: input.state.thread.snoozedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
 
+    autoArchivedAt: input.state.thread.autoArchivedAt ?? null,
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
     pinOrderKey: input.state.thread.pinOrderKey ?? null,
     ...(input.state.thread.tags?.length ? { tags: input.state.thread.tags } : {}),
@@ -8423,6 +8430,73 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
     });
 
+    const getAutoArchiveCandidates: ProjectionStoreV2Shape["getAutoArchiveCandidates"] = Effect.fn(
+      "ProjectionStore.getAutoArchiveCandidates",
+    )(function* (now, threadId) {
+      const cutoff = DateTime.formatIso(
+        DateTime.subtract(now, { milliseconds: AUTO_ARCHIVE_IDLE_MS }),
+      );
+      const rows = yield* sql<{
+        thread_id: string;
+        updated_at: string;
+        moved: number;
+        turns: number;
+        finished_at: string | null;
+        blocked: number;
+      }>`
+        WITH eligible AS (
+          SELECT t.thread_id, t.updated_at,
+            EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_context_transfers transfer
+              JOIN orchestration_v2_projection_threads target ON target.thread_id = transfer.target_thread_id
+              WHERE transfer.source_thread_id = t.thread_id AND transfer.type = 'fork'
+                AND transfer.status IN ('resolved_native', 'resolved_portable', 'consumed') AND target.project_id != t.project_id
+                AND target.deleted_at IS NULL
+            ) AS moved
+          FROM orchestration_v2_projection_threads t
+          WHERE t.archived_at IS NULL AND t.deleted_at IS NULL
+            AND json_extract(t.payload_json, '$.autoArchivedAt') IS NULL
+            ${threadId === undefined ? sql`` : sql`AND t.thread_id = ${threadId}`}
+        )
+        SELECT e.*,
+          (SELECT COUNT(*) FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = e.thread_id AND NOT ${isSilentShellRun("r")}) AS turns,
+          (SELECT CASE WHEN r.status = 'completed' THEN r.completed_at END
+            FROM orchestration_v2_projection_runs r
+            WHERE r.thread_id = e.thread_id AND NOT ${isSilentShellRun("r")}
+            ORDER BY r.ordinal DESC LIMIT 1) AS finished_at,
+          (
+            json_extract(t.payload_json, '$.pinnedAt') IS NOT NULL OR
+            EXISTS (SELECT 1 FROM scheduled_tasks task WHERE task.thread_id = e.thread_id) OR
+            EXISTS (SELECT 1 FROM orchestration_v2_projection_runs r
+              WHERE r.thread_id = e.thread_id AND r.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')) OR
+            EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests request
+              WHERE request.thread_id = e.thread_id AND request.status = 'pending') OR
+            EXISTS (SELECT 1 FROM orchestration_v2_projection_turn_items item
+              WHERE item.thread_id = e.thread_id AND item.type = 'link_request' AND item.status = 'waiting')
+          ) AS blocked
+        FROM eligible e
+        JOIN orchestration_v2_projection_threads t ON t.thread_id = e.thread_id
+        WHERE e.moved OR e.updated_at <= ${cutoff}
+      `.pipe(Effect.mapError((cause) => new ProjectionStoreSetupError({ cause })));
+      return rows.flatMap((row) =>
+        shouldAutoArchive({
+          moved: row.moved === 1,
+          turns: row.turns,
+          finished: row.finished_at !== null,
+          blocked: row.blocked === 1,
+          idleMs:
+            DateTime.toEpochMillis(now) -
+            Math.max(
+              Date.parse(row.updated_at),
+              row.finished_at === null ? 0 : Date.parse(row.finished_at),
+            ),
+        })
+          ? [ThreadId.make(row.thread_id)]
+          : [],
+      );
+    });
+
     const getSettlementCandidates: ProjectionStoreV2Shape["getSettlementCandidates"] = (threadId) =>
       sql
         .withTransaction(
@@ -9441,6 +9515,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       getThreadShell: readOnReader(getThreadShell),
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
+      getAutoArchiveCandidates,
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
