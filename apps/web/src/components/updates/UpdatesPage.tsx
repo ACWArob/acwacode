@@ -7,27 +7,17 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { newMessageId } from "../../lib/utils";
 import { useProject, useThreadProjection } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
-import { useOrchestrationCommand } from "../../state/use-orchestration-command";
+import { environmentThreadDetails } from "../../state/threads";
 import { Button } from "../ui/button";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { firstUpdateSentence } from "./updates.logic";
-import { UpdateSummary, UpdatesMessage } from "./UpdatesMessage";
-import { useUpdates, useUpdatesState } from "./useUpdates";
+import { UpdatesInbox } from "./UpdatesInbox";
+import { UpdateStatusBadge, UpdateSummary, UpdatesMessage } from "./UpdatesMessage";
+import { type UpdateEntry, useUpdateReply, useUpdates, useUpdatesState } from "./useUpdates";
 
-type Entry = ReturnType<typeof useUpdates>[number];
-
-const statusColors = {
-  "Needs you": "bg-amber-500/15 text-amber-700 dark:text-amber-300",
-  Failed: "bg-red-500/15 text-red-700 dark:text-red-300",
-  Done: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
-  Running: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-  Logged: "bg-muted text-muted-foreground",
-};
-
-function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
+function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }) {
   const { ref, thread, status } = entry;
   const project = useProject({ environmentId: ref.environmentId, projectId: thread.projectId });
   const detail = useThreadProjection(ref)?.projection;
@@ -49,8 +39,7 @@ function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const canReply = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
-  const start = useOrchestrationCommand(threadEnvironment.startTurn);
-  const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput);
+  const commands = useUpdateReply();
   const gesture = useRef<{ id: number; x: number; y: number } | null>(null);
   const [offset, setOffset] = useState(0);
 
@@ -70,27 +59,8 @@ function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
     setSending(true);
     setError(null);
     const result = question
-      ? await respond({
-          environmentId: ref.environmentId,
-          input: { threadId: ref.threadId, requestId: question.requestId, answers },
-        })
-      : await start({
-          environmentId: ref.environmentId,
-          input: {
-            threadId: ref.threadId,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: reply.trim(),
-              attachments: [],
-            },
-            modelSelection: thread.modelSelection,
-            runtimeMode: thread.runtimeMode,
-            interactionMode: thread.interactionMode,
-            dispatchMode: status === "Running" ? "queue" : "start",
-            createdAt: new Date().toISOString(),
-          },
-        });
+      ? await commands.answer(entry, question.requestId, answers)
+      : await commands.startTurn(entry, reply.trim());
     setSending(false);
     if (result._tag === "Failure") {
       setError("Couldn’t send your reply. Try again or open the thread.");
@@ -242,11 +212,7 @@ function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
             <p className="break-words text-sm text-muted-foreground">
               {project?.title ?? "Project"}
             </p>
-            <span
-              className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${statusColors[status]}`}
-            >
-              {status}
-            </span>
+            <UpdateStatusBadge status={status} />
           </div>
           <h2 className="break-words text-xl font-semibold tracking-tight">{thread.title}</h2>
           {assistant?.type === "assistant_message" &&
@@ -302,7 +268,7 @@ function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
   );
 }
 
-function CompactUpdate({ entry }: { entry: Entry }) {
+function CompactUpdate({ entry }: { entry: UpdateEntry }) {
   const [expanded, setExpanded] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copyError, setCopyError] = useState(false);
@@ -353,7 +319,7 @@ function CompactUpdate({ entry }: { entry: Entry }) {
   );
 }
 
-function UpdateList({ title, entries }: { title: string; entries: readonly Entry[] }) {
+function UpdateList({ title, entries }: { title: string; entries: readonly UpdateEntry[] }) {
   if (entries.length === 0) return null;
   return (
     <section className="mt-6">
@@ -371,6 +337,8 @@ export function UpdatesPage() {
   const updates = useUpdates();
   const undo = useUpdatesState((state) => state.undo);
   const restore = useUpdatesState((state) => state.restore);
+  const view = useUpdatesState((state) => state.view);
+  const setView = useUpdatesState((state) => state.setView);
   const attention = updates.filter(
     (update) => update.status === "Needs you" || update.status === "Failed",
   );
@@ -386,32 +354,50 @@ export function UpdatesPage() {
               {toReview} {toReview === 1 ? "thread" : "threads"} to review
             </p>
           </div>
-          <Button variant="outline" size="sm" disabled={!undo} onClick={restore}>
-            <Undo2Icon /> Undo seen
-          </Button>
-        </header>
-        {entry ? (
-          <UpdateCard key={entry.key} entry={entry} stacked={attention.length > 1} />
-        ) : updates.length === 0 ? (
-          <div className="rounded-2xl border border-dashed p-8 text-center text-muted-foreground">
-            <InboxIcon className="mx-auto mb-3 size-5" />
-            <p>You’re caught up.</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <ToggleGroup
+              aria-label="Updates view"
+              value={[view]}
+              onValueChange={(next) => {
+                if (next[0] === "cards" || next[0] === "inbox") setView(next[0]);
+              }}
+            >
+              <Toggle value="cards">Cards</Toggle>
+              <Toggle value="inbox">Inbox</Toggle>
+            </ToggleGroup>
+            <Button variant="outline" size="sm" disabled={!undo} onClick={restore}>
+              <Undo2Icon /> Undo seen
+            </Button>
           </div>
-        ) : null}
-        <UpdateList
-          title="Finished"
-          entries={updates.filter((update) => update.status === "Done")}
-        />
-        <UpdateList
-          title="Running"
-          entries={updates.filter((update) => update.status === "Running")}
-        />
-        <div className="text-muted-foreground">
-          <UpdateList
-            title="Logged"
-            entries={updates.filter((update) => update.status === "Logged")}
-          />
-        </div>
+        </header>
+        {view === "inbox" ? (
+          <UpdatesInbox entries={updates} />
+        ) : (
+          <>
+            {entry ? (
+              <UpdateCard key={entry.key} entry={entry} stacked={attention.length > 1} />
+            ) : updates.length === 0 ? (
+              <div className="rounded-2xl border border-dashed p-8 text-center text-muted-foreground">
+                <InboxIcon className="mx-auto mb-3 size-5" />
+                <p>You’re caught up.</p>
+              </div>
+            ) : null}
+            <UpdateList
+              title="Finished"
+              entries={updates.filter((update) => update.status === "Done")}
+            />
+            <UpdateList
+              title="Running"
+              entries={updates.filter((update) => update.status === "Running")}
+            />
+            <div className="text-muted-foreground">
+              <UpdateList
+                title="Logged"
+                entries={updates.filter((update) => update.status === "Logged")}
+              />
+            </div>
+          </>
+        )}
       </div>
     </main>
   );

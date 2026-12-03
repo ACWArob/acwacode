@@ -6,6 +6,8 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 // "Logged" is a run that produced no result: nothing to review, so it sits last and uncounted.
 const priority = { "Needs you": 0, Failed: 1, Done: 2, Running: 3, Logged: 4 };
 
+export type UpdateStatus = keyof typeof priority;
+
 interface Update {
   key: string;
   at: number;

@@ -6,7 +6,25 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { serverEnvironment } from "../../state/server";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
-import { firstUpdateSentence } from "./updates.logic";
+import { firstUpdateSentence, type UpdateStatus } from "./updates.logic";
+
+const statusColors: Record<UpdateStatus, string> = {
+  "Needs you": "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+  Failed: "bg-red-500/15 text-red-700 dark:text-red-300",
+  Done: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+  Running: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  Logged: "bg-muted text-muted-foreground",
+};
+
+export function UpdateStatusBadge({ status }: { status: UpdateStatus }) {
+  return (
+    <span
+      className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-medium ${statusColors[status]}`}
+    >
+      {status}
+    </span>
+  );
+}
 
 export function UpdateSummary({
   threadRef,
