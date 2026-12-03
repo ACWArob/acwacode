@@ -29,7 +29,7 @@ export function RightPanelSheet(props: {
         className={cn(
           "w-[min(42vw,28rem)] min-w-80 max-w-[28rem] max-[760px]:w-[min(88vw,24rem)] max-[760px]:min-w-0 wco:mt-(--workspace-topbar-height) wco:h-[calc(100%-var(--workspace-topbar-height))] wco:max-h-[calc(100%-var(--workspace-topbar-height))]",
           // An iPad writes on its note sheet in here.
-          tablet && "w-[min(72vw,44rem)] max-w-[44rem]",
+          tablet && "w-[min(72vw,44rem)] max-w-[44rem] max-[760px]:w-[min(88vw,44rem)]",
         )}
       >
         <SheetHeader className="sr-only">

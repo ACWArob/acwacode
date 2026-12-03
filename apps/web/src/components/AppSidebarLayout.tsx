@@ -45,6 +45,7 @@ import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { PhoneTabBar } from "./PhoneTabBar";
 import { useDeviceLayout } from "../hooks/useDeviceLayout";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useKeyboardViewportHeight } from "../hooks/useKeyboardViewportHeight";
 import { startLongPressContextMenu } from "../lib/longPressContextMenu";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
@@ -495,9 +496,9 @@ export function AppSidebarLayout({
   const deviceLayout = useDeviceLayout();
   const phone = deviceLayout === "phone";
   const keyboardHeight = useKeyboardViewportHeight(deviceLayout !== "desktop");
-  const touchLayout = deviceLayout !== "desktop";
+  const touch = useMediaQuery({ pointer: "coarse" });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- document pointer listeners that give touch screens a long-press context menu
-  useEffect(() => (touchLayout ? startLongPressContextMenu(document) : undefined), [touchLayout]);
+  useEffect(() => (touch ? startLongPressContextMenu(document) : undefined), [touch]);
   const sidebarProviderStyle = {
     "--sidebar-width": `${Math.max(
       deviceLayout === "tablet" ? TABLET_THREAD_SIDEBAR_MIN_WIDTH : 0,
@@ -571,7 +572,8 @@ export function AppSidebarLayout({
         </div>
         {showSidebar && !studyFocusMode && phone ? <PhoneTabBar /> : null}
         <BackgroundThreadAnnouncer />
-        {showSidebar ? null : <SidebarControl showSidebar={false} />}
+        {/* Also where a phone, with no top bar, keeps the shell commands registered. */}
+        {!showSidebar || (phone && !studyFocusMode) ? <SidebarControl showSidebar={false} /> : null}
         {studyFocusMode ? <SidebarControl showSidebar studyFocusMode /> : null}
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>

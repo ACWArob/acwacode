@@ -359,12 +359,22 @@ export function writeTalkToCutIn(enabled: boolean): void {
   }
 }
 
-/** The call screen stays open or closed across chat switches in this tab; a new tab starts closed. */
-export function readCallScreenOpen(): boolean {
+/** A narrow window with a mouse starts on the call screen; touch devices start on the chat. */
+function startsOnCallScreen(): boolean {
   try {
-    return window.sessionStorage.getItem(CALL_SCREEN_KEY) === "1";
+    return window.matchMedia("(max-width: 640px) and (pointer: fine)").matches;
   } catch {
     return false;
+  }
+}
+
+/** The call screen stays open or closed across chat switches in this tab. */
+export function readCallScreenOpen(): boolean {
+  try {
+    const stored = window.sessionStorage.getItem(CALL_SCREEN_KEY);
+    return stored === null ? startsOnCallScreen() : stored === "1";
+  } catch {
+    return startsOnCallScreen();
   }
 }
 
