@@ -1798,10 +1798,13 @@ export function NoteSheetPanel(props: {
     },
     onDuplicatePage: () => commit(duplicatePage(sheet()), true),
     onDeletePage: () => {
-      void confirmed(
-        sheet().pages.length > 1 ? "Delete this page?" : "This is the only page. Clear it?",
-      ).then((ok) => {
-        if (ok) commit(deletePage(sheet()), true);
+      // No confirm prompt: iPad home-screen apps drop window.confirm, so undo replaces it.
+      const before = sheet();
+      commit(deletePage(before), true);
+      toastManager.add({
+        type: "success",
+        title: before.pages.length > 1 ? "Page deleted" : "Page cleared",
+        actionProps: { children: "Undo", onClick: () => commit(before, true) },
       });
     },
     onClearPage: () => {
