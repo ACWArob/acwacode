@@ -739,6 +739,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["notification sound alert completion input approval desktop"],
   },
   {
+    id: "completion-banners",
+    title: "Banners for finished runs",
+    to: "/settings/general",
+    searchTerms: ["notification banner completion finished usage limit"],
+  },
+  {
+    id: "push-notifications",
+    title: "Push notifications",
+    to: "/settings/general",
+    searchTerms: ["notification push phone ipad background closed approval input failed"],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",

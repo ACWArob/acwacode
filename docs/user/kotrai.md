@@ -294,6 +294,20 @@ exactly those steps and reports back, and your next message goes back to Claude.
 
 A browser only allows the microphone on HTTPS, so voice input and calls need this route.
 
+### Notifications
+
+kotrai notifies you when a thread needs an approval or an answer, or fails. A usage limit isn't
+counted as a failure. For banners when runs finish too, turn on **Banners for finished runs** in
+**Settings → General → Notifications**.
+
+- **Phone, iPad or another browser:** turn on **Push notifications** in the same place. It works
+  with the page closed, needs the HTTPS address, and on iPhone and iPad only from the Home Screen
+  app. Tap a notification to open its thread. Nothing is pushed for a thread you're looking at.
+- **Mac app:** choose a banner option under **Thread notifications**. Closing the window now hides
+  it, so notifications keep coming; **Quit** stops them.
+
+Your computer has to be awake with kotrai running.
+
 ### Pairing links
 
 From a checkout of this repository on the Mac, with kotrai running:

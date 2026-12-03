@@ -74,6 +74,7 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
   }) as never,
   getClientSettings: (() => ({
     notificationMode: state.mode,
+    completionBannersEnabled: true,
     inAppNotificationsEnabled: state.inApp,
   })) as never,
 }));

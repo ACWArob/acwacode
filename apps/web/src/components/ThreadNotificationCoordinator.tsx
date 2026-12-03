@@ -11,6 +11,7 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { threadNotificationTag } from "@t3tools/shared/threadNotificationTag";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
@@ -31,7 +32,6 @@ import {
   hasNotificationSound,
   playNotificationSound,
   setNotificationBadge,
-  threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
@@ -144,7 +144,11 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
-    const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
+    const {
+      notificationMode: mode,
+      inAppNotificationsEnabled,
+      completionBannersEnabled,
+    } = getClientSettings();
     const active = activeThread();
     const title =
       kind === "completion"
@@ -167,7 +171,9 @@ export function startThreadNotifications(
     const presentation = threadNotificationPresentation({
       focused,
       viewingThread: active.environmentId === environmentId && active.threadId === thread.id,
+      // Banners are for threads that need the user or failed, unless finished runs are opted in.
       systemBanners:
+        (completionBannersEnabled || (kind !== "completion" && status !== "limited")) &&
         hasDesktopNotifications(mode) &&
         typeof Notification !== "undefined" &&
         Notification.permission === "granted",

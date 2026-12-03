@@ -1468,6 +1468,18 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverSummarizeUpdate,
       staleTimeMs: 60_000,
     }),
+    getPushKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:get-push-key",
+      tag: WS_METHODS.serverGetPushKey,
+    }),
+    subscribePush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:subscribe-push",
+      tag: WS_METHODS.serverSubscribePush,
+    }),
+    unsubscribePush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unsubscribe-push",
+      tag: WS_METHODS.serverUnsubscribePush,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,

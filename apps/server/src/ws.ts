@@ -127,6 +127,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
 import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
+import * as WebPush from "./notifications/WebPush.ts";
 import { findLoggedRuns } from "./orchestration-v2/UpdateVerdicts.ts";
 import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
 import { classifyTask } from "./textGeneration/taskClassifier.ts";
@@ -1589,6 +1590,7 @@ export const layerWsRpc = (
       const secretCheck = yield* SecretCheck.SecretCheck;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
+      const webPush = yield* WebPush.WebPush;
       const sourceControlRepositories =
         yield* SourceControlRepositoryService.SourceControlRepositoryService;
       const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
@@ -2778,6 +2780,10 @@ export const layerWsRpc = (
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
         [WS_METHODS.serverSummarizeUpdate]: (input) => textGenerators.summarizeUpdate(input),
+        [WS_METHODS.serverGetPushKey]: () =>
+          webPush.publicKey.pipe(Effect.map((publicKey) => ({ publicKey }))),
+        [WS_METHODS.serverSubscribePush]: (input) => webPush.subscribe(currentSessionId, input),
+        [WS_METHODS.serverUnsubscribePush]: (input) => webPush.unsubscribe(input.endpoint),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>

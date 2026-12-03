@@ -70,6 +70,17 @@ const setup = Effect.gen(function* () {
 });
 
 describe("command permissions", () => {
+  it.effect("requires the destination operate grant to subscribe a device to push", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const check = createCommandPermissions(runtime, WS_METHODS.serverSubscribePush);
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      expect(registry.get(check.permissionAtom(env))).toBe(false);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      yield* check.authorize(registry, env);
+    }),
+  );
+
   it.effect("requires the destination read grant to refresh providers", () =>
     Effect.gen(function* () {
       const registry = yield* setup;

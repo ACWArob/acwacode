@@ -24,6 +24,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.planDispatch]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.startDispatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
+  // A subscribed device is told about every thread, so only those who can act on them.
+  [WS_METHODS.serverGetPushKey]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverSubscribePush]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverUnsubscribePush]: AuthOrchestrationOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,

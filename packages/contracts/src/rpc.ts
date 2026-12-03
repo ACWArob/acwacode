@@ -1,4 +1,10 @@
 import {
+  WebPushError,
+  WebPushKeyResult,
+  WebPushSubscribeInput,
+  WebPushUnsubscribeInput,
+} from "./webPush.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -599,6 +605,9 @@ export const WS_METHODS = {
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverSummarizeUpdate: "server.summarizeUpdate",
+  serverGetPushKey: "server.getPushKey",
+  serverSubscribePush: "server.subscribePush",
+  serverUnsubscribePush: "server.unsubscribePush",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
@@ -1235,6 +1244,24 @@ const WsServerSummarizeUpdateRpc = Rpc.make(WS_METHODS.serverSummarizeUpdate, {
   }),
   success: Schema.NullOr(Schema.String),
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetPushKeyRpc = Rpc.make(WS_METHODS.serverGetPushKey, {
+  payload: Schema.Struct({}),
+  success: WebPushKeyResult,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSubscribePushRpc = Rpc.make(WS_METHODS.serverSubscribePush, {
+  payload: WebPushSubscribeInput,
+  success: Schema.Void,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsServerUnsubscribePushRpc = Rpc.make(WS_METHODS.serverUnsubscribePush, {
+  payload: WebPushUnsubscribeInput,
+  success: Schema.Void,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
 });
 
 const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGeneratorModels, {
@@ -2386,6 +2413,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerSummarizeUpdateRpc,
+  WsServerGetPushKeyRpc,
+  WsServerSubscribePushRpc,
+  WsServerUnsubscribePushRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
