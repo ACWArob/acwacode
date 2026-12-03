@@ -45,7 +45,7 @@ export function PhoneTabBar() {
     <nav
       aria-label="Main"
       data-phone-tab-bar=""
-      className="flex shrink-0 border-t border-border bg-background pb-safe"
+      className="flex shrink-0 border-t border-border bg-background pr-safe pb-safe pl-safe"
     >
       <Link
         to="/chats"

@@ -1116,6 +1116,15 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 /* Safe-area inset utilities for surfaces that opt into edge-to-edge rendering.
    Insets resolve to 0 when the browser already constrains the layout viewport
    to the safe area. */
+/* A long press opens our menu, so iOS must not select the row's text or show its own. */
+@media (pointer: coarse) {
+  [data-long-press] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
 @utility pt-safe {
   padding-top: max(env(safe-area-inset-top), 0px);
 }

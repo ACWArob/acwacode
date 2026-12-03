@@ -298,6 +298,8 @@ On a phone, the bar at the bottom moves between **Chats**, **Projects**, **Tasks
 **Settings**. Inside a chat, the arrows button at the top left switches to another chat, and your
 phone's swipe-back gesture returns to where you were. The bar steps aside while the keyboard is up.
 **Settings** opens as a list of sections, each on its own page.
+Press and hold a chat or project for the menu a right-click opens. On iPad, the side panel slides
+over the chat; tap outside it to close it. A hardware keyboard uses your usual shortcuts.
 
 ### Notifications
 

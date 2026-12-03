@@ -14,7 +14,7 @@ function ChatsRouteView() {
   return (
     <main
       aria-label="Chats"
-      className="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar text-sidebar-foreground"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-sidebar pr-safe pl-safe text-sidebar-foreground"
     >
       <ThreadSidebar routeReveal={reveal} />
     </main>

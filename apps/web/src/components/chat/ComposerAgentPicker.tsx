@@ -43,7 +43,7 @@ export function ComposerAgentPicker(props: {
         render={
           <button
             type="button"
-            className="flex min-w-0 items-center rounded-sm hover:underline"
+            className="flex min-w-0 items-center rounded-sm hover:underline pointer-coarse:min-h-9"
             aria-label="Choose who answers"
           />
         }

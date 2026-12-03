@@ -111,7 +111,7 @@ export const CabinetThreadRow = memo(function CabinetThreadRow(props: {
   const proposalCount = useThreadProposalCount(thread.environmentId, thread.id);
   const displayTitle = thread.title.replace(/^#+\s*/, "") || thread.title;
   const rowClass = cn(
-    "mx-1.5 flex w-[calc(100%-0.75rem)] min-w-0 h-7 items-center gap-1.75 rounded-md px-2.5 py-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70",
+    "mx-1.5 flex w-[calc(100%-0.75rem)] min-w-0 h-7 pointer-coarse:h-11 items-center gap-1.75 rounded-md px-2.5 py-0 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70",
     selected
       ? "bg-sidebar-row-selected font-semibold text-sidebar-foreground ring-1 ring-inset ring-sidebar-foreground/8"
       : "hover:bg-sidebar-row-hover",
@@ -162,7 +162,7 @@ export const CabinetThreadRow = memo(function CabinetThreadRow(props: {
     <li
       data-testid="cabinet-thread-row"
       data-thread-key={threadKey}
-      className="[contain-intrinsic-block-size:28px] [content-visibility:auto]"
+      className="[contain-intrinsic-block-size:28px] [content-visibility:auto] pointer-coarse:[contain-intrinsic-block-size:44px]"
     >
       {renaming ? (
         <div ref={rowRef} className={rowClass} onContextMenu={handleContextMenu}>
@@ -173,6 +173,7 @@ export const CabinetThreadRow = memo(function CabinetThreadRow(props: {
           ref={rowRef}
           type="button"
           data-sidebar-row={threadKey}
+          data-long-press=""
           data-sidebar-parent={props.parentKey}
           aria-current={selected ? "page" : undefined}
           className={rowClass}

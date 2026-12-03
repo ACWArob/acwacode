@@ -10,7 +10,8 @@ export function RightPanelSheet(props: {
   open: boolean;
   onClose: () => void;
 }) {
-  const tablet = useDeviceLayout() === "tablet";
+  const layout = useDeviceLayout();
+  const tablet = layout === "tablet";
   return (
     <Sheet
       open={props.open}
@@ -34,7 +35,14 @@ export function RightPanelSheet(props: {
         <SheetHeader className="sr-only">
           <SheetTitle>Workspace panel</SheetTitle>
         </SheetHeader>
-        {props.children}
+        {layout === "desktop" ? (
+          props.children
+        ) : (
+          // Keeps the panel clear of the status bar, notch and home indicator.
+          <div className="flex min-h-0 flex-1 flex-col pt-safe pr-safe pb-safe">
+            {props.children}
+          </div>
+        )}
       </SheetPopup>
     </Sheet>
   );

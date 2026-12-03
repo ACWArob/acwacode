@@ -46,6 +46,7 @@ import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { PhoneTabBar } from "./PhoneTabBar";
 import { useDeviceLayout } from "../hooks/useDeviceLayout";
 import { useKeyboardViewportHeight } from "../hooks/useKeyboardViewportHeight";
+import { startLongPressContextMenu } from "../lib/longPressContextMenu";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
@@ -494,6 +495,9 @@ export function AppSidebarLayout({
   const deviceLayout = useDeviceLayout();
   const phone = deviceLayout === "phone";
   const keyboardHeight = useKeyboardViewportHeight(deviceLayout !== "desktop");
+  const touchLayout = deviceLayout !== "desktop";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- document pointer listeners that give touch screens a long-press context menu
+  useEffect(() => (touchLayout ? startLongPressContextMenu(document) : undefined), [touchLayout]);
   const sidebarProviderStyle = {
     "--sidebar-width": `${Math.max(
       deviceLayout === "tablet" ? TABLET_THREAD_SIDEBAR_MIN_WIDTH : 0,

@@ -227,7 +227,7 @@ function ParkedGroupHeader(props: {
       type="button"
       data-sidebar-row={PARKED_ROW_KEY}
       aria-expanded={props.expanded}
-      className="mx-1.5 mt-2 flex h-7 w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-md pl-2 text-left text-10_5 font-semibold tracking-label text-sidebar-muted-foreground uppercase outline-none hover:bg-sidebar-row-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className="mx-1.5 mt-2 flex h-7 pointer-coarse:h-11 w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-md pl-2 text-left text-10_5 font-semibold tracking-label text-sidebar-muted-foreground uppercase outline-none hover:bg-sidebar-row-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
       onClick={props.onToggle}
     >
       <ChevronRightIcon
@@ -811,7 +811,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
               {model.hiddenSettledCount > 0 ? (
                 <button
                   type="button"
-                  className="mx-1.5 mt-0.5 flex h-7 w-[calc(100%-0.75rem)] items-center rounded-md pl-7 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
+                  className="mx-1.5 mt-0.5 flex h-7 pointer-coarse:h-11 w-[calc(100%-0.75rem)] items-center rounded-md pl-7 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
                   onClick={model.showMoreSettled}
                 >
                   {model.settledLoading ? gt("Loading") : gt("Show more")}
