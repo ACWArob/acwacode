@@ -26,6 +26,7 @@ import { canShareWithGuestAtom } from "~/components/chat/guestShareAvailability"
 import { SidebarChromeFooter, SidebarChromeHeader } from "~/components/sidebar/SidebarChrome";
 import { SidebarFolderDrop } from "~/components/sidebar/SidebarFolderDrop";
 import { useActiveRowReveal, type SidebarRouteReveal } from "~/components/sidebar/routeReveal";
+import { useDeviceLayout } from "~/hooks/useDeviceLayout";
 import {
   folderTerminalRouteParams,
   useFolderTerminalActions,
@@ -279,6 +280,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
   const model = useCabinetSidebarModel({ query, routeThreadRef });
   const { routeRowThreadKey } = model;
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRowThreadKey);
+  const phone = useDeviceLayout() === "phone";
 
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const renamingOriginalTitleRef = useRef("");
@@ -664,7 +666,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
 
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} />
+      {phone ? null : <SidebarChromeHeader isElectron={isElectron} />}
       <SidebarContent
         fixedHeader={
           <CabinetSidebarHeader
@@ -819,7 +821,8 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
           ) : null}
         </div>
       </SidebarContent>
-      <FilesDrawer target={drawerTarget} />
+      {/* A phone's list is for finding chats; files live in the side panel. */}
+      {phone ? null : <FilesDrawer target={drawerTarget} />}
       <SidebarChromeFooter />
       {menuRequest ? (
         <ThreadMenuLauncher

@@ -294,6 +294,10 @@ exactly those steps and reports back, and your next message goes back to Claude.
 
 A browser only allows the microphone on HTTPS, so voice input and calls need this route.
 
+On a phone, the bar at the bottom moves between **Chats**, **Projects**, **Tasks** and
+**Settings**. Inside a chat, the arrows button at the top left switches to another chat, and your
+phone's swipe-back gesture returns to where you were. The bar steps aside while the keyboard is up.
+
 ### Notifications
 
 kotrai notifies you when a thread needs an approval or an answer, or fails. A usage limit isn't

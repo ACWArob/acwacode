@@ -2,8 +2,6 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { CalendarClockIcon, FolderIcon, MessageSquareIcon, SettingsIcon } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
-import { useSidebar } from "./ui/sidebar";
-
 export const PHONE_TAB_BAR_HEIGHT = "calc(3.5rem + env(safe-area-inset-bottom))";
 
 const NOT_TYPED_INPUTS = new Set(["button", "checkbox", "color", "file", "radio", "range"]);
@@ -38,7 +36,6 @@ const TAB_CLASS =
 export function PhoneTabBar() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const hidden = usePhoneTabBarHidden();
-  const { toggleSidebar } = useSidebar();
   if (hidden) return null;
   const projects = pathname === "/settings/projects";
   const tasks = pathname === "/settings/scheduled-tasks";
@@ -50,15 +47,14 @@ export function PhoneTabBar() {
       data-phone-tab-bar=""
       className="relative z-[60] flex shrink-0 border-t border-border bg-background pb-safe"
     >
-      <button
-        type="button"
+      <Link
+        to="/chats"
         className={TAB_CLASS}
         aria-current={current(!projects && !tasks && !settings)}
-        onClick={toggleSidebar}
       >
         <MessageSquareIcon className="size-5" />
         Chats
-      </button>
+      </Link>
       <Link to="/settings/projects" className={TAB_CLASS} aria-current={current(projects)}>
         <FolderIcon className="size-5" />
         Projects

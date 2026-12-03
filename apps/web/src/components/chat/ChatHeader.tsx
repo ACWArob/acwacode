@@ -46,6 +46,8 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { useDeviceLayout } from "../../hooks/useDeviceLayout";
+import { ThreadSwitcherButton } from "./ThreadSwitcherButton";
 import { ThreadHeaderChips } from "../../cabinet/board/cards/ThreadHeaderChips";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { StudyFocusModeButton } from "./StudyFocusModeButton";
@@ -101,6 +103,7 @@ export const ChatHeader = memo(function ChatHeader({
   const activeProjectName = activeProject?.isScratch ? "No project" : activeProject?.title;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
+  const phone = useDeviceLayout() === "phone";
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
@@ -349,6 +352,7 @@ export const ChatHeader = memo(function ChatHeader({
       )}
       onContextMenu={handleHeaderContextMenu}
     >
+      {phone ? <ThreadSwitcherButton threadId={activeThreadId} /> : null}
       <WorkspaceBreadcrumb
         ariaLabel="Thread breadcrumb"
         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
@@ -480,7 +484,7 @@ export const ChatHeader = memo(function ChatHeader({
             </Tooltip>
           ) : null}
         </WorkspaceBreadcrumbItem>
-        {activeProject ? (
+        {phone ? null : activeProject ? (
           <WorkspaceBreadcrumbItem className="shrink">
             <Tooltip>
               <TooltipTrigger
@@ -545,7 +549,7 @@ export const ChatHeader = memo(function ChatHeader({
           </TooltipPopup>
         </Tooltip>
       ) : null}
-      {isServerThread ? <ThreadHeaderChips threadRef={activeThreadRef} /> : null}
+      {isServerThread && !phone ? <ThreadHeaderChips threadRef={activeThreadRef} /> : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
       <StudyFocusModeButton threadRef={activeThreadRef} />
     </div>

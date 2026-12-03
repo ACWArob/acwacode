@@ -260,7 +260,12 @@ export function CallScreen(props: {
   );
 }
 
-function ThreadPicker(props: { readonly currentThreadId: string; readonly onPicked: () => void }) {
+export function ThreadPicker(props: {
+  readonly currentThreadId: string;
+  readonly onPicked: () => void;
+  /** Off where opening the list should not also raise the keyboard. */
+  readonly autoFocus?: boolean;
+}) {
   const navigate = useNavigate();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
@@ -284,7 +289,7 @@ function ThreadPicker(props: { readonly currentThreadId: string; readonly onPick
         placeholder="Search projects and chats"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        autoFocus
+        autoFocus={props.autoFocus ?? true}
       />
       {matches.length === 0 ? (
         <p className="text-muted-foreground text-sm">No chats match.</p>

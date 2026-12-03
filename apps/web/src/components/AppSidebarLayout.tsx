@@ -523,7 +523,7 @@ export function AppSidebarLayout({
           <TopBar leading={<SidebarControl showSidebar />} />
         ) : null}
         <div className="flex min-h-0 min-w-0 flex-1">
-          {showSidebar ? (
+          {showSidebar && !phone ? (
             <>
               <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
               <Sidebar
