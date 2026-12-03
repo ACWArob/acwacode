@@ -386,6 +386,8 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   **New note** opens a blank page on this chat's sheet; tap a recent note to open that chat's sheet.
 - Write with an Apple Pencil, a mouse, or a finger. Once you have used a pencil, fingers scroll the
   page instead of drawing.
+- Pinch to zoom the page and drag with two fingers to move around it (on a trackpad, pinch and
+  scroll). Double-tap with a scrolling finger, or press **Fit**, to go back to full page.
 - Pick pen, highlighter, straight line, text, eraser (erases whole strokes), or lasso, plus colour
   and width. Undo and redo work per page.
 - With the text tool, tap the page to type in a text box (the width buttons set the text size), and

@@ -14,6 +14,20 @@ import { flushSync } from "react-dom";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { observeResize } from "~/lib/observeResize";
 import { Button } from "../ui/button";
+import {
+  canvasRatio,
+  type Fingers,
+  fingersOf,
+  isDoubleTap,
+  isTap,
+  NOTE_ZOOM_MIN,
+  type NoteView,
+  pinchMayStart,
+  pinchView,
+  type Tap,
+  wheelZoom,
+  zoomView,
+} from "./noteZoom.logic";
 import { noteSheetSavePdf } from "../../state/noteSheets";
 import { toastManager } from "../ui/toast";
 import {
@@ -52,6 +66,7 @@ import {
   NOTE_WIDTHS,
   type NoteBackground,
   type NoteImageItem,
+  type NotePage,
   type NoteItem,
   noteItemId,
   noteSheetPdfName,
@@ -180,6 +195,8 @@ const IMAGE_ENCODINGS: ReadonlyArray<readonly [maxSide: number, quality: number]
   [800, 0.6],
 ];
 const MAX_CACHED_IMAGES = 48;
+/** How long a trackpad pinch rests before the ink is redrawn sharp. */
+const ZOOM_IDLE_MS = 160;
 /** How long the pen rests before the current page's thumbnail is redrawn. */
 const STRIP_IDLE_MS = 900;
 
@@ -368,11 +385,11 @@ function drawPaper(
   ctx.restore();
 }
 
-/** A canvas context drawing in page units at `scale` CSS pixels per unit. */
-function canvasContext(canvas: HTMLCanvasElement | null, scale: number) {
+/** A canvas context drawing in page units, on a canvas as wide as the page. */
+function canvasContext(canvas: HTMLCanvasElement | null) {
   const ctx = canvas?.getContext("2d");
   if (!ctx) return null;
-  const ratio = scale * window.devicePixelRatio;
+  const ratio = canvas!.width / PAGE_WIDTH;
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   return ctx;
 }
@@ -514,12 +531,11 @@ interface PaintView {
 
 function paintPage(
   canvas: HTMLCanvasElement | null,
-  scale: number,
   sheet: NoteSheet,
   view: PaintView,
   background: ImageBitmap | null,
 ): void {
-  const ctx = canvasContext(canvas, scale);
+  const ctx = canvasContext(canvas);
   if (!ctx) return;
   const page = currentPage(sheet);
   ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
@@ -746,7 +762,33 @@ type Gesture =
   | { kind: "lasso"; pointerId: number; path: NotePoint[]; length: number }
   | { kind: "text"; pointerId: number; start: NotePoint }
   | TransformGesture
-  | { kind: "scroll"; pointerId: number; lastY: number };
+  | ScrollGesture;
+
+interface ScrollGesture {
+  kind: "scroll";
+  pointerId: number;
+  start: { readonly x: number; readonly y: number };
+  startedAt: number;
+  last: { x: number; y: number };
+}
+
+/** Two fingers moving the page, measured against how things stood when the second landed. */
+interface Pinch {
+  readonly ids: readonly [number, number];
+  readonly view: NoteView;
+  readonly start: Fingers;
+}
+
+const scrollGesture = (event: {
+  readonly pointerId: number;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly timeStamp: number;
+}): ScrollGesture => {
+  const at = { x: event.clientX, y: event.clientY };
+  const { pointerId, timeStamp: startedAt } = event;
+  return { kind: "scroll", pointerId, start: at, startedAt, last: { ...at } };
+};
 
 /** Selection bounds padded past the strokes' ink and the items' boxes; null when empty. */
 function selectionOf(
@@ -816,6 +858,17 @@ export function NoteSheetPanel(props: {
   const saveTimerRef = useRef<number | null>(null);
   const holdTimerRef = useRef<number | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef(NOTE_ZOOM_MIN);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const touchesRef = useRef(new Map<number, { x: number; y: number }>());
+  const firstTouchAtRef = useRef(0);
+  const pinchRef = useRef<Pinch | null>(null);
+  const lastTapRef = useRef<Tap | null>(null);
+  const penAtRef = useRef(Number.NEGATIVE_INFINITY);
+  const paintedBackgroundRef = useRef<{
+    readonly source: NotePage["background"];
+    readonly background: ImageBitmap;
+  } | null>(null);
   const selectionRef = useRef<Selection | null>(null);
   const paintTokenRef = useRef(0);
   const editingRef = useRef<NoteTextItem | null>(null);
@@ -843,8 +896,6 @@ export function NoteSheetPanel(props: {
     holdTimerRef.current = null;
   };
 
-  const context = (canvas: HTMLCanvasElement | null) => canvasContext(canvas, scaleRef.current);
-
   /**
    * Paints the page at once, then again when its PDF background or images are ready (cached ones
    * resolve before the next frame). A newer redraw or a page change drops the late repaint.
@@ -855,10 +906,18 @@ export function NoteSheetPanel(props: {
     const shown: PaintView = editingId
       ? { ...paintView, hidden: new Set([...(paintView.hidden ?? []), editingId]) }
       : paintView;
-    const paint = (background: ImageBitmap | null) =>
-      paintPage(inkRef.current, scaleRef.current, sheetRef.current, shown, background);
-    paint(null);
     const page = currentPage(sheetRef.current);
+    const paint = (background: ImageBitmap | null) => {
+      if (background) paintedBackgroundRef.current = { source: page.background, background };
+      paintPage(inkRef.current, sheetRef.current, shown, background);
+    };
+    // The same PDF page at its old size stands in until the new one renders; a closed one is 0 wide.
+    const painted = paintedBackgroundRef.current;
+    paint(
+      painted && painted.source === page.background && painted.background.width > 0
+        ? painted.background
+        : null,
+    );
     // One repaint once math fonts arrive; a newer redraw supersedes it.
     void mathFontsFor(page.items)?.then(() => {
       if (paintTokenRef.current === token) redrawInk(paintView);
@@ -867,7 +926,7 @@ export function NoteSheetPanel(props: {
       item.kind === "image" && !readyImage(item.src) ? [loadImage(item.src)] : [],
     );
     if (!page.background && pendingImages.length === 0) return;
-    const widthPx = Math.round(PAGE_WIDTH * scaleRef.current * window.devicePixelRatio);
+    const widthPx = inkRef.current?.width ?? 0;
     void Promise.all([
       page.background ? getNotePageBackground(page.background, widthPx) : null,
       Promise.all(pendingImages),
@@ -879,10 +938,67 @@ export function NoteSheetPanel(props: {
   };
 
   const clearLive = () => {
-    context(liveRef.current)?.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+    canvasContext(liveRef.current)?.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
   };
 
-  const redrawAfterResize = useEffectEvent(() => redrawInk());
+  /** Stretches the page to the panel's width times the zoom, leaving the canvases as they are. */
+  const sizePage = () => {
+    const scroller = scrollerRef.current;
+    const page = pageRef.current;
+    if (!scroller || !page || scroller.clientWidth === 0) return;
+    const width = scroller.clientWidth * zoomRef.current;
+    scaleRef.current = width / PAGE_WIDTH;
+    page.style.width = `${width}px`;
+    page.style.height = `${PAGE_HEIGHT * scaleRef.current}px`;
+  };
+
+  /** Resizes the canvases to the page as it now stands and redraws the ink sharp. */
+  const sharpenPage = () => {
+    const width = PAGE_WIDTH * scaleRef.current;
+    const height = PAGE_HEIGHT * scaleRef.current;
+    const ratio = canvasRatio(width, height, window.devicePixelRatio);
+    for (const canvas of [inkRef.current, liveRef.current]) {
+      if (!canvas) continue;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+    }
+    setZoomPercent(Math.round(zoomRef.current * 100));
+    redrawInk();
+  };
+
+  const readViewport = (): NoteView => ({
+    zoom: zoomRef.current,
+    left: scrollerRef.current?.scrollLeft ?? 0,
+    top: scrollerRef.current?.scrollTop ?? 0,
+  });
+
+  const showViewport = (next: NoteView) => {
+    zoomRef.current = next.zoom;
+    sizePage();
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    scroller.scrollLeft = next.left;
+    scroller.scrollTop = next.top;
+  };
+
+  /** A point on screen, measured from the scroller's corner. */
+  const scrollerPoint = (at: { readonly clientX: number; readonly clientY: number }) => {
+    const rect = scrollerRef.current!.getBoundingClientRect();
+    return { x: at.clientX - rect.left, y: at.clientY - rect.top };
+  };
+
+  const fitPage = (focus?: { readonly x: number; readonly y: number }) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const middle = { x: scroller.clientWidth / 2, y: scroller.clientHeight / 2 };
+    showViewport(zoomView(readViewport(), NOTE_ZOOM_MIN, focus ?? middle));
+    sharpenPage();
+  };
+
+  const redrawAfterResize = useEffectEvent(() => {
+    sizePage();
+    sharpenPage();
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sizes the canvases to the panel width and redraws when the panel is resized
   useEffect(() => {
@@ -892,21 +1008,67 @@ export function NoteSheetPanel(props: {
     const resize = () => {
       if (scroller.clientWidth === width || scroller.clientWidth === 0) return;
       width = scroller.clientWidth;
-      scaleRef.current = width / PAGE_WIDTH;
-      const height = PAGE_HEIGHT * scaleRef.current;
-      if (pageRef.current) {
-        pageRef.current.style.width = `${width}px`;
-        pageRef.current.style.height = `${height}px`;
-      }
-      for (const canvas of [inkRef.current, liveRef.current]) {
-        if (!canvas) continue;
-        canvas.width = Math.round(width * window.devicePixelRatio);
-        canvas.height = Math.round(height * window.devicePixelRatio);
-      }
       redrawAfterResize();
     };
     resize();
     return observeResize(scroller, resize);
+  }, []);
+
+  const zoomAt = useEffectEvent((zoom: number, at: MouseEvent) => {
+    showViewport(zoomView(readViewport(), zoom, scrollerPoint(at)));
+  });
+  // Resizing the canvases mid-gesture would paint over what the gesture has on screen.
+  const sharpenAfterZoom = useEffectEvent(() => {
+    if (gestureRef.current) return false;
+    sharpenPage();
+    return true;
+  });
+  const currentZoom = useEffectEvent(() => zoomRef.current);
+  const touchesDown = useEffectEvent(() => touchesRef.current.size);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a trackpad pinch arrives only as native wheel (or Safari gesture) events, which must be non-passive to stop the browser zooming
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    let timer: number | null = null;
+    const sharpenLater = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (!sharpenAfterZoom()) sharpenLater();
+      }, ZOOM_IDLE_MS);
+    };
+    const zoomTo = (zoom: number, at: MouseEvent) => {
+      zoomAt(zoom, at);
+      sharpenLater();
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      zoomTo(wheelZoom(currentZoom(), event.deltaY), event);
+    };
+    let base = 1;
+    const onGestureStart = (event: Event) => {
+      event.preventDefault();
+      base = currentZoom();
+    };
+    const onGestureChange = (event: Event) => {
+      event.preventDefault();
+      // Fingers on the screen already pinch through their pointer events.
+      if (touchesDown() > 0) return;
+      const gesture = event as MouseEvent & { readonly scale: number };
+      zoomTo(base * gesture.scale, gesture);
+    };
+    const options = { passive: false } as const;
+    scroller.addEventListener("wheel", onWheel, options);
+    scroller.addEventListener("gesturestart", onGestureStart, options);
+    scroller.addEventListener("gesturechange", onGestureChange, options);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("gesturestart", onGestureStart);
+      scroller.removeEventListener("gesturechange", onGestureChange);
+    };
   }, []);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- iPadOS starts text selection and the magnifier from touch events that pointer handlers cannot cancel; only non-passive native listeners can
@@ -1036,7 +1198,7 @@ export function NoteSheetPanel(props: {
     redrawInk();
     // Moving the current page changes its index but not the page, which keeps its scroll.
     const turned = next.current !== previous.current && currentPage(next) !== currentPage(previous);
-    if (turned && scrollerRef.current) scrollerRef.current.scrollTop = 0;
+    if (turned) scrollerRef.current?.scrollTo(0, 0);
   };
 
   const flushOnHide = useEffectEvent(() => void flushSave());
@@ -1161,7 +1323,7 @@ export function NoteSheetPanel(props: {
   };
 
   const paintLive = (stroke: NoteStroke) => {
-    const ctx = context(liveRef.current);
+    const ctx = canvasContext(liveRef.current);
     if (!ctx) return;
     ctx.clearRect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
     const sheet = sheetRef.current;
@@ -1212,7 +1374,7 @@ export function NoteSheetPanel(props: {
     const float = document.createElement("canvas");
     float.width = live.width;
     float.height = live.height;
-    const floatCtx = canvasContext(float, scaleRef.current);
+    const floatCtx = canvasContext(float);
     if (floatCtx) {
       drawPageContent(
         floatCtx,
@@ -1286,7 +1448,7 @@ export function NoteSheetPanel(props: {
     const next = press === "pick" ? selectionOf(page, pick!.indexes, pick!.itemIds) : current;
     if (press === "empty" || !next) {
       setSelection(null);
-      gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      gestureRef.current = scrollGesture(event);
       return;
     }
     if (press === "pick") setSelection(next);
@@ -1303,7 +1465,7 @@ export function NoteSheetPanel(props: {
     const live = liveRef.current;
     const ctx = live?.getContext("2d");
     if (!live || !ctx) return;
-    const ratio = scaleRef.current * window.devicePixelRatio;
+    const ratio = live.width / PAGE_WIDTH;
     const { minX, minY } = gesture.selection.bounds;
     const { dx, dy, factor } = gesture;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1392,9 +1554,100 @@ export function NoteSheetPanel(props: {
     );
   };
 
+  const endPinch = () => {
+    if (!pinchRef.current) return;
+    pinchRef.current = null;
+    sharpenPage();
+  };
+
+  /** Follows a finger going down; true when it belongs to a pinch and so draws nothing. */
+  const trackTouch = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const touches = touchesRef.current;
+    // A primary touch is the only one down, so anything still listed lost its pointerup.
+    if (event.isPrimary) {
+      endPinch();
+      touches.clear();
+      firstTouchAtRef.current = event.timeStamp;
+    }
+    touches.set(event.pointerId, scrollerPoint(event));
+    if (pinchRef.current) return true;
+    if (touches.size !== 2) return false;
+    const active = gestureRef.current;
+    const joins = pinchMayStart({
+      active: active ? gesturePointerTypeRef.current : null,
+      sinceFirstTouch: event.timeStamp - firstTouchAtRef.current,
+      sincePen: event.timeStamp - penAtRef.current,
+    });
+    if (!joins) return false;
+    if (active) {
+      abandonGesture();
+      redrawInk();
+    }
+    const [first, second] = [...touches.keys()] as [number, number];
+    for (const id of [first, second]) event.currentTarget.setPointerCapture(id);
+    event.preventDefault();
+    lastTapRef.current = null;
+    pinchRef.current = {
+      ids: [first, second],
+      view: readViewport(),
+      start: fingersOf(touches.get(first)!, touches.get(second)!),
+    };
+    return true;
+  };
+
+  /** True when the move was a pinching or resting finger's. */
+  const pinchMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const touches = touchesRef.current;
+    if (event.pointerType !== "touch" || !touches.has(event.pointerId)) return false;
+    touches.set(event.pointerId, scrollerPoint(event));
+    const pinch = pinchRef.current;
+    if (!pinch) return false;
+    if (pinch.ids.includes(event.pointerId)) {
+      const [first, second] = pinch.ids;
+      const now = fingersOf(touches.get(first)!, touches.get(second)!);
+      showViewport(pinchView(pinch.view, pinch.start, now));
+    }
+    return true;
+  };
+
+  /** True when the lifted finger ended or sat out a pinch. */
+  const liftTouch = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerType !== "touch") return false;
+    touchesRef.current.delete(event.pointerId);
+    const pinch = pinchRef.current;
+    if (!pinch) return false;
+    if (pinch.ids.includes(event.pointerId)) endPinch();
+    return true;
+  };
+
+  /** A second quick tap on a scrolling finger fits the page to the panel again. */
+  const tapToFit = (gesture: ScrollGesture, event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const moved = Math.hypot(event.clientX - gesture.start.x, event.clientY - gesture.start.y);
+    const tap = { x: event.clientX, y: event.clientY, time: event.timeStamp };
+    const brief = isTap({
+      moved,
+      held: event.timeStamp - gesture.startedAt,
+      sincePen: event.timeStamp - penAtRef.current,
+    });
+    const previous = lastTapRef.current;
+    lastTapRef.current = brief ? tap : null;
+    if (!brief || !isDoubleTap(previous, tap)) return;
+    lastTapRef.current = null;
+    if (zoomRef.current > NOTE_ZOOM_MIN) fitPage(scrollerPoint(event));
+  };
+
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
-    if (event.pointerType === "pen") markPenSeen();
+    if (event.pointerType === "pen") {
+      markPenSeen();
+      penAtRef.current = event.timeStamp;
+      lastTapRef.current = null;
+    }
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.pointerType === "touch") {
+      if (trackTouch(event)) return;
+    } else {
+      endPinch();
+    }
     const active = gestureRef.current;
     if (active) {
       const action = pointerDownAction(
@@ -1419,13 +1672,13 @@ export function NoteSheetPanel(props: {
     if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
     // The move tool takes fingers even after a pencil, since it draws nothing.
     if (tool !== "move" && !pointerDraws(event.pointerType, penSeen)) {
-      gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      gestureRef.current = scrollGesture(event);
       return;
     }
     if (editingRef.current) {
       // A tap outside the open text box closes it rather than starting something new.
       finishEditing();
-      gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      gestureRef.current = scrollGesture(event);
       return;
     }
     if (tool === "move") {
@@ -1485,11 +1738,13 @@ export function NoteSheetPanel(props: {
   };
 
   const onPointerMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerType === "pen" && event.buttons !== 0) penAtRef.current = event.timeStamp;
+    if (pinchMove(event)) return;
     const gesture = gestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
     if (gesture.kind === "scroll") {
-      if (scrollerRef.current) scrollerRef.current.scrollTop += gesture.lastY - event.clientY;
-      gesture.lastY = event.clientY;
+      scrollerRef.current?.scrollBy(gesture.last.x - event.clientX, gesture.last.y - event.clientY);
+      gesture.last = { x: event.clientX, y: event.clientY };
       return;
     }
     if (gesture.kind === "text") return;
@@ -1510,7 +1765,7 @@ export function NoteSheetPanel(props: {
       return;
     }
     if (gesture.kind === "lasso") {
-      const ctx = context(liveRef.current);
+      const ctx = canvasContext(liveRef.current);
       const scale = scaleRef.current;
       for (const entry of events) {
         const point = toPoint(entry);
@@ -1553,9 +1808,12 @@ export function NoteSheetPanel(props: {
   };
 
   const finishGesture = (event: ReactPointerEvent<HTMLCanvasElement>, cancelled: boolean) => {
+    if (event.pointerType === "pen") penAtRef.current = event.timeStamp;
+    if (liftTouch(event)) return;
     const gesture = gestureRef.current;
     // Another pointer's up or cancel (a palm) never ends this gesture.
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (gesture.kind === "scroll" && !cancelled) tapToFit(gesture, event);
     endGesture(gesture, toPoint(event.nativeEvent), cancelled);
     // Safari can still leave a highlight from a stroke that crossed the toolbar; clear it.
     const selected = window.getSelection();
@@ -1618,7 +1876,7 @@ export function NoteSheetPanel(props: {
     // Text sits above ink, so a page with text is repainted instead of drawing the stroke on top.
     const page = currentPage(sheetRef.current);
     const hasText = page.items.some((item) => item.kind === "text");
-    const ctx = hasText ? null : context(inkRef.current);
+    const ctx = hasText ? null : canvasContext(inkRef.current);
     if (ctx) drawStroke(ctx, gesture.stroke, pageShowsDark(sheetRef.current, page));
     commit(
       updateCurrentPage(sheetRef.current, (page) =>
@@ -2024,77 +2282,93 @@ export function NoteSheetPanel(props: {
           if (file) insertImage(file);
         }}
       />
-      <div
-        ref={scrollerRef}
-        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-muted select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
-      >
-        <div
-          ref={pageRef}
-          className="@container relative"
-          style={{
-            backgroundColor: view.pageDark ? PAPER_COLORS.dark.page : PAPER_COLORS.light.page,
-          }}
-        >
-          <canvas ref={inkRef} className="absolute inset-0 size-full" />
-          <canvas
-            ref={liveRef}
-            aria-label={`Note sheet, page ${view.current + 1}`}
-            className="absolute inset-0 size-full touch-none select-none [-webkit-touch-callout:none]"
-            onPointerDown={onPointerDown}
-            onPointerMove={onPointerMove}
-            onPointerUp={(event) => finishGesture(event, false)}
-            onPointerCancel={(event) => finishGesture(event, true)}
-            onContextMenu={(event) => event.preventDefault()}
-          />
-          {editing ? (
-            <textarea
-              key={editing.id}
-              ref={textareaRef}
-              aria-label="Text box"
-              defaultValue={editing.text}
-              rows={1}
-              maxLength={MAX_TEXT_CHARS}
-              className="absolute z-10 resize-none overflow-hidden rounded-sm border-0 bg-transparent p-0 outline-1 outline-primary outline-dashed select-text [-webkit-user-select:text] [overflow-wrap:anywhere]"
-              style={{
-                left: percent(editing.x, PAGE_WIDTH),
-                top: percent(editing.y, PAGE_HEIGHT),
-                width: percent(editing.width, PAGE_WIDTH),
-                fontSize: `${(editing.size / PAGE_WIDTH) * 100}cqw`,
-                lineHeight: TEXT_LINE_HEIGHT,
-                fontFamily: TEXT_FONT_FAMILY,
-                color: displayInkColor(editing.color, view.pageDark),
-              }}
-              onInput={(event) => fitTextarea(event.currentTarget)}
-              onBlur={finishEditing}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") event.currentTarget.blur();
-              }}
-            />
-          ) : null}
-          {selection ? (
-            <div
-              ref={overlayRef}
-              className="pointer-events-none absolute origin-top-left rounded-sm border border-dashed border-primary"
-              style={{
-                left: percent(selection.bounds.minX, PAGE_WIDTH),
-                top: percent(selection.bounds.minY, PAGE_HEIGHT),
-                width: percent(selection.bounds.maxX - selection.bounds.minX, PAGE_WIDTH),
-                height: percent(selection.bounds.maxY - selection.bounds.minY, PAGE_HEIGHT),
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {zoomPercent > 100 ? (
+          <div className="absolute top-3 right-3 z-20">
+            <Button
+              size="sm"
+              variant="outline"
+              // A palm can brush it mid-stroke, and moving the page then would drag the line off.
+              onClick={() => {
+                if (!gestureRef.current) fitPage();
               }}
             >
-              <span className="absolute -right-2 -bottom-2 size-4 rounded-full border-2 border-background bg-primary shadow-sm" />
-            </div>
-          ) : null}
-          {selection && !transforming ? (
-            <SelectionBar
-              bounds={selection.bounds}
-              busy={busy}
-              onDuplicate={selectionActions.duplicate}
-              onDelete={selectionActions.delete}
-              onAsk={selectionActions.ask}
-              onCopy={selectionActions.copy}
+              {zoomPercent}% · Fit
+            </Button>
+          </div>
+        ) : null}
+        <div
+          ref={scrollerRef}
+          className="min-h-0 flex-1 overflow-auto bg-muted select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
+        >
+          <div
+            ref={pageRef}
+            className="@container relative"
+            style={{
+              backgroundColor: view.pageDark ? PAPER_COLORS.dark.page : PAPER_COLORS.light.page,
+            }}
+          >
+            <canvas ref={inkRef} className="absolute inset-0 size-full" />
+            <canvas
+              ref={liveRef}
+              aria-label={`Note sheet, page ${view.current + 1}`}
+              className="absolute inset-0 size-full touch-none select-none [-webkit-touch-callout:none]"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={(event) => finishGesture(event, false)}
+              onPointerCancel={(event) => finishGesture(event, true)}
+              onContextMenu={(event) => event.preventDefault()}
             />
-          ) : null}
+            {editing ? (
+              <textarea
+                key={editing.id}
+                ref={textareaRef}
+                aria-label="Text box"
+                defaultValue={editing.text}
+                rows={1}
+                maxLength={MAX_TEXT_CHARS}
+                className="absolute z-10 resize-none overflow-hidden rounded-sm border-0 bg-transparent p-0 outline-1 outline-primary outline-dashed select-text [-webkit-user-select:text] [overflow-wrap:anywhere]"
+                style={{
+                  left: percent(editing.x, PAGE_WIDTH),
+                  top: percent(editing.y, PAGE_HEIGHT),
+                  width: percent(editing.width, PAGE_WIDTH),
+                  fontSize: `${(editing.size / PAGE_WIDTH) * 100}cqw`,
+                  lineHeight: TEXT_LINE_HEIGHT,
+                  fontFamily: TEXT_FONT_FAMILY,
+                  color: displayInkColor(editing.color, view.pageDark),
+                }}
+                onInput={(event) => fitTextarea(event.currentTarget)}
+                onBlur={finishEditing}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") event.currentTarget.blur();
+                }}
+              />
+            ) : null}
+            {selection ? (
+              <div
+                ref={overlayRef}
+                className="pointer-events-none absolute origin-top-left rounded-sm border border-dashed border-primary"
+                style={{
+                  left: percent(selection.bounds.minX, PAGE_WIDTH),
+                  top: percent(selection.bounds.minY, PAGE_HEIGHT),
+                  width: percent(selection.bounds.maxX - selection.bounds.minX, PAGE_WIDTH),
+                  height: percent(selection.bounds.maxY - selection.bounds.minY, PAGE_HEIGHT),
+                }}
+              >
+                <span className="absolute -right-2 -bottom-2 size-4 rounded-full border-2 border-background bg-primary shadow-sm" />
+              </div>
+            ) : null}
+            {selection && !transforming ? (
+              <SelectionBar
+                bounds={selection.bounds}
+                busy={busy}
+                onDuplicate={selectionActions.duplicate}
+                onDelete={selectionActions.delete}
+                onAsk={selectionActions.ask}
+                onCopy={selectionActions.copy}
+              />
+            ) : null}
+          </div>
         </div>
       </div>
       {stripOpen ? (
