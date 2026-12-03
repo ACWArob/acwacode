@@ -2,7 +2,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import { ArrowLeftIcon, ArrowRightIcon, InboxIcon, Undo2Icon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { waitForAtomValue } from "../../state/waitForAtomValue";
@@ -12,10 +12,12 @@ import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { firstUpdateSentence } from "./updates.logic";
+import { firstUpdateSentence, isFinishedUpdate } from "./updates.logic";
+import { UpdateReplyForm } from "./UpdateReplyForm";
+import { UpdatesFeed } from "./UpdatesFeed";
 import { UpdatesInbox } from "./UpdatesInbox";
 import { UpdateStatusBadge, UpdateSummary, UpdatesMessage } from "./UpdatesMessage";
-import { type UpdateEntry, useUpdateReply, useUpdates, useUpdatesState } from "./useUpdates";
+import { type UpdateEntry, useUpdates, useUpdatesState } from "./useUpdates";
 
 function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }) {
   const { ref, thread, status } = entry;
@@ -34,12 +36,7 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
     (status === "Needs you" ? "Open the thread to respond." : "");
   const navigate = useNavigate();
   const dismiss = useUpdatesState((state) => state.dismiss);
-  const [reply, setReply] = useState("");
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const canReply = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
-  const commands = useUpdateReply();
   const gesture = useRef<{ id: number; x: number; y: number } | null>(null);
   const [offset, setOffset] = useState(0);
 
@@ -54,101 +51,6 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
       params: ref,
     });
   };
-  const send = async () => {
-    if (sending || !canReply) return;
-    setSending(true);
-    setError(null);
-    const result = question
-      ? await commands.answer(entry, question.requestId, answers)
-      : await commands.startTurn(entry, reply.trim());
-    setSending(false);
-    if (result._tag === "Failure") {
-      setError("Couldn’t send your reply. Try again or open the thread.");
-      return;
-    }
-    setReply("");
-    setAnswers({});
-    dismiss(entry);
-  };
-
-  let replyFields: ReactNode = null;
-  const quickQuestion =
-    question &&
-    (question.responseCapability === "live" || question.responseCapability === "message");
-  if (!approval && canReply && detail && (quickQuestion || (!question && status !== "Needs you"))) {
-    replyFields = (
-      <form
-        className="mt-5 space-y-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
-      >
-        {quickQuestion ? (
-          question.questions.map((item) => (
-            <label key={item.id} className="block space-y-1 text-sm">
-              <span>{item.question}</span>
-              {item.multiSelect || item.allowCustomAnswer === false ? (
-                <select
-                  className="w-full rounded-lg border bg-background px-3 py-2"
-                  multiple={item.multiSelect}
-                  required
-                  value={answers[item.id] ?? (item.multiSelect ? [] : "")}
-                  onChange={(event) =>
-                    setAnswers({
-                      ...answers,
-                      [item.id]: item.multiSelect
-                        ? Array.from(event.target.selectedOptions, (option) => option.value)
-                        : event.target.value,
-                    })
-                  }
-                >
-                  {!item.multiSelect && <option value="">Choose an answer</option>}
-                  {item.options.map((option) => (
-                    <option key={option.value ?? option.label} value={option.value ?? option.label}>
-                      {option.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  className="w-full rounded-lg border bg-background px-3 py-2"
-                  list={`update-answer-${item.id}`}
-                  required
-                  value={answers[item.id] ?? ""}
-                  onChange={(event) => setAnswers({ ...answers, [item.id]: event.target.value })}
-                />
-              )}
-              <datalist id={`update-answer-${item.id}`}>
-                {item.options.map((option) => (
-                  <option key={option.value ?? option.label} value={option.value ?? option.label}>
-                    {option.label}
-                  </option>
-                ))}
-              </datalist>
-            </label>
-          ))
-        ) : (
-          <textarea
-            aria-label="Quick reply"
-            placeholder="Quick reply…"
-            rows={2}
-            className="w-full resize-y rounded-lg border bg-background px-3 py-2 text-sm"
-            value={reply}
-            onChange={(event) => setReply(event.target.value)}
-          />
-        )}
-        <Button type="submit" size="sm" disabled={sending || (!quickQuestion && !reply.trim())}>
-          {sending ? "Sending…" : "Send reply"}
-        </Button>
-        {error && (
-          <p role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
-        )}
-      </form>
-    );
-  }
 
   return (
     <div className="relative isolate pb-3">
@@ -253,7 +155,11 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
               {detail ? "No assistant message yet." : "Loading latest message…"}
             </p>
           )}
-          {replyFields}
+          {canReply && pending && (
+            <div className="mt-5 has-[>form[hidden]]:hidden">
+              <UpdateReplyForm entry={entry} pending={pending} />
+            </div>
+          )}
           <div className="mt-4 flex flex-wrap justify-between gap-2 border-t pt-4">
             <Button variant="outline" onClick={() => dismiss(entry)}>
               <ArrowLeftIcon /> Mark seen
@@ -337,6 +243,8 @@ export function UpdatesPage() {
   const updates = useUpdates();
   const undo = useUpdatesState((state) => state.undo);
   const restore = useUpdatesState((state) => state.restore);
+  const dismiss = useUpdatesState((state) => state.dismiss);
+  const finished = updates.filter(isFinishedUpdate);
   const view = useUpdatesState((state) => state.view);
   const setView = useUpdatesState((state) => state.setView);
   const attention = updates.filter(
@@ -359,9 +267,12 @@ export function UpdatesPage() {
               aria-label="Updates view"
               value={[view]}
               onValueChange={(next) => {
-                if (next[0] === "cards" || next[0] === "inbox") setView(next[0]);
+                if (next[0] === "feed" || next[0] === "cards" || next[0] === "inbox") {
+                  setView(next[0]);
+                }
               }}
             >
+              <Toggle value="feed">Feed</Toggle>
               <Toggle value="cards">Cards</Toggle>
               <Toggle value="inbox">Inbox</Toggle>
             </ToggleGroup>
@@ -370,7 +281,18 @@ export function UpdatesPage() {
             </Button>
           </div>
         </header>
-        {view === "inbox" ? (
+        <Button
+          variant="outline"
+          size="sm"
+          className="mb-4"
+          disabled={finished.length === 0}
+          onClick={() => dismiss(...finished)}
+        >
+          Mark all finished as seen
+        </Button>
+        {view === "feed" ? (
+          <UpdatesFeed entries={updates} />
+        ) : view === "inbox" ? (
           <UpdatesInbox entries={updates} />
         ) : (
           <>

@@ -55,18 +55,27 @@ export function UpdatesMessage({
   threadRef,
   text,
   cwd,
+  clamp = true,
+  ...controlled
 }: {
   threadRef: ScopedThreadRef;
   text: string;
   cwd: string | undefined;
+  /** Whether the full message scrolls in a fixed box or takes its own height. */
+  clamp?: boolean;
+  /** Set both to keep "Read more" open across remounts. */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [ownExpanded, setOwnExpanded] = useState(false);
+  const expanded = controlled.expanded ?? ownExpanded;
+  const setExpanded = controlled.onExpandedChange ?? setOwnExpanded;
   const { copyToClipboard, isCopied } = useCopyToClipboard({ target: "message" });
   const preview = text.trim().split("\n").slice(0, 3).join("\n").slice(0, 320);
   const canExpand = preview !== text.trim();
   return (
     <div className="space-y-2">
-      <div className={expanded ? "max-h-72 overflow-auto" : undefined}>
+      <div className={expanded && clamp ? "max-h-72 overflow-auto" : undefined}>
         <ChatMarkdown
           text={expanded ? text : preview}
           cwd={cwd}

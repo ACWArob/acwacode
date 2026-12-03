@@ -64,6 +64,11 @@ stopped, skipped part of the job or only reported why it couldn't is **Logged** 
 the bottom, and not counted in the badge. The local model makes that call from the agent's final
 message; if it isn't running, finished runs show as Done.
 
+**Updates** opens as a **Feed**: one scroll with every update's headline and message, most urgent
+first. **Reply**, **Open** and **Seen** sit under each one, and **Mark all finished as seen**
+clears everything marked Done or Logged; **Undo seen** brings them back. **Cards** shows one
+update at a time.
+
 Switch **Updates** to **Inbox** to answer everything waiting on you in one stream. Press **Reply**
 under a message, or start with `@` and the thread's name (the start of it is enough if only one
 thread matches). A typed answer also answers a single question; approvals and multi-part questions

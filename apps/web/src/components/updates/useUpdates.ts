@@ -13,18 +13,22 @@ import { threadEnvironment } from "../../state/threads";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
   applyLoggedVerdicts,
+  markUpdatesSeen,
   orderUpdates,
   runsToJudge,
-  setUpdateSeen,
   threadUpdate,
+  type UpdateSeenBefore,
+  undoUpdatesSeen,
 } from "./updates.logic";
+
+type UpdatesView = "feed" | "cards" | "inbox";
 
 interface UpdatesState {
   seen: Record<string, number>;
-  view: "cards" | "inbox";
-  setView: (view: "cards" | "inbox") => void;
-  undo: { key: string; at: number | undefined } | null;
-  dismiss: (entry: { key: string; at: number }) => void;
+  view: UpdatesView;
+  setView: (view: UpdatesView) => void;
+  undo: UpdateSeenBefore[] | null;
+  dismiss: (...entries: { key: string; at: number }[]) => void;
   restore: () => void;
 }
 
@@ -32,18 +36,23 @@ export const useUpdatesState = create<UpdatesState>()(
   persist(
     (set) => ({
       seen: {},
-      view: "cards",
+      view: "feed",
       setView: (view) => set({ view }),
       undo: null,
-      dismiss: (entry) =>
-        set(({ seen }) => ({
-          seen: setUpdateSeen(seen, entry),
-          undo: { key: entry.key, at: seen[entry.key] },
-        })),
+      dismiss: (...entries) => set(({ seen }) => markUpdatesSeen(seen, entries)),
       restore: () =>
-        set(({ seen, undo }) => (undo ? { seen: setUpdateSeen(seen, undo), undo: null } : {})),
+        set(({ seen, undo }) => (undo ? { seen: undoUpdatesSeen(seen, undo), undo: null } : {})),
     }),
-    { name: "t3-updates-seen", partialize: ({ seen, view }) => ({ seen, view }) },
+    {
+      name: "t3-updates-seen",
+      partialize: ({ seen, view }) => ({ seen, view }),
+      // Version 0 saved its default view, Cards, whether or not anyone picked it, or none.
+      version: 1,
+      migrate: (stored) => {
+        const state = stored as Pick<UpdatesState, "seen" | "view">;
+        return { ...state, view: state.view === "inbox" ? "inbox" : "feed" };
+      },
+    },
   ),
 );
 

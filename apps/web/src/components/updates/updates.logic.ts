@@ -33,6 +33,33 @@ export function setUpdateSeen(
   return next;
 }
 
+/** Runs that ended with nothing waiting on the user. */
+export const isFinishedUpdate = (entry: { status: UpdateStatus }) =>
+  entry.status === "Done" || entry.status === "Logged";
+
+export interface UpdateSeenBefore {
+  key: string;
+  at: number | undefined;
+}
+
+/** Marks entries seen, keeping what each was before so one undo restores them all. */
+export function markUpdatesSeen(
+  seen: Readonly<Record<string, number>>,
+  entries: readonly { key: string; at: number }[],
+) {
+  return {
+    seen: entries.reduce<Record<string, number>>(setUpdateSeen, { ...seen }),
+    undo: entries.map(({ key }): UpdateSeenBefore => ({ key, at: seen[key] })),
+  };
+}
+
+export function undoUpdatesSeen(
+  seen: Readonly<Record<string, number>>,
+  undo: readonly UpdateSeenBefore[],
+) {
+  return undo.reduce<Record<string, number>>(setUpdateSeen, { ...seen });
+}
+
 export function threadUpdate(
   thread: EnvironmentThreadShell,
   localVisits: Readonly<Record<string, string>>,

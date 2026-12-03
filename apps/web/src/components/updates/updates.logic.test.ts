@@ -2,8 +2,11 @@ import { expect, it } from "vite-plus/test";
 import {
   applyLoggedVerdicts,
   firstUpdateSentence,
+  isFinishedUpdate,
+  markUpdatesSeen,
   orderUpdates,
   setUpdateSeen,
+  undoUpdatesSeen,
   threadUpdate,
 } from "./updates.logic";
 
@@ -22,6 +25,22 @@ it("orders unseen updates by urgency and recency, and can restore a dismissed up
   expect(keys(seen)).toEqual(["failed", "done", "older", "running"]);
   expect(orderUpdates([{ ...entries[4], at: 6 }], seen)).toHaveLength(1);
   expect(keys(setUpdateSeen(seen, { key: "input", at: undefined }))).toEqual(keys({}));
+});
+
+it("marks every finished update seen at once, and undoes them together", () => {
+  const entries = [
+    { key: "done", status: "Done", at: 20 },
+    { key: "logged", status: "Logged", at: 10 },
+    { key: "failed", status: "Failed", at: 15 },
+    { key: "running", status: "Running", at: 5 },
+  ] as const;
+  const before = { done: 3 };
+  const marked = markUpdatesSeen(before, entries.filter(isFinishedUpdate));
+  expect(orderUpdates(entries, marked.seen).map((entry) => entry.key)).toEqual([
+    "failed",
+    "running",
+  ]);
+  expect(undoUpdatesSeen(marked.seen, marked.undo)).toEqual(before);
 });
 
 it("uses the first readable sentence when the local summary is unavailable", () => {
