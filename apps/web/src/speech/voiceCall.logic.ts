@@ -359,22 +359,12 @@ export function writeTalkToCutIn(enabled: boolean): void {
   }
 }
 
-/** The web app on a phone is used for calls (the T3 Code mobile app is for typing). */
-function isPhoneApp(): boolean {
-  try {
-    return window.matchMedia("(max-width: 640px)").matches;
-  } catch {
-    return false;
-  }
-}
-
-/** The call screen stays open or closed across chat switches in this tab; the phone app opens on it. */
+/** The call screen stays open or closed across chat switches in this tab; a new tab starts closed. */
 export function readCallScreenOpen(): boolean {
   try {
-    const stored = window.sessionStorage.getItem(CALL_SCREEN_KEY);
-    return stored === null ? isPhoneApp() : stored === "1";
+    return window.sessionStorage.getItem(CALL_SCREEN_KEY) === "1";
   } catch {
-    return isPhoneApp();
+    return false;
   }
 }
 
