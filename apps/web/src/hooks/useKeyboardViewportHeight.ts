@@ -9,7 +9,9 @@ const subscribe = (onChange: () => void) => {
   if (!viewport) return () => {};
   const onResize = () => {
     // iOS pans the page to reveal the field; the shortened app needs no pan, a sheet over it does.
-    const inSheet = document.activeElement?.closest('[role="dialog"]:not([data-app-modal])');
+    const inSheet = document.activeElement?.closest(
+      '[role="dialog"]:not([data-app-modal], [data-keyboard-fit])',
+    );
     if (read() !== null && !inSheet) window.scrollTo(0, 0);
     onChange();
   };

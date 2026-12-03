@@ -77,7 +77,8 @@ questions. Swipe up, or press the up arrow or Space, to type a reply. Each chat 
 its latest reply; a button such as **+2 earlier** shows the unread ones before it. Every action has
 a four-second **Undo**; nothing is sent until it lapses, so closing kotrai within those seconds
 sends nothing. On a long message, swipe up from the bottom of it or from the bar underneath.
-**Esc** leaves.
+**Esc** leaves. On a phone or iPad, large **Seen**, **Reply** and **Continue** buttons along the
+bottom do the same as the swipes.
 
 Switch **Updates** to **Inbox** to answer everything waiting on you in one stream. Press **Reply**
 under a message, or start with `@` and the thread's name (the start of it is enough if only one

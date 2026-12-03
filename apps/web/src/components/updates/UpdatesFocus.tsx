@@ -4,6 +4,8 @@ import * as DateTime from "effect/DateTime";
 import { ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, InboxIcon, XIcon } from "lucide-react";
 import { type ReactNode, type TouchEvent, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useDeviceLayout } from "../../hooks/useDeviceLayout";
+import { useKeyboardViewportHeight } from "../../hooks/useKeyboardViewportHeight";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   readThreadShell,
@@ -119,6 +121,39 @@ function Hint({
   );
 }
 
+/** A thumb-sized action for touch screens; mouse and keyboard keep the small ones. */
+function TouchAction({
+  action,
+  note,
+  onClick,
+  disabled,
+  children,
+}: {
+  action: FocusAction;
+  /** What the press will do, when the label alone doesn't say. */
+  note?: string | undefined;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      data-hint={action}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex min-w-0 touch-manipulation flex-col items-center justify-center rounded-2xl border bg-card px-1 font-semibold text-card-foreground shadow-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50 data-[hint=reply]:h-18 data-[hint=reply]:border-primary data-[hint=reply]:bg-primary data-[hint=reply]:text-lg data-[hint=reply]:text-primary-foreground data-[hint=continue]:h-16 data-[hint=seen]:h-16 motion-safe:transition-transform motion-safe:active:scale-95 group-data-[aim=continue]/focus:data-[hint=continue]:ring-2 group-data-[aim=continue]/focus:data-[hint=continue]:ring-inset group-data-[aim=continue]/focus:data-[hint=continue]:ring-ring group-data-[aim=reply]/focus:data-[hint=reply]:ring-2 group-data-[aim=reply]/focus:data-[hint=reply]:ring-inset group-data-[aim=reply]/focus:data-[hint=reply]:ring-primary-foreground group-data-[aim=seen]/focus:data-[hint=seen]:ring-2 group-data-[aim=seen]/focus:data-[hint=seen]:ring-inset group-data-[aim=seen]/focus:data-[hint=seen]:ring-ring"
+    >
+      <span className="flex items-center gap-1.5">{children}</span>
+      {note && (
+        <span className="line-clamp-2 break-words text-center text-xs font-normal leading-tight opacity-70">
+          {note}
+        </span>
+      )}
+    </button>
+  );
+}
+
 function FocusCard({
   entry,
   replying,
@@ -187,6 +222,13 @@ function FocusCard({
     if (card.current) slideOff(card.current, side, then);
   };
   const closeReply = () => onReplyingChange(false);
+  // Focused within the tap itself: iOS raises the keyboard at no other time.
+  const openReply = () => {
+    flushSync(() => onReplyingChange(true));
+    root.current?.querySelector<HTMLElement>("form textarea, form input")?.focus({
+      preventScroll: true,
+    });
+  };
   // However the reply box closes, the keys go back to the message.
   const mountReply = useStableCallback((node: HTMLDivElement | null) => {
     if (!node) return;
@@ -197,7 +239,7 @@ function FocusCard({
     if (plan.kind === "blocked") {
       setNotice(plan.reason);
       aim(null, 0);
-      if (replyable && detail?.pending.userInputs.length) onReplyingChange(true);
+      if (replyable && detail?.pending.userInputs.length) openReply();
       return;
     }
     const send =
@@ -222,7 +264,7 @@ function FocusCard({
       setNotice("Send or cancel your reply first.");
     } else if (action === "seen") leave(-1, onSeen);
     else if (action === "continue") proceed();
-    else if (replyable) onReplyingChange(true);
+    else if (replyable) openReply();
     else {
       setNotice(
         detail ? "This one can’t be answered here. Open the thread." : "Still loading this thread.",
@@ -280,6 +322,10 @@ function FocusCard({
       ref={mountCardRoot}
       data-focus-mode
       className="group/focus flex min-h-0 flex-1 flex-col overflow-hidden"
+      // A tap that blurred the reply box would drop the keyboard and move the button first.
+      onMouseDown={(event) => {
+        if (replying && (event.target as Element).closest("button")) event.preventDefault();
+      }}
       onTouchStart={(event) => {
         const point = event.touches[0];
         const target = event.target;
@@ -453,24 +499,41 @@ function FocusCard({
           )}
         </div>
       </div>
-      <footer className="flex touch-none select-none items-start justify-between gap-1 border-t px-1 py-2 sm:px-3">
-        <div>
-          <Hint action="seen" keys="Left arrow" onClick={() => run("seen")}>
-            <ArrowLeftIcon /> Seen
+      <footer className="touch-none select-none border-t">
+        <div className="flex items-start justify-between gap-1 px-1 py-2 pointer-coarse:hidden sm:px-3">
+          <div>
+            <Hint action="seen" keys="Left arrow" onClick={() => run("seen")}>
+              <ArrowLeftIcon /> Seen
+            </Hint>
+          </div>
+          <Hint
+            action="reply"
+            keys="Up arrow or Space"
+            disabled={!replyable}
+            onClick={() => run("reply")}
+          >
+            <ArrowUpIcon /> Reply
           </Hint>
+          <div className="min-w-0">
+            <Hint action="continue" keys="Right arrow" onClick={() => run("continue")}>
+              {continueLabel(plan)} <ArrowRightIcon />
+            </Hint>
+          </div>
         </div>
-        <Hint
-          action="reply"
-          keys="Up arrow or Space"
-          disabled={!replyable}
-          onClick={() => run("reply")}
-        >
-          <ArrowUpIcon /> Reply
-        </Hint>
-        <div className="min-w-0">
-          <Hint action="continue" keys="Right arrow" onClick={() => run("continue")}>
-            {continueLabel(plan)} <ArrowRightIcon />
-          </Hint>
+        <div className="hidden grid-cols-[1fr_1.4fr_1fr] items-center gap-2 p-2 pointer-coarse:grid sm:gap-3 sm:px-4">
+          <TouchAction action="seen" onClick={() => run("seen")}>
+            <ArrowLeftIcon aria-hidden="true" className="size-5" /> Seen
+          </TouchAction>
+          <TouchAction action="reply" disabled={!replyable} onClick={() => run("reply")}>
+            Reply
+          </TouchAction>
+          <TouchAction
+            action="continue"
+            note={plan.kind === "blocked" ? undefined : continueLabel(plan)}
+            onClick={() => run("continue")}
+          >
+            Continue <ArrowRightIcon aria-hidden="true" className="size-5" />
+          </TouchAction>
         </div>
       </footer>
     </div>
@@ -612,6 +675,7 @@ export function UpdatesFocus({
   onClose: () => void;
 }) {
   const [replyKey, setReplyKey] = useState<string>();
+  const keyboardHeight = useKeyboardViewportHeight(useDeviceLayout() !== "desktop");
   return (
     <Dialog
       open={open}
@@ -628,7 +692,14 @@ export function UpdatesFocus({
       }}
       disablePointerDismissal
     >
-      <DialogPopup variant="fullscreen" showCloseButton={false} bottomStickOnMobile={false}>
+      <DialogPopup
+        variant="fullscreen"
+        showCloseButton={false}
+        bottomStickOnMobile={false}
+        data-keyboard-fit=""
+        // iOS lays the keyboard over the page, which would hide the reply box and the buttons.
+        style={keyboardHeight === null ? undefined : { height: keyboardHeight, paddingBottom: 0 }}
+      >
         <FocusDeck
           entries={entries}
           replyKey={replyKey}
