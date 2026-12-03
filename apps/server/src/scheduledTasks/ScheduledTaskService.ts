@@ -60,7 +60,7 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
-import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import { isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
 import {
   redactHeaders,
   redactQuery,
@@ -349,6 +349,24 @@ function nextRunAfterRun(
     task,
     Option.getOrElse(startedAt, () => now),
   );
+}
+
+/** A slot that passed since an interrupted run started stays due, so it runs once on startup. */
+function nextRunAfterRestart(
+  task: Pick<ScheduledTask, "enabled" | "schedule" | "lastRunAt" | "nextRunAt">,
+  now: DateTime.DateTime,
+): string | null {
+  if (task.lastRunAt === null) return nextRunAfterRun(task, now);
+  const startedMs = Date.parse(task.lastRunAt);
+  // Later than the run's start means a manual run or a mid-run edit set it, so it still holds.
+  if (task.enabled && task.nextRunAt !== null && Date.parse(task.nextRunAt) > startedMs) {
+    return task.nextRunAt;
+  }
+  const started = DateTime.make(task.lastRunAt);
+  const missed = Option.isSome(started) ? nextRunAt(task, started.value) : null;
+  return missed !== null && Date.parse(missed) <= DateTime.toEpochMillis(now)
+    ? missed
+    : nextRunAfterRun(task, now);
 }
 
 /** An enabled one-time task with a past time would never run, so saving it is an error. */
@@ -929,6 +947,33 @@ export const layer = Layer.effect(
       if (updated.length > 0) yield* notifyChanged;
     });
 
+    const skipQueuedOccurrence = Effect.fn("ScheduledTaskService.skipQueuedOccurrence")(function* (
+      task: ScheduledTask,
+      now: DateTime.DateTime,
+    ) {
+      const next = nextRunAt(task, now);
+      yield* Effect.logInfo("Skipping schedule task run: previous occurrence still queued", {
+        taskId: task.id,
+        skippedRunAt: task.nextRunAt,
+        rescheduledTo: next,
+      });
+      // `task` can be a stale snapshot; a run or edit since then already moved the row on.
+      const updated = yield* sql`
+        UPDATE scheduled_tasks
+        SET next_run_at = ${next},
+            updated_at = ${iso(now)}
+        WHERE task_id = ${task.id}
+          AND next_run_at IS ${task.nextRunAt}
+          AND last_run_at IS ${task.lastRunAt}
+        RETURNING task_id
+      `.pipe(
+        Effect.mapError((cause) =>
+          taskError("Could not skip a queued schedule task run.", { taskId: task.id, cause }),
+        ),
+      );
+      if (updated.length > 0) yield* notifyChanged;
+    });
+
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
       trigger: "scheduled" | "manual" | "webhook",
@@ -986,7 +1031,7 @@ export const layer = Layer.effect(
             Effect.orElseSucceed(() => false),
           ))
         ) {
-          yield* rescheduleMissedRun(active, startedAt, "previous occurrence still queued");
+          yield* skipQueuedOccurrence(active, startedAt);
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // Reject queued deliveries after pause, same-id recreation or trigger changes.
@@ -1219,37 +1264,6 @@ export const layer = Layer.effect(
       );
     });
 
-    const rescheduleMissedRun = Effect.fn("ScheduledTaskService.rescheduleMissedRun")(function* (
-      task: ScheduledTask,
-      now: DateTime.DateTime,
-      reason = "missed",
-      runError?: string,
-    ) {
-      const next = nextRunAt(task, now);
-      yield* Effect.logInfo("Skipping schedule task run", {
-        taskId: task.id,
-        reason,
-        missedRunAt: task.nextRunAt,
-        rescheduledTo: next,
-      });
-      // `task` can be a stale batch snapshot; a run or edit since then already moved the row on.
-      const updated = yield* sql`
-        UPDATE scheduled_tasks
-        SET next_run_at = ${next},
-            updated_at = ${iso(now)}
-            ${runError === undefined ? sql`` : sql`, last_run_status = 'failed', last_run_error = ${runError}`}
-        WHERE task_id = ${task.id}
-          AND next_run_at IS ${task.nextRunAt}
-          AND last_run_at IS ${task.lastRunAt}
-        RETURNING task_id
-      `.pipe(
-        Effect.mapError((cause) =>
-          taskError("Could not reschedule missed schedule task run.", { taskId: task.id, cause }),
-        ),
-      );
-      if (updated.length > 0) yield* notifyChanged;
-    });
-
     const runDueTasks = Effect.fn("ScheduledTaskService.runDueTasks")(function* () {
       const now = yield* localNow;
       const nowMs = DateTime.toEpochMillis(now);
@@ -1277,22 +1291,12 @@ export const layer = Layer.effect(
       const tasks = yield* listDueTasks(now).pipe(
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
       );
-      const due = tasks.flatMap((task) =>
-        task.nextRunAt === null ? [] : [{ task, dueAt: DateTime.makeUnsafe(task.nextRunAt) }],
-      );
+      // A slot that passed while the server was down or the machine asleep runs now, once: the
+      // run moves next_run_at past the present.
       yield* Effect.forEach(
-        due,
-        ({ task, dueAt }) =>
-          Effect.suspend(() =>
-            isMissedFixedTimeRun(task.schedule, dueAt, now)
-              ? rescheduleMissedRun(
-                  task,
-                  now,
-                  "missed",
-                  "Missed a scheduled run because the server was not running at that time.",
-                )
-              : runTask(task, "scheduled"),
-          ).pipe(
+        tasks,
+        (task) =>
+          runTask(task, "scheduled").pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),
             ),
@@ -1317,7 +1321,7 @@ export const layer = Layer.effect(
                 UPDATE scheduled_tasks
                 SET last_run_status = 'failed',
                     last_run_error = 'Run was interrupted by a server restart.',
-                    next_run_at = ${nextRunAfterRun(decoded.success, now)},
+                    next_run_at = ${nextRunAfterRestart(decoded.success, now)},
                     updated_at = ${iso(now)},
                     run_count = run_count + CASE WHEN EXISTS (
                       SELECT 1 FROM scheduled_task_webhook_pending
