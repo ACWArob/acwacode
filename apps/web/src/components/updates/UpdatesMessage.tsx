@@ -49,7 +49,7 @@ export function UpdateHeader({
       <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         {!grouped && (
           <>
-            <span className={`truncate font-medium ${titled ? "" : "max-w-2/5 shrink-0"}`}>
+            <span className="max-w-2/5 shrink-0 truncate font-medium">
               {project?.title ?? "Project"}
             </span>
             <span aria-hidden="true">·</span>
@@ -164,8 +164,9 @@ function TextBody({
   );
 }
 
-/** The local model's plain-English line for a finished reply, once there is one. */
-function useSummary(entry: UpdateEntry, message: UpdateMessageSource) {
+/** The headline is the local model's plain-English summary, or the message's first sentence. */
+function SummarizedText(props: UpdateTextProps & { message: UpdateMessageSource }) {
+  const { entry, message } = props;
   const result = useAtomValue(
     serverEnvironment.summarizeUpdate({
       environmentId: entry.ref.environmentId,
@@ -177,34 +178,13 @@ function useSummary(entry: UpdateEntry, message: UpdateMessageSource) {
     }),
   );
   // The summary is shown as plain text, so inline code marks would show up literally.
-  return AsyncResult.getOrElse(result, () => null)?.replaceAll("`", "");
-}
-
-/** The headline is the summary, or the message's first sentence. */
-function SummarizedText(props: UpdateTextProps & { message: UpdateMessageSource }) {
-  const summary = useSummary(props.entry, props.message);
-  const own = headlineAndPreview(props.message.text);
+  const summary = AsyncResult.getOrElse(result, () => null)?.replaceAll("`", "");
+  const own = headlineAndPreview(message.text);
   return summary ? (
     <TextBody {...props} headline={summary} preview={`${own.headline} ${own.preview}`.trim()} />
   ) : (
     <TextBody {...props} {...own} />
   );
-}
-
-function SummaryLine({ entry, message }: { entry: UpdateEntry; message: UpdateMessageSource }) {
-  return useSummary(entry, message) ?? headlineAndPreview(message.text).headline;
-}
-
-/** One plain-English line to go above a full message. */
-export function UpdateHeadline({
-  entry,
-  message,
-}: {
-  entry: UpdateEntry;
-  message: UpdateMessageSource | undefined;
-}) {
-  if (message?.status === "completed") return <SummaryLine entry={entry} message={message} />;
-  return headlineAndPreview(message?.text ?? "").headline || "No message yet.";
 }
 
 /** Headline, the first lines of the message, and the rest behind "Read more". */

@@ -122,12 +122,6 @@ export function plainMessage(text: string) {
     .replace(/\s+/g, " ");
 }
 
-export type UpdatesView = "cards" | "feed" | "inbox";
-
-/** Earlier versions saved Feed as the default, so only a chosen Inbox outlives the move to Cards. */
-export const migrateUpdatesView = (saved: string | undefined): UpdatesView =>
-  saved === "inbox" ? "inbox" : "cards";
-
 /** The first sentence and what follows it, for when there is no written summary. */
 export function headlineAndPreview(text: string) {
   const plain = plainMessage(text);

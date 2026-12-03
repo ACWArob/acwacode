@@ -14,15 +14,15 @@ import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import {
   applyLoggedVerdicts,
   markUpdatesSeen,
-  migrateUpdatesView,
   orderUpdates,
   runsToJudge,
   setUpdateSeen,
   threadUpdate,
   type UpdateSeenBefore,
-  type UpdatesView,
   undoUpdatesSeen,
 } from "./updates.logic";
+
+type UpdatesView = "feed" | "cards" | "inbox";
 
 interface UpdateRowState {
   replying?: boolean;
@@ -53,7 +53,7 @@ export const useUpdatesState = create<UpdatesState>()(
   persist(
     (set) => ({
       seen: {},
-      view: "cards",
+      view: "feed",
       setView: (view) => set({ view }),
       rows: {},
       editRow: (key, change) =>
@@ -84,10 +84,11 @@ export const useUpdatesState = create<UpdatesState>()(
     {
       name: "t3-updates-seen",
       partialize: ({ seen, view }) => ({ seen, view }),
-      version: 3,
+      // Older versions saved Cards, by default or by choice; the redesigned Feed replaces it once.
+      version: 2,
       migrate: (stored) => {
         const state = stored as Pick<UpdatesState, "seen" | "view">;
-        return { ...state, view: migrateUpdatesView(state.view) };
+        return { ...state, view: state.view === "inbox" ? "inbox" : "feed" };
       },
     },
   ),

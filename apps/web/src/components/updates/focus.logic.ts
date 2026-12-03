@@ -2,7 +2,7 @@ import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread
 import type { RuntimeRequestId } from "@t3tools/contracts";
 import { plainMessage, type UpdateStatus } from "./updates.logic";
 
-export type CardAction = "seen" | "continue" | "reply";
+export type FocusAction = "seen" | "continue" | "reply";
 
 const SWIPE_MIN = 70;
 
@@ -20,7 +20,7 @@ export function swipeAction({
   dy: number;
   sideways: boolean;
   upward: boolean;
-}): CardAction | null {
+}): FocusAction | null {
   const across = Math.abs(dx);
   const along = Math.abs(dy);
   if (across >= SWIPE_MIN && across > along * 1.5) {
@@ -39,7 +39,7 @@ export function keyAction({
   modified: boolean;
   repeat: boolean;
   target: "field" | "button" | "page";
-}): CardAction | null {
+}): FocusAction | null {
   if (modified || repeat || target === "field") return null;
   if (key === "ArrowLeft") return "seen";
   if (key === "ArrowRight") return "continue";
@@ -176,6 +176,6 @@ export const threadMoved = (before: HeldThread, now: HeldThread | null) =>
   now.hasPendingApprovals !== before.hasPendingApprovals ||
   now.hasPendingUserInput !== before.hasPendingUserInput;
 
-/** Running work has nothing to decide on yet, so the card stack skips it. */
-export const cardDeck = <T extends { status: UpdateStatus }>(entries: readonly T[]) =>
+/** Running work has nothing to decide on yet, so focus mode skips it. */
+export const focusDeck = <T extends { status: UpdateStatus }>(entries: readonly T[]) =>
   entries.filter((entry) => entry.status !== "Running");
