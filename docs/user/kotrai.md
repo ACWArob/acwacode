@@ -297,6 +297,7 @@ A browser only allows the microphone on HTTPS, so voice input and calls need thi
 On a phone, the bar at the bottom moves between **Chats**, **Projects**, **Tasks** and
 **Settings**. Inside a chat, the arrows button at the top left switches to another chat, and your
 phone's swipe-back gesture returns to where you were. The bar steps aside while the keyboard is up.
+**Settings** opens as a list of sections, each on its own page.
 
 ### Notifications
 

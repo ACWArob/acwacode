@@ -45,7 +45,7 @@ export function PhoneTabBar() {
     <nav
       aria-label="Main"
       data-phone-tab-bar=""
-      className="relative z-[60] flex shrink-0 border-t border-border bg-background pb-safe"
+      className="flex shrink-0 border-t border-border bg-background pb-safe"
     >
       <Link
         to="/chats"
@@ -63,7 +63,7 @@ export function PhoneTabBar() {
         <CalendarClockIcon className="size-5" />
         Tasks
       </Link>
-      <Link to="/settings/general" className={TAB_CLASS} aria-current={current(settings)}>
+      <Link to="/settings/sections" className={TAB_CLASS} aria-current={current(settings)}>
         <SettingsIcon className="size-5" />
         Settings
       </Link>
