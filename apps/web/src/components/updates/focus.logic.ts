@@ -1,5 +1,6 @@
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
 import type { RuntimeRequestId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { plainMessage, type UpdateStatus } from "./updates.logic";
 
 export type FocusAction = "seen" | "continue" | "reply";
@@ -43,6 +44,7 @@ export function keyAction({
   if (modified || repeat || target === "field") return null;
   if (key === "ArrowLeft") return "seen";
   if (key === "ArrowRight") return "continue";
+  if (key === "ArrowUp") return "reply";
   // Space on a focused button presses it.
   return key === " " && target === "page" ? "reply" : null;
 }
@@ -83,6 +85,20 @@ export function currentReply(
       item.type === "user_message" || (item.type === "assistant_message" && item.text?.trim()),
   )?.item;
   return last?.type === "assistant_message" && last.runId === latestRunId ? last.text : undefined;
+}
+
+/**
+ * The chat's other replies since it was last read, oldest first: each run's last one, so the
+ * narration along the way stays out. `latestId` is the reply already on the card.
+ */
+export function earlierReplies<
+  T extends { id: string; runId: string | null; updatedAt: DateTime.Utc },
+>(replies: readonly T[], latestId: string | undefined, since: number) {
+  if (latestId === undefined) return [];
+  const lastOfRun = new Map(replies.map((reply) => [reply.runId ?? reply.id, reply]));
+  return [...lastOfRun.values()].filter(
+    (reply) => reply.id !== latestId && DateTime.toEpochMillis(reply.updatedAt) > since,
+  );
 }
 
 export type ContinuePlan =

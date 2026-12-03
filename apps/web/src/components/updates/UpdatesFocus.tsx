@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { ArrowLeftIcon, ArrowRightIcon, ArrowUpIcon, InboxIcon, XIcon } from "lucide-react";
 import { type ReactNode, type TouchEvent, useRef, useState } from "react";
 import { flushSync } from "react-dom";
@@ -11,6 +12,7 @@ import {
   useThreadStatus,
 } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
+import { useUiStateStore } from "../../uiStateStore";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -18,6 +20,7 @@ import { toastManager } from "../ui/toast";
 import {
   type ContinuePlan,
   currentReply,
+  earlierReplies,
   type FocusAction,
   focusDeck,
   keyAction,
@@ -28,7 +31,7 @@ import {
 import { undoToast } from "./undoToast";
 import { updateDetail } from "./updateDetail";
 import { canQuickReply, UpdateReplyForm } from "./UpdateReplyForm";
-import { UpdateHeader } from "./UpdatesMessage";
+import { UpdateHeader, UpdateTime } from "./UpdatesMessage";
 import { type UpdateEntry, useUpdateReply, useUpdatesState } from "./useUpdates";
 
 /** Which way a card moves: -1 off to the left (seen), 1 off to the right (sent). */
@@ -143,6 +146,17 @@ function FocusCard({
   const canReply = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
   const commands = useUpdateReply();
   const editRow = useUpdatesState((state) => state.editRow);
+  const seenAt = useUpdatesState((state) => state.seen[entry.key]);
+  const localVisit = useUiStateStore((state) => state.threadLastVisitedAtById[entry.key]);
+  const visited = thread.lastVisitedAt === undefined ? localVisit : thread.lastVisitedAt;
+  const earlier = detail
+    ? earlierReplies(
+        detail.replies,
+        detail.message?.id,
+        Math.max(seenAt ?? 0, Date.parse(visited ?? "") || 0),
+      )
+    : [];
+  const [showEarlier, setShowEarlier] = useState(false);
   const navigate = useNavigate();
   const [notice, setNotice] = useState<string>();
   const root = useRef<HTMLDivElement | null>(null);
@@ -341,6 +355,30 @@ function FocusCard({
           className="min-h-0 flex-1 touch-pan-y overflow-y-auto overscroll-contain outline-none scrollbar-gutter-both"
         >
           <div className="mx-auto w-full max-w-3xl space-y-4 px-5 py-4 text-base">
+            {earlier.length > 0 && (
+              <Button
+                variant="outline"
+                size="xs"
+                aria-expanded={showEarlier}
+                onClick={() => setShowEarlier(!showEarlier)}
+              >
+                {showEarlier ? "Hide earlier" : `+${earlier.length} earlier`}
+              </Button>
+            )}
+            {showEarlier &&
+              earlier.map((reply) => (
+                <div key={reply.id} className="space-y-2 border-b pb-4 text-muted-foreground">
+                  <p className="text-xs">
+                    <UpdateTime at={DateTime.formatIso(reply.updatedAt)} />
+                  </p>
+                  <ChatMarkdown
+                    text={reply.text}
+                    cwd={thread.worktreePath ?? project?.workspaceRoot}
+                    threadRef={ref}
+                    environmentId={ref.environmentId}
+                  />
+                </div>
+              ))}
             {detail?.request && (
               <div className="space-y-2 rounded-xl border border-warning/40 bg-warning/6 p-4">
                 {approval ? (
@@ -372,6 +410,7 @@ function FocusCard({
                 )}
               </div>
             )}
+            {showEarlier && earlier.length > 0 && <p className="text-xs font-medium">Latest</p>}
             {!detail ? (
               <p className="text-muted-foreground">Loading message…</p>
             ) : detail.message?.text.trim() ? (
@@ -420,7 +459,12 @@ function FocusCard({
             <ArrowLeftIcon /> Seen
           </Hint>
         </div>
-        <Hint action="reply" keys="Space" disabled={!replyable} onClick={() => run("reply")}>
+        <Hint
+          action="reply"
+          keys="Up arrow or Space"
+          disabled={!replyable}
+          onClick={() => run("reply")}
+        >
           <ArrowUpIcon /> Reply
         </Hint>
         <div className="min-w-0">
@@ -501,7 +545,11 @@ function FocusDeck({
     onReplyKeyChange(undefined);
     setShown({ key: undefined, from });
   };
-  const comeBack = (key: string, from: Side) => () => setShown({ key, from });
+  const comeBack = (key: string, from: Side) => () => {
+    // A reply box left open on another card must not swallow the next Esc.
+    onReplyKeyChange(undefined);
+    setShown({ key, from });
+  };
 
   if (gone || !entry) {
     return (

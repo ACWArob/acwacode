@@ -73,9 +73,11 @@ Press **Focus**, or **F** on the Updates page, to take updates one at a time, fu
 left or press the left arrow for **Seen**. Swipe right or press the right arrow to carry on: it
 approves a waiting approval once, answers a yes-or-no question with "yes", and otherwise sends
 "continue". The right-hand label says which before you do it, and it won't guess at other
-questions. Swipe up or press Space to type a reply. Every action has a four-second **Undo**;
-nothing is sent until it lapses, so closing kotrai within those seconds sends nothing. On a long
-message, swipe up from the bottom of it or from the bar underneath. **Esc** leaves.
+questions. Swipe up, or press the up arrow or Space, to type a reply. Each chat gets one card with
+its latest reply; a button such as **+2 earlier** shows the unread ones before it. Every action has
+a four-second **Undo**; nothing is sent until it lapses, so closing kotrai within those seconds
+sends nothing. On a long message, swipe up from the bottom of it or from the bar underneath.
+**Esc** leaves.
 
 Switch **Updates** to **Inbox** to answer everything waiting on you in one stream. Press **Reply**
 under a message, or start with `@` and the thread's name (the start of it is enough if only one

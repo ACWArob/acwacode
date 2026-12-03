@@ -21,7 +21,7 @@ const statusVariants = {
   Logged: "secondary",
 } as const satisfies Record<UpdateStatus, string>;
 
-function UpdateTime({ at }: { at: string }) {
+export function UpdateTime({ at }: { at: string }) {
   const time = useRelativeTimeState(at);
   if (time.status !== "relative") return null;
   return (
@@ -49,7 +49,7 @@ export function UpdateHeader({
       <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         {!grouped && (
           <>
-            <span className="max-w-2/5 shrink-0 truncate font-medium">
+            <span className={`truncate font-medium ${titled ? "" : "max-w-2/5 shrink-0"}`}>
               {project?.title ?? "Project"}
             </span>
             <span aria-hidden="true">·</span>

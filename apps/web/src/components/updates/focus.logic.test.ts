@@ -1,7 +1,9 @@
 import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 import {
   currentReply,
+  earlierReplies,
   focusDeck,
   isYesNoQuestion,
   keyAction,
@@ -37,10 +39,10 @@ describe("keyAction", () => {
     keyAction({ key, modified: false, repeat: false, target: "page", ...over });
 
   it("maps arrows and Space", () => {
+    expect(press("ArrowUp")).toBe("reply");
     expect(press("ArrowLeft")).toBe("seen");
     expect(press("ArrowRight")).toBe("continue");
     expect(press(" ")).toBe("reply");
-    expect(press("ArrowUp")).toBeNull();
     expect(press("ArrowDown")).toBeNull();
   });
 
@@ -228,5 +230,32 @@ describe("focusDeck", () => {
     expect(focusDeck([{ status: "Needs you" }, { status: "Running" }, { status: "Done" }])).toEqual(
       [{ status: "Needs you" }, { status: "Done" }],
     );
+  });
+});
+
+describe("earlierReplies", () => {
+  const reply = (id: string, runId: string, at: number) => ({
+    id,
+    runId,
+    updatedAt: DateTime.makeUnsafe(at),
+  });
+  const replies = [
+    reply("old", "run-1", 10),
+    reply("narration", "run-2", 20),
+    reply("second", "run-2", 21),
+    reply("third", "run-4", 40),
+    reply("latest", "run-5", 50),
+  ];
+  const ids = (latestId: string | undefined, since: number) =>
+    earlierReplies(replies, latestId, since).map((item) => item.id);
+
+  it("keeps each unread run's last reply, oldest first, without the one on the card", () => {
+    expect(ids("latest", 15)).toEqual(["second", "third"]);
+    expect(ids("latest", 0)).toEqual(["old", "second", "third"]);
+  });
+
+  it("has nothing earlier once the chat was read, or before a reply is shown", () => {
+    expect(ids("latest", 45)).toEqual([]);
+    expect(ids(undefined, 0)).toEqual([]);
   });
 });

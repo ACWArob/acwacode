@@ -9,12 +9,13 @@ export function updateDetail(status: UpdateStatus, projection: Projection) {
   const pending = derivePendingThreadRequests(projection);
   const approval = pending.approvals[0];
   const question = pending.userInputs[0];
-  const item = projection.visibleTurnItems.findLast(
-    ({ item }) => item.type === "assistant_message" && item.text.trim(),
-  )?.item;
+  const replies = projection.visibleTurnItems.flatMap(({ item }) =>
+    item.type === "assistant_message" && item.text.trim() ? [item] : [],
+  );
   return {
     pending,
-    message: item?.type === "assistant_message" ? item : undefined,
+    replies,
+    message: replies.at(-1),
     request:
       approval?.detail ??
       approval?.reason ??
