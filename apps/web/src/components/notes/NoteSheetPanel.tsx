@@ -11,6 +11,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
+import { LETTER_POINTS } from "@t3tools/shared/noteCheatSheet";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { observeResize } from "~/lib/observeResize";
 import { Button } from "../ui/button";
@@ -106,7 +107,7 @@ import {
   updateCurrentPage,
   upsertTextItem,
 } from "./NoteSheet.logic";
-import { approxMeasure, type MeasureText, type RichTextLayout } from "./noteMath.logic";
+import { approxMeasure, type MeasureText, type RichTextLayout } from "@t3tools/shared/noteMath";
 import { drawMathOps, loadNoteMathFonts, noteMathFontsSettled } from "./noteMath";
 import {
   boundsOf,
@@ -152,9 +153,11 @@ import { NoteStudyBar } from "./NoteStudyBar";
 import {
   type NoteSheetAttachOptions,
   type NoteSheetAttachPages,
+  CHEAT_SHEET_PROMPT,
   studyPrompt,
   type StudyAction,
 } from "./noteStudy.logic";
+import { letterFrame, printWarning } from "./notePrint.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type NoteSheetCommand, registerNoteSheetCommands } from "./noteSheetCommands";
 import {
@@ -667,6 +670,19 @@ async function renderSheetPdf(sheet: NoteSheet): Promise<Uint8Array> {
     pages.push({ jpeg: new Uint8Array(await blob.arrayBuffer()), ...size });
   }
   return buildJpegPdf(pages);
+}
+
+/** One page on US letter, without the paper's rules behind the text. */
+async function renderLetterPdf(page: NotePage, height: number): Promise<Uint8Array> {
+  const region = { x: 0, y: 0, width: PAGE_WIDTH, height };
+  // The bar that marks agent text on screen only wastes ink and margin on paper.
+  const items = page.items.map((item) =>
+    item.kind === "text" ? { ...item, author: "me" as const } : item,
+  );
+  const canvas = await renderPage({ ...page, items }, "blank", PDF_SCALE, region, EXPORT_LOOK);
+  const size = { width: canvas.width, height: canvas.height };
+  const blob = await canvasBlob(canvas, "image/jpeg", 0.92);
+  return buildJpegPdf([{ jpeg: new Uint8Array(await blob.arrayBuffer()), ...size }], LETTER_POINTS);
 }
 
 /** Downscales and JPEG-encodes an image (on white, since JPEG has no transparency). */
@@ -2081,14 +2097,12 @@ export function NoteSheetPanel(props: {
     });
   };
 
-  const savePdf = () => {
-    const sheet = sheetRef.current;
-    if (inkedPageIndexes(sheet).length === 0) return;
-    const name = noteSheetPdfName(props.threadTitle, new Date());
+  /** Downloads a PDF and, when allowed, also puts it in the project's notes folder. */
+  const deliverPdf = (name: string, render: () => Promise<Uint8Array>) => {
     const threadRef = props.threadRef;
     const toProject = canSavePdfToProject;
     runBusy(async () => {
-      const bytes = await renderSheetPdf(sheet);
+      const bytes = await render();
       downloadPdf(bytes, name);
       if (!toProject) return;
       const result = await saveNoteSheetPdfToProject({ threadRef, fileName: name, bytes });
@@ -2102,6 +2116,29 @@ export function NoteSheetPanel(props: {
             },
       );
     }, "Couldn't save the PDF");
+  };
+
+  const savePdf = () => {
+    const sheet = sheetRef.current;
+    if (inkedPageIndexes(sheet).length === 0) return;
+    deliverPdf(noteSheetPdfName(props.threadTitle, new Date()), () => renderSheetPdf(sheet));
+  };
+
+  const saveLetterPdf = () => {
+    const sheet = sheetRef.current;
+    const page = currentPage(sheet);
+    const name = noteSheetPdfName(props.threadTitle, new Date());
+    const letterName = name.replace(/\.pdf$/, ` page ${sheet.current + 1} letter.pdf`);
+    deliverPdf(letterName, async () => {
+      // Measured with the math fonts loaded, so the sizes are the ones that print.
+      await mathFontsFor(page.items);
+      const frame = letterFrame(page, canvasMeasure);
+      const warning = printWarning(page, frame.pointsPerUnit, canvasMeasure);
+      if (warning) {
+        toastManager.add({ type: "warning", title: "Small print", description: warning });
+      }
+      return renderLetterPdf(page, frame.height);
+    });
   };
 
   const sheet = () => sheetRef.current;
@@ -2180,6 +2217,11 @@ export function NoteSheetPanel(props: {
       attach(indexes, leftOut);
     },
     onSavePdf: savePdf,
+    onSaveLetterPdf: saveLetterPdf,
+    onCheatSheet: () => {
+      const { indexes, leftOut } = pagesToAttach(sheet());
+      attach(indexes, leftOut, CHEAT_SHEET_PROMPT);
+    },
   };
 
   const study = (action: StudyAction, onPaper: boolean) =>

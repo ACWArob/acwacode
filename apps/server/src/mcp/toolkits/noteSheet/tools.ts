@@ -170,6 +170,13 @@ const NoteSheetDeletePagesTool = Tool.make("note_sheet_delete_pages", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const SheetPageIndex = Schema.Int.annotate({ description: "0-based, from note_sheet_read." });
+// Same shape as add_page's, so open clients reload the sheet.
+const NoteSheetPagesResult = Schema.Struct({
+  threadId: Schema.String,
+  firstPageIndex: Schema.Int,
+  pageCount: Schema.Int,
+  revision: Schema.Int,
+});
 
 // A view change on the user's devices: it stores nothing, so every sandbox mode may use it.
 const NoteSheetGoToPageTool = Tool.make("note_sheet_go_to_page", {
@@ -202,13 +209,7 @@ const NoteSheetReplacePageTool = Tool.make("note_sheet_replace_page", {
     blocks: Schema.Array(Block),
   }),
   success: Schema.Struct({
-    // Same shape as add_page's, so open clients reload the sheet.
-    noteSheetPages: Schema.Struct({
-      threadId: Schema.String,
-      firstPageIndex: Schema.Int,
-      pageCount: Schema.Int,
-      revision: Schema.Int,
-    }),
+    noteSheetPages: NoteSheetPagesResult,
     message: Schema.String,
   }),
   failure: OrchestratorMcpFailure,
@@ -227,10 +228,42 @@ const NoteSheetReplacePageTool = Tool.make("note_sheet_replace_page", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+// Like add_page it changes only the caller's thread's note sheet, never its workspace.
+const NoteSheetCheatSheetTool = Tool.make("note_sheet_make_cheatsheet", {
+  description:
+    "Make a one-page printable exam cheat sheet on the user's note sheet: US letter, columns, the largest type that fits and never under 7 pt. Pick the key formulas, definitions and patterns from their pages; keep lines short and write math as `$…$`. If it does not fit, it says how much to cut. It adds a new page each time.",
+  parameters: Schema.Struct({
+    title: Schema.String,
+    sections: Schema.Array(
+      Schema.Struct({ heading: Schema.String, lines: Schema.Array(Schema.String) }),
+    ),
+    columns: Schema.optional(Schema.Int.annotate({ description: "1-4; chosen when omitted." })),
+  }),
+  success: Schema.Struct({
+    noteSheetPages: NoteSheetPagesResult,
+    message: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    SecureRandom.SecureRandom,
+    ThreadManagementService.ThreadManagementService,
+    NoteSheets.NoteSheets,
+  ],
+})
+  .annotate(Tool.Title, "Make an exam cheat sheet")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const NoteSheetToolkit = Toolkit.make(
   NoteSheetAddPageTool,
   NoteSheetReadTool,
   NoteSheetDeletePagesTool,
   NoteSheetGoToPageTool,
   NoteSheetReplacePageTool,
+  NoteSheetCheatSheetTool,
 );

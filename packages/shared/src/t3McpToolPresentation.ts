@@ -75,6 +75,7 @@ export type T3McpToolSummaryAction =
   | "note-sheet-delete-pages"
   | "note-sheet-go-to-page"
   | "note-sheet-replace-page"
+  | "note-sheet-make-cheatsheet"
   | "send-to-user";
 
 export interface T3McpToolDefinition {
@@ -383,6 +384,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   note_sheet_replace_page: tool(
     ["Rewrite", "Rewriting", "Rewrote", "a note sheet page"],
     "note-sheet-replace-page",
+  ),
+  note_sheet_make_cheatsheet: tool(
+    ["Make", "Making", "Made", "a cheat sheet"],
+    "note-sheet-make-cheatsheet",
   ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };

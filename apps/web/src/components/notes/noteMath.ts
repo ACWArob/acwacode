@@ -1,4 +1,4 @@
-import type { MathOp } from "./noteMath.logic";
+import type { MathOp } from "@t3tools/shared/noteMath";
 
 /** Draws laid-out text and math ops with their origin at (x, y), in one colour. */
 export function drawMathOps(

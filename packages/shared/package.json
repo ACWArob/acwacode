@@ -155,6 +155,14 @@
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"
     },
+    "./noteMath": {
+      "types": "./src/noteMath.ts",
+      "import": "./src/noteMath.ts"
+    },
+    "./noteCheatSheet": {
+      "types": "./src/noteCheatSheet.ts",
+      "import": "./src/noteCheatSheet.ts"
+    },
     "./noteSheetCompose": {
       "types": "./src/noteSheetCompose.ts",
       "import": "./src/noteSheetCompose.ts"

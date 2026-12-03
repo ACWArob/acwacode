@@ -490,6 +490,9 @@ export function summarizeT3ToolCalls(
     case "note-sheet-replace-page":
       label = phrase("Rewrote", "rewrite", `note sheet pages ${times}`);
       break;
+    case "note-sheet-make-cheatsheet":
+      label = phrase("Made", "make", quantity(selected.length, "cheat sheet"));
+      break;
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;

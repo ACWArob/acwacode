@@ -24,6 +24,7 @@ const NOTE_SHEET_WRITE_TOOL_NAMES: ReadonlySet<string> = new Set([
   NOTE_SHEET_ADD_PAGE_TOOL_NAME,
   "note_sheet_delete_pages",
   "note_sheet_replace_page",
+  "note_sheet_make_cheatsheet",
 ]);
 
 /** Pages `note_sheet_add_page` appended to a thread's note sheet. */

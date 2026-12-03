@@ -17,6 +17,8 @@ import {
   MoveLeftIcon,
   MoveRightIcon,
   PaperclipIcon,
+  PrinterIcon,
+  ScrollTextIcon,
   PenLineIcon,
   Redo2Icon,
   SlashIcon,
@@ -100,6 +102,8 @@ export interface NoteSheetActions {
   readonly onTypedNotes: () => void;
   readonly onAttachAllPages: () => void;
   readonly onSavePdf: () => void;
+  readonly onSaveLetterPdf: () => void;
+  readonly onCheatSheet: () => void;
 }
 
 function ToolButton(props: {
@@ -260,6 +264,22 @@ export function NoteSheetToolbar(props: {
             <MenuItem density="touch" onClick={actions.onAttachAllPages} disabled={!view.anyInk}>
               <PaperclipIcon />
               Attach all pages
+            </MenuItem>
+            <MenuItem
+              density="touch"
+              onClick={actions.onCheatSheet}
+              disabled={!view.anyInk || props.busy}
+            >
+              <ScrollTextIcon />
+              Make cheat sheet
+            </MenuItem>
+            <MenuItem
+              density="touch"
+              onClick={actions.onSaveLetterPdf}
+              disabled={!view.hasInk || props.busy}
+            >
+              <PrinterIcon />
+              Save page as letter PDF
             </MenuItem>
             <MenuCheckboxItem
               checked={autoSend}

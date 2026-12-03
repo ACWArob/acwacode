@@ -10,6 +10,10 @@ export type NoteSheetAttachPages = (
   options?: NoteSheetAttachOptions,
 ) => void | Promise<void>;
 
+/** Left in the composer with the pages, so the user can say which pages or topics to use. */
+export const CHEAT_SHEET_PROMPT =
+  "Make a one-page exam cheat sheet from these note sheet pages with note_sheet_make_cheatsheet: my key formulas, definitions and worked patterns, as dense as stays readable.";
+
 export type StudyAction = "hint" | "check" | "solution";
 
 /**

@@ -6,7 +6,7 @@ import {
   type MeasureText,
   type ProseStyle,
   type RichTextLayout,
-} from "./noteMath.logic";
+} from "@t3tools/shared/noteMath";
 import type { Shape } from "./noteShapes.logic";
 
 export const PAGE_WIDTH = 1200;
@@ -895,8 +895,14 @@ export interface PdfJpegPage {
 /** PDF page width in points (A4 width); each page's height follows its image's aspect. */
 const PDF_PAGE_WIDTH = 595.28;
 
-/** A minimal PDF with one full-page JPEG per page. */
-export function buildJpegPdf(pages: ReadonlyArray<PdfJpegPage>): Uint8Array {
+/**
+ * A minimal PDF with one JPEG per page. Pages take the image's shape at A4 width, or are `paper`
+ * (in points) with the image as large as fits, centred at the top.
+ */
+export function buildJpegPdf(
+  pages: ReadonlyArray<PdfJpegPage>,
+  paper?: { readonly width: number; readonly height: number },
+): Uint8Array {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   const offsets: number[] = [];
@@ -921,13 +927,18 @@ export function buildJpegPdf(pages: ReadonlyArray<PdfJpegPage>): Uint8Array {
   );
   pages.forEach((page, index) => {
     const pageId = pageIds[index]!;
-    const width = PDF_PAGE_WIDTH.toFixed(2);
-    const height = ((PDF_PAGE_WIDTH * page.height) / page.width).toFixed(2);
+    const sheetWidth = paper?.width ?? PDF_PAGE_WIDTH;
+    const sheetHeight = paper?.height ?? (PDF_PAGE_WIDTH * page.height) / page.width;
+    const fit = Math.min(sheetWidth / page.width, sheetHeight / page.height);
+    const width = (page.width * fit).toFixed(2);
+    const height = (page.height * fit).toFixed(2);
+    const left = Number(((sheetWidth - page.width * fit) / 2).toFixed(2));
+    const bottom = Number((sheetHeight - page.height * fit).toFixed(2));
     object(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Resources << /XObject << /Im0 ${pageId + 2} 0 R >> >> /Contents ${pageId + 1} 0 R >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${sheetWidth.toFixed(2)} ${sheetHeight.toFixed(2)}] /Resources << /XObject << /Im0 ${pageId + 2} 0 R >> >> /Contents ${pageId + 1} 0 R >>`,
     );
-    const content = `q ${width} 0 0 ${height} 0 0 cm /Im0 Do Q`;
+    const content = `q ${width} 0 0 ${height} ${left} ${bottom} cm /Im0 Do Q`;
     object(pageId + 1, `<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
     offsets[pageId + 2] = length;
     push(

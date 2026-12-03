@@ -11,7 +11,7 @@ import {
   parseMath,
   splitMathSegments,
   typesetMath,
-} from "./noteMath.logic";
+} from "./noteMath.ts";
 
 /** Every character is 0.5em wide, so widths are easy to reason about. */
 const measure: MeasureText = (text, font) =>

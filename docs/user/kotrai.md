@@ -422,6 +422,9 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   you had already typed is sent with it. To have the agent write on the sheet instead, use the
   arrow beside **Hint** or **Solution** and pick **on the note sheet**.
 - **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.
+- For an exam cheat sheet, pick **Make cheat sheet** in the **⋯** menu, say which pages or topics
+  to use, and send. The agent fills one letter page in columns, no smaller than 7 pt. Print it with
+  **Save page as letter PDF**, which warns if any typed text would come out too small.
 - Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
   the project's `notes/` folder.
 - When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap

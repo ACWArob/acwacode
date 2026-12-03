@@ -1,4 +1,5 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
+import { composeCheatSheet } from "@t3tools/shared/noteCheatSheet";
 import { composeNotePage, type NotePageSpec } from "@t3tools/shared/noteSheetCompose";
 import { NOTE_SHEET_ADD_PAGE_TOOL_NAME } from "@t3tools/shared/toolOutput";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -12,13 +13,15 @@ import { NoteSheetToolkit } from "./tools.ts";
 const failure = (code: "invalid_request" | "orchestration_error") => (error: { message: string }) =>
   Effect.fail(new OrchestratorMcpFailure({ code, message: error.message }));
 
-/** Lays out the blocks, with text ids no other call on the sheet shares. */
+/** Starts text ids no other call on the sheet shares. */
+const newIdPrefix = SecureRandom.SecureRandom.pipe(
+  Effect.flatMap((random) => random.uuidV4()),
+  Effect.orDie,
+  Effect.map((uuid) => uuid.slice(0, 8)),
+);
+
 const composePages = Effect.fnUntraced(function* (spec: NotePageSpec) {
-  const idPrefix = yield* SecureRandom.SecureRandom.pipe(
-    Effect.flatMap((random) => random.uuidV4()),
-    Effect.orDie,
-  );
-  const composed = composeNotePage(spec, { idPrefix: idPrefix.slice(0, 8) });
+  const composed = composeNotePage(spec, { idPrefix: yield* newIdPrefix });
   if (composed.ok) return composed.pages;
   return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: composed.problem });
 });
@@ -143,6 +146,43 @@ const handlers = {
           revision,
         },
         message: `Rewrote page ${input.pageIndex + 1}; the user's own writing on it stayed. Don't repeat its content in your reply.`,
+      };
+    }),
+  ),
+  note_sheet_make_cheatsheet: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const { thread } = yield* McpInvocationContext.requireThreadScope(
+        scope,
+        "note_sheet_make_cheatsheet",
+      );
+      const sheet = composeCheatSheet(input, { idPrefix: yield* newIdPrefix });
+      if (!sheet.ok) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: sheet.problem,
+        });
+      }
+      const noteSheets = yield* NoteSheets.NoteSheets;
+      const { threadId } = thread;
+      // Always a new page: rewriting an old one would print over whatever the user changed on it.
+      const saved = yield* noteSheets
+        .appendPages({ threadId, pages: [sheet.page], focus: true })
+        .pipe(
+          Effect.catchTags({
+            NoteSheetFullError: failure("invalid_request"),
+            NoteSheetMalformedError: failure("orchestration_error"),
+            NoteSheetStorageError: failure("orchestration_error"),
+          }),
+        );
+      const report = `${sheet.points} pt in ${sheet.columns} columns, about ${Math.round(sheet.filled * 100)}% full.`;
+      return {
+        noteSheetPages: { threadId, ...saved },
+        message: [
+          `Cheat sheet is on page ${saved.firstPageIndex + 1}: ${report}`,
+          ...sheet.warnings,
+          "Tell the user to print it with Save page as letter PDF in the sheet's ⋯ menu.",
+        ].join(" "),
       };
     }),
   ),
