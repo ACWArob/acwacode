@@ -2,6 +2,8 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { CalendarClockIcon, FolderIcon, MessageSquareIcon, SettingsIcon } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
+import { type PhoneTab, resolvePhoneTab } from "./phoneTabBar.logic";
+
 export const PHONE_TAB_BAR_HEIGHT = "calc(3.5rem + env(safe-area-inset-bottom))";
 
 const NOT_TYPED_INPUTS = new Set(["button", "checkbox", "color", "file", "radio", "range"]);
@@ -37,33 +39,27 @@ export function PhoneTabBar() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const hidden = usePhoneTabBarHidden();
   if (hidden) return null;
-  const projects = pathname === "/settings/projects";
-  const tasks = pathname === "/settings/scheduled-tasks";
-  const settings = pathname.startsWith("/settings/") && !projects && !tasks;
-  const current = (active: boolean) => (active ? ("page" as const) : undefined);
+  const tab = resolvePhoneTab(pathname);
+  const current = (own: PhoneTab) => (tab === own ? ("page" as const) : undefined);
   return (
     <nav
       aria-label="Main"
       data-phone-tab-bar=""
       className="flex shrink-0 border-t border-border bg-background pr-safe pb-safe pl-safe"
     >
-      <Link
-        to="/chats"
-        className={TAB_CLASS}
-        aria-current={current(!projects && !tasks && !settings)}
-      >
+      <Link to="/chats" className={TAB_CLASS} aria-current={current("chats")}>
         <MessageSquareIcon className="size-5" />
         Chats
       </Link>
-      <Link to="/settings/projects" className={TAB_CLASS} aria-current={current(projects)}>
+      <Link to="/settings/projects" className={TAB_CLASS} aria-current={current("projects")}>
         <FolderIcon className="size-5" />
         Projects
       </Link>
-      <Link to="/settings/scheduled-tasks" className={TAB_CLASS} aria-current={current(tasks)}>
+      <Link to="/settings/scheduled-tasks" className={TAB_CLASS} aria-current={current("tasks")}>
         <CalendarClockIcon className="size-5" />
         Tasks
       </Link>
-      <Link to="/settings/sections" className={TAB_CLASS} aria-current={current(settings)}>
+      <Link to="/settings/sections" className={TAB_CLASS} aria-current={current("settings")}>
         <SettingsIcon className="size-5" />
         Settings
       </Link>

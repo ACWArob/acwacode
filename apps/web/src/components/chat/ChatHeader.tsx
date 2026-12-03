@@ -47,6 +47,7 @@ import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useDeviceLayout } from "../../hooks/useDeviceLayout";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { ThreadSwitcherButton } from "./ThreadSwitcherButton";
 import { ThreadHeaderChips } from "../../cabinet/board/cards/ThreadHeaderChips";
 import { GuestShareIndicator } from "./GuestShareControls";
@@ -103,7 +104,11 @@ export const ChatHeader = memo(function ChatHeader({
   const activeProjectName = activeProject?.isScratch ? "No project" : activeProject?.title;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const interfaceFont = useClientSettings((settings) => settings.fontFamilySans);
-  const phone = useDeviceLayout() === "phone";
+  const deviceLayout = useDeviceLayout();
+  const portrait = useMediaQuery("(orientation: portrait)");
+  const phone = deviceLayout === "phone";
+  // These headers keep their width for the title; project and run details are in the side panels.
+  const narrowHeader = phone || (deviceLayout === "tablet" && portrait);
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
@@ -484,7 +489,7 @@ export const ChatHeader = memo(function ChatHeader({
             </Tooltip>
           ) : null}
         </WorkspaceBreadcrumbItem>
-        {phone ? null : activeProject ? (
+        {narrowHeader ? null : activeProject ? (
           <WorkspaceBreadcrumbItem className="shrink">
             <Tooltip>
               <TooltipTrigger
@@ -524,7 +529,9 @@ export const ChatHeader = memo(function ChatHeader({
           onClick={handleSettle}
         >
           <CheckCircle2Icon aria-hidden />
-          <span>{settleLabel}</span>
+          <span className="in-data-[device-layout=phone]:sr-only in-data-[device-layout=tablet]:sr-only">
+            {settleLabel}
+          </span>
         </Button>
       ) : null}
       {canShowCleanOut ? (
@@ -542,14 +549,16 @@ export const ChatHeader = memo(function ChatHeader({
             }
           >
             <EraserIcon aria-hidden />
-            <span>Clean out</span>
+            <span className="in-data-[device-layout=phone]:sr-only in-data-[device-layout=tablet]:sr-only">
+              Clean out
+            </span>
           </TooltipTrigger>
           <TooltipPopup side="bottom">
             Clean out channel history and reset agent context
           </TooltipPopup>
         </Tooltip>
       ) : null}
-      {isServerThread && !phone ? <ThreadHeaderChips threadRef={activeThreadRef} /> : null}
+      {isServerThread && !narrowHeader ? <ThreadHeaderChips threadRef={activeThreadRef} /> : null}
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
       <StudyFocusModeButton threadRef={activeThreadRef} />
     </div>
