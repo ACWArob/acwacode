@@ -7,7 +7,6 @@ import {
 import { normalizeSearchText } from "~/lib/utils";
 import type { CabinetThreadStatus } from "../sidebar/cabinetStatus.logic";
 
-const DASHBOARD_RECENT_THREAD_COUNT = 3;
 /** Finished chats stay in the now-playing strip this long. */
 const NOW_PLAYING_RECENT_MS = 60 * 60 * 1000;
 /** A finish this fresh takes the large card from running chats. */
@@ -37,7 +36,7 @@ export interface DashboardProjectSummary<P, T> {
   readonly runningCount: number;
   readonly attentionCount: number;
   readonly lastActiveAt: string | null;
-  readonly recentThreads: ReadonlyArray<T>;
+  readonly threads: ReadonlyArray<T>;
 }
 
 const projectKey = (environmentId: string, projectId: string) =>
@@ -95,9 +94,7 @@ export function summarizeDashboardProjects<
           runningCount,
           attentionCount,
           lastActiveAt,
-          recentThreads: entries
-            .slice(0, DASHBOARD_RECENT_THREAD_COUNT)
-            .map((entry) => entry.thread),
+          threads: entries.map((entry) => entry.thread),
         },
         busy: runningCount + attentionCount > 0,
         lastActiveMs: toSortableTimestamp(lastActiveAt) ?? 0,

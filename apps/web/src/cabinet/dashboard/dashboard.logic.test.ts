@@ -59,7 +59,7 @@ describe("summarizeDashboardProjects", () => {
     expect(summaries.map((summary) => summary.project.id)).toEqual(["busy", "recent", "quiet"]);
   });
 
-  it("counts running and attention chats and keeps the three most recent", () => {
+  it("counts running and attention chats and lists all chats in activity order", () => {
     const [summary] = summarize(
       [project("app", "App")],
       [
@@ -74,12 +74,12 @@ describe("summarizeDashboardProjects", () => {
       attentionCount: 2,
       lastActiveAt: "2026-03-04T00:00:00.000Z",
     });
-    expect(summary?.recentThreads.map((entry) => entry.id)).toEqual(["b", "c", "d"]);
+    expect(summary?.threads.map((entry) => entry.id)).toEqual(["b", "c", "d", "a"]);
   });
 
   it("falls back to the project's own update time when it has no chats", () => {
     const [summary] = summarize([project("empty", "Empty")], []);
-    expect(summary).toMatchObject({ lastActiveAt: "2026-01-01T00:00:00.000Z", recentThreads: [] });
+    expect(summary).toMatchObject({ lastActiveAt: "2026-01-01T00:00:00.000Z", threads: [] });
   });
 
   it("filters by title or folder, ignoring case and accents", () => {

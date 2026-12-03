@@ -1,4 +1,5 @@
 import {
+  scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
   scopedThreadKey,
@@ -10,7 +11,7 @@ import type {
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { useRouter } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { PlusIcon, SearchIcon, SquarePenIcon } from "lucide-react";
+import { ChevronRightIcon, PlusIcon, SearchIcon, SquarePenIcon } from "lucide-react";
 import { useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -31,6 +32,7 @@ import {
   useProjects,
   useQuietThreadShells,
 } from "~/state/entities";
+import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "~/state/olderSettledShelf";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
 import { useUiStateStore } from "~/uiStateStore";
@@ -214,7 +216,19 @@ function DashboardProjectCard(props: {
   onNewThread: (project: EnvironmentProject) => void;
 }) {
   const gt = useGT();
-  const { project, runningCount, attentionCount, lastActiveAt, recentThreads } = props.summary;
+  const { project, runningCount, attentionCount, lastActiveAt, threads } = props.summary;
+  const expansionKey = `dashboard:${scopedProjectKey(scopeProjectRef(project.environmentId, project.id))}`;
+  const expanded = useUiStateStore((state) => state.projectExpandedById[expansionKey] ?? true);
+  const setExpanded = useUiStateStore((state) => state.setProjectExpanded);
+  const [wantedCount, setWantedCount] = useState(9);
+  const older = useOlderSettledShelf({
+    scopes: [{ environmentId: project.environmentId, projectIds: [project.id] }],
+    expanded,
+    visibleCount: wantedCount,
+  });
+  useOlderSettledShelfGrowth(older, threads);
+  const hasOlder = older.unloadedCount(threads) > 0;
+
   const title = project.isScratch ? gt("General") : project.title;
   const parts = [
     runningCount + attentionCount === 0 ? gt("Nothing running") : null,
@@ -233,7 +247,17 @@ function DashboardProjectCard(props: {
       <div className="flex min-w-0 items-start gap-2">
         <ProjectFavicon project={project} className="mt-0.5 size-4 shrink-0" />
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-sm font-semibold">{title}</h2>
+          <h2 className="min-w-0 text-sm font-semibold">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(expansionKey, !expanded)}
+              className="flex min-h-8 max-w-full items-center gap-1 rounded-sm text-left focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <ChevronRightIcon className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
+              <span className="truncate">{title}</span>
+            </button>
+          </h2>
           <p className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</p>
         </div>
         <Button
@@ -247,37 +271,65 @@ function DashboardProjectCard(props: {
           {gt("New chat")}
         </Button>
       </div>
-      {recentThreads.length > 0 ? (
-        <ul className="-mx-1 flex flex-col">
-          {recentThreads.map((thread) => {
-            const key = threadKeyOf(thread);
-            const status = props.statusByKey.get(key);
-            const activeAt = resolveThreadActivityTimestamp(thread);
-            return (
-              <li key={key}>
-                <button
-                  type="button"
-                  className="flex h-8 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-13 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
-                  onClick={() => props.onOpenThread(thread)}
+      {expanded &&
+        (threads.length > 0 || older.loading || older.failed ? (
+          <ul
+            aria-label={gt("Chats in {project}", { project: title })}
+            className="-mx-1 max-h-48 overflow-y-auto"
+            onScroll={(event) => {
+              const list = event.currentTarget;
+              if (
+                hasOlder &&
+                !older.loading &&
+                !older.failed &&
+                list.scrollHeight - list.scrollTop - list.clientHeight < 80
+              ) {
+                setWantedCount(Math.max(wantedCount, threads.length + 9));
+              }
+            }}
+          >
+            {threads.map((thread) => {
+              const key = threadKeyOf(thread);
+              const status = props.statusByKey.get(key);
+              const activeAt = resolveThreadActivityTimestamp(thread);
+              return (
+                <li
+                  key={key}
+                  className="[contain-intrinsic-block-size:40px] [content-visibility:auto]"
                 >
-                  <span aria-hidden className="w-3 shrink-0 text-center text-muted-foreground/70">
-                    #
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {thread.title.replace(/^#+\s*/, "") || thread.title}
-                  </span>
-                  {status ? <CabinetThreadStatusDot {...status} /> : null}
-                  <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                    {activeAt === null ? null : formatRelativeTimeLabel(activeAt, props.nowMs)}
-                  </span>
-                </button>
+                  <button
+                    type="button"
+                    className="flex h-10 w-full min-w-0 items-center gap-2 rounded-md px-1 text-left text-13 outline-none hover:bg-accent focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
+                    onClick={() => props.onOpenThread(thread)}
+                  >
+                    <span aria-hidden className="w-3 shrink-0 text-center text-muted-foreground/70">
+                      #
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {thread.title.replace(/^#+\s*/, "") || thread.title}
+                    </span>
+                    {status ? <CabinetThreadStatusDot {...status} /> : null}
+                    <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                      {activeAt === null ? null : formatRelativeTimeLabel(activeAt, props.nowMs)}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+            {older.loading && (
+              <li className="px-1 py-2 text-xs text-muted-foreground">{gt("Loading chats")}</li>
+            )}
+            {older.failed && (
+              <li>
+                <Button size="xs" variant="ghost" onClick={older.retry}>
+                  {gt("Retry loading chats")}
+                </Button>
               </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="text-xs text-muted-foreground">{gt("No chats yet")}</p>
-      )}
+            )}
+          </ul>
+        ) : (
+          <p className="text-xs text-muted-foreground">{gt("No chats yet")}</p>
+        ))}
     </li>
   );
 }

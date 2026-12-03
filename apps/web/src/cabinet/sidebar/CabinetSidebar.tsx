@@ -734,7 +734,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
                 onNewChannel={startGeneralChannel}
               />
               {model.generalSection.threads.length > 0 ? (
-                <ul className="flex flex-col gap-px">
+                <ul className="flex max-h-64 flex-col gap-px overflow-y-auto [&>li]:shrink-0">
                   {model.generalSection.threads.map((thread) =>
                     renderThreadRow(thread, model.generalSection.key),
                   )}
@@ -763,7 +763,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
                   onTogglePin={toggleProjectGroupPin}
                 />
                 {terminals.length > 0 || section.threads.length > 0 ? (
-                  <ul className="flex flex-col gap-px">
+                  <ul className="flex max-h-64 flex-col gap-px overflow-y-auto [&>li]:shrink-0">
                     {section.threads.map((thread) =>
                       renderThreadRow(thread, section.group.projectKey),
                     )}

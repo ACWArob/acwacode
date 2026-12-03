@@ -159,7 +159,11 @@ export const CabinetThreadRow = memo(function CabinetThreadRow(props: {
   const rowRef = (node: HTMLElement | null) =>
     node === null ? undefined : revealRef?.(node, threadKey);
   return (
-    <li data-testid="cabinet-thread-row" data-thread-key={threadKey}>
+    <li
+      data-testid="cabinet-thread-row"
+      data-thread-key={threadKey}
+      className="[contain-intrinsic-block-size:28px] [content-visibility:auto]"
+    >
       {renaming ? (
         <div ref={rowRef} className={rowClass} onContextMenu={handleContextMenu}>
           {body}
