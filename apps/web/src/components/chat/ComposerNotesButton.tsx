@@ -1,16 +1,23 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { PenLineIcon } from "lucide-react";
 
+import { readDeviceLayout } from "~/hooks/useDeviceLayout";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "~/rightPanelLayout";
 import { rightPanelHostRef, selectActiveRightPanel, useRightPanelStore } from "~/rightPanelStore";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
-/** Opens the note sheet; a narrow window's panel sheet is too thin to write in, so it opens maximized. */
+/**
+ * Opens the note sheet. A phone's or narrow window's panel sheet is too thin to write in, so it
+ * opens maximized there; an iPad's slide-over is wide enough.
+ */
 export function openNoteSheet(threadRef: ScopedThreadRef): void {
   const store = useRightPanelStore.getState();
   store.open(threadRef, "notes");
-  if (window.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches) {
+  if (
+    readDeviceLayout() !== "tablet" &&
+    window.matchMedia(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY).matches
+  ) {
     store.setMaximized(rightPanelHostRef(threadRef), true);
   }
 }

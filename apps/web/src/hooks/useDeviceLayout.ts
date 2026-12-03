@@ -21,13 +21,32 @@ export function resolveDeviceLayout(input: {
   return input.tabletWidth ? "tablet" : "desktop";
 }
 
+const PHONE_WIDTH_QUERY = `(max-width: ${PHONE_MAX_WIDTH}px)`;
+const TABLET_WIDTH_QUERY = `(max-width: ${TABLET_MAX_WIDTH}px)`;
+
+const screenShortSide = () =>
+  typeof window === "undefined"
+    ? Number.POSITIVE_INFINITY
+    : Math.min(window.screen.width, window.screen.height);
+
+/** For event handlers; components use `useDeviceLayout`. */
+export function readDeviceLayout(): DeviceLayout {
+  return resolveDeviceLayout({
+    touch: window.matchMedia("(pointer: coarse)").matches,
+    phoneWidth: window.matchMedia(PHONE_WIDTH_QUERY).matches,
+    tabletWidth: window.matchMedia(TABLET_WIDTH_QUERY).matches,
+    screenShortSide: screenShortSide(),
+  });
+}
+
 export function useDeviceLayout(): DeviceLayout {
   const touch = useMediaQuery({ pointer: "coarse" });
-  const phoneWidth = useMediaQuery(`(max-width: ${PHONE_MAX_WIDTH}px)`);
-  const tabletWidth = useMediaQuery(`(max-width: ${TABLET_MAX_WIDTH}px)`);
-  const screenShortSide =
-    typeof window === "undefined"
-      ? Number.POSITIVE_INFINITY
-      : Math.min(window.screen.width, window.screen.height);
-  return resolveDeviceLayout({ touch, phoneWidth, tabletWidth, screenShortSide });
+  const phoneWidth = useMediaQuery(PHONE_WIDTH_QUERY);
+  const tabletWidth = useMediaQuery(TABLET_WIDTH_QUERY);
+  return resolveDeviceLayout({
+    touch,
+    phoneWidth,
+    tabletWidth,
+    screenShortSide: screenShortSide(),
+  });
 }

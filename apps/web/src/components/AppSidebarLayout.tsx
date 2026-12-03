@@ -53,6 +53,7 @@ import {
   resolveInitialThreadSidebarWidth,
   resolveThreadSidebarMaximumWidth,
   resolveThreadSidebarMinimumWidth,
+  TABLET_THREAD_SIDEBAR_MIN_WIDTH,
   THREAD_MAIN_CONTENT_MIN_WIDTH,
   THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
 } from "./threadSidebarWidth";
@@ -494,7 +495,10 @@ export function AppSidebarLayout({
   const phone = deviceLayout === "phone";
   const keyboardHeight = useKeyboardViewportHeight(deviceLayout !== "desktop");
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${Math.max(
+      deviceLayout === "tablet" ? TABLET_THREAD_SIDEBAR_MIN_WIDTH : 0,
+      clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth),
+    )}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     // The sidebar toggle lives in the top bar, so headers no longer clear a floating control.
     "--workspace-titlebar-content-left": "var(--workspace-gutter-start)",

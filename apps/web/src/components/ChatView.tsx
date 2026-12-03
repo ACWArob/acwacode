@@ -35,6 +35,7 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
+import { useDeviceLayout } from "../hooks/useDeviceLayout";
 import { RightPanelNotes } from "./chat/RightPanelNotes";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
@@ -746,6 +747,7 @@ export default function ChatView(props: ChatViewProps) {
     return () => window.removeEventListener("dragend", clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
   const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const deviceLayout = useDeviceLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -1108,7 +1110,8 @@ export default function ChatView(props: ChatViewProps) {
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
   const shouldUsePlanSidebarSheet = shouldUseRightPanelSheet({
-    viewportNarrow: prefersPlanSidebarSheet,
+    // Phones and iPads slide the panel over the chat even where it would fit beside it.
+    viewportNarrow: prefersPlanSidebarSheet || deviceLayout !== "desktop",
     layoutTooNarrow: workspaceLayoutTooNarrow,
     maximized: rightPanelState.maximized === true,
   });
