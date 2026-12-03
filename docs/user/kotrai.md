@@ -290,7 +290,8 @@ exactly those steps and reports back, and your next message goes back to Claude.
 
 3. Create a pairing link (see [Pairing links](#pairing-links)), change its address to
    `https://<machine>.<tailnet>.ts.net`, and open it in Safari or Chrome on the phone.
-4. Add the page to your home screen so it opens like an app.
+4. Add the page to your home screen (in Safari, **Share → Add to Home Screen**) so it opens full
+   screen with its own icon.
 
 A browser only allows the microphone on HTTPS, so voice input and calls need this route.
 
