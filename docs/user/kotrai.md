@@ -59,6 +59,11 @@ model, with the full text saved under `.kotrai/outputs` in the project for Claud
 needs exact lines. Other agents don't let kotrai rewrite their tool output, so it applies to
 Claude only.
 
+In **Updates**, **Done** means the agent did what you asked. A run that hit a usage limit, was
+stopped, skipped part of the job or only reported why it couldn't is **Logged** instead: grey, at
+the bottom, and not counted in the badge. The local model makes that call from the agent's final
+message; if it isn't running, finished runs show as Done.
+
 Press **Note** next to send to post messages to the channel without running any agent. Press it
 again to go back to agents. Note mode lasts until you reload.
 

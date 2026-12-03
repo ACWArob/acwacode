@@ -185,7 +185,7 @@ function SidebarUtilityItem({
 }
 
 function SidebarUpdatesItem({ onOpen }: { onOpen: () => void }) {
-  const count = useUpdates().length;
+  const count = useUpdates().filter((update) => update.status !== "Logged").length;
   return (
     <SidebarUtilityItem
       label={count ? `Updates (${count} unread)` : "Updates"}

@@ -3913,9 +3913,22 @@ export const OrchestrationV2ClassifyTaskInput = Schema.Struct({ prompt: TrimmedN
 /** Null when no local model answered. */
 export const OrchestrationV2ClassifyTaskResult = Schema.Struct({ tier: Schema.NullOr(TaskTier) });
 
+/** Ended runs to sort into results and non-results for the Updates view. */
+export const OrchestrationV2FindLoggedRunsInput = Schema.Struct({
+  runs: Schema.Array(Schema.Struct({ threadId: ThreadId, runId: RunId })).check(
+    Schema.isMaxLength(20),
+  ),
+});
+export type OrchestrationV2FindLoggedRunsInput = typeof OrchestrationV2FindLoggedRunsInput.Type;
+
+export const OrchestrationV2FindLoggedRunsResult = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+});
+
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
   classifyTask: "orchestration.classifyTask",
+  findLoggedRuns: "orchestration.findLoggedRuns",
   planDispatch: "orchestration.planDispatch",
   startDispatch: "orchestration.startDispatch",
   getTurnDiff: "orchestration.getTurnDiff",
@@ -4634,6 +4647,10 @@ export const OrchestrationV2RpcSchemas = {
   classifyTask: {
     input: OrchestrationV2ClassifyTaskInput,
     output: OrchestrationV2ClassifyTaskResult,
+  },
+  findLoggedRuns: {
+    input: OrchestrationV2FindLoggedRunsInput,
+    output: OrchestrationV2FindLoggedRunsResult,
   },
   planDispatch: {
     input: OrchestrationV2PlanDispatchInput,

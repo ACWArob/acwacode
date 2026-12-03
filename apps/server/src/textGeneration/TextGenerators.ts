@@ -12,7 +12,9 @@ import * as TextGenerationOperations from "@t3tools/provider-core/server/textGen
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
@@ -27,11 +29,15 @@ import {
   type TextGeneratorConnection,
   TextGeneratorRequestError,
 } from "./textGeneratorDrivers.ts";
+import { askLocalGemma } from "./localGemma.ts";
+import { judgeNonResult } from "./updateVerdict.ts";
 
 /** Text generators configured in settings: model APIs that generate text but cannot run agents. */
 export class TextGenerators extends Context.Service<
   TextGenerators,
   {
+    /** Whether an agent's final answer left the request undone; false when it can't be judged. */
+    readonly isNonResult: (answer: string) => Effect.Effect<boolean>;
     readonly summarizeUpdate: (input: {
       readonly messageKey: string;
       readonly text: string;
@@ -192,23 +198,26 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  const summaries = yield* Cache.make({
-    capacity: 128,
-    timeToLive: "10 minutes",
-    lookup: (prompt: string) =>
-      TEXT_GENERATOR_DRIVERS.openaiCompatible
-        .generate(
-          { baseUrl: "http://localhost:1111/v1", apiKey: "", label: "Local Gemma" },
-          "gemma-4-e4b-it",
-          prompt,
-        )
-        .pipe(
-          Effect.provideService(HttpClient.HttpClient, http),
-          Effect.timeout("5 seconds"),
-          Effect.map((text) => text.trim().split("\n", 1)[0]?.slice(0, 240) || null),
-          Effect.orElseSucceed(() => null),
-        ),
-  });
+  // A failed answer is asked again; only a real one is worth keeping.
+  const keepAnswers = <A>(exit: Exit.Exit<A | null>) =>
+    Exit.isSuccess(exit) && exit.value !== null ? Duration.minutes(10) : Duration.zero;
+  const summaries = yield* Cache.makeWith(
+    (prompt: string) =>
+      askLocalGemma({ max_tokens: 600, messages: [{ role: "user", content: prompt }] }).pipe(
+        Effect.map((text) => text?.split("\n", 1)[0]?.slice(0, 240) || null),
+        Effect.provideService(HttpClient.HttpClient, http),
+      ),
+    { capacity: 128, timeToLive: keepAnswers },
+  );
+  const verdicts = yield* Cache.makeWith(
+    (answer: string) =>
+      judgeNonResult(answer).pipe(Effect.provideService(HttpClient.HttpClient, http)),
+    { capacity: 256, timeToLive: keepAnswers },
+  );
+  const isNonResult = (answer: string) =>
+    allowListed
+      ? Effect.succeed(false)
+      : Cache.get(verdicts, answer).pipe(Effect.map((verdict) => verdict === true));
   const summarizeUpdate = Effect.fn("TextGenerators.summarizeUpdate")(function* (input: {
     readonly messageKey: string;
     readonly text: string;
@@ -217,7 +226,7 @@ export const make = Effect.gen(function* () {
     if (allowListed) return null;
     return yield* Cache.get(summaries, updateSummaryPrompt(input));
   });
-  return TextGenerators.of({ runner, listModels, summarizeUpdate });
+  return TextGenerators.of({ runner, listModels, summarizeUpdate, isNonResult });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

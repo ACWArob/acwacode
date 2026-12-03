@@ -1,8 +1,10 @@
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
-const priority = { "Needs you": 0, Failed: 1, Done: 2, Running: 3 };
+// "Logged" is a run that produced no result: nothing to review, so it sits last and uncounted.
+const priority = { "Needs you": 0, Failed: 1, Done: 2, Running: 3, Logged: 4 };
 
 interface Update {
   key: string;
@@ -44,13 +46,24 @@ export function threadUpdate(
   const key = scopedThreadKey(ref);
   const visited = thread.lastVisitedAt === undefined ? localVisits[key] : thread.lastVisitedAt;
   if (at <= Date.parse(visited ?? "")) return [];
+  // Recovery is only recorded when auto-resume or snooze is on; the failure class always is.
+  const outOfUsage =
+    !running &&
+    ((thread.runtime?.status === "failed" && thread.runtime.lastErrorClass === "usage_limit") ||
+      (thread.limitRecovery != null && thread.limitRecovery.runId === thread.latestRun?.runId));
+  const stopped =
+    thread.latestRun?.status === "interrupted" || thread.latestRun?.status === "cancelled";
   const status: Update["status"] = needsYou
     ? "Needs you"
-    : failed
-      ? "Failed"
-      : running
-        ? "Running"
-        : "Done";
+    : outOfUsage
+      ? "Logged"
+      : failed
+        ? "Failed"
+        : running
+          ? "Running"
+          : stopped
+            ? "Logged"
+            : "Done";
   return [{ key, at, status, ref, thread }];
 }
 
@@ -62,5 +75,30 @@ export function firstUpdateSentence(text: string): string {
   return (
     plain.match(/^[^\n]*?[.!?](?=\s|$)/)?.[0].slice(0, 240) ??
     plain.split("\n", 1)[0]!.slice(0, 240)
+  );
+}
+
+// The newest finished runs get judged; older ones stay as they were.
+const JUDGED_MAX = 20;
+
+/** Finished runs to ask each environment about, newest first. */
+export function runsToJudge(entries: ReturnType<typeof threadUpdate>) {
+  const byEnvironment = new Map<EnvironmentId, Array<{ threadId: ThreadId; runId: RunId }>>();
+  for (const entry of entries.toSorted((a, b) => b.at - a.at)) {
+    const runId = entry.thread.latestRun?.runId;
+    if (entry.status !== "Done" || runId === undefined) continue;
+    const runs = byEnvironment.get(entry.ref.environmentId) ?? [];
+    if (runs.length < JUDGED_MAX) runs.push({ threadId: entry.ref.threadId, runId });
+    byEnvironment.set(entry.ref.environmentId, runs);
+  }
+  return [...byEnvironment];
+}
+
+export function applyLoggedVerdicts<T extends Update>(
+  entries: readonly T[],
+  logged: ReadonlySet<string>,
+): T[] {
+  return entries.map((entry) =>
+    entry.status === "Done" && logged.has(entry.key) ? { ...entry, status: "Logged" } : entry,
   );
 }

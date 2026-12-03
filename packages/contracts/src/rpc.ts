@@ -2088,6 +2088,12 @@ const WsOrchestrationV2ClassifyTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.cl
   error: EnvironmentAuthorizationError,
 });
 
+const WsOrchestrationV2FindLoggedRunsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.findLoggedRuns, {
+  payload: OrchestrationV2RpcSchemas.findLoggedRuns.input,
+  success: OrchestrationV2RpcSchemas.findLoggedRuns.output,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsOrchestrationV2PlanDispatchRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.planDispatch, {
   payload: OrchestrationV2RpcSchemas.planDispatch.input,
   success: OrchestrationV2RpcSchemas.planDispatch.output,
@@ -2516,6 +2522,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ClassifyTaskRpc,
+  WsOrchestrationV2FindLoggedRunsRpc,
   WsOrchestrationV2PlanDispatchRpc,
   WsOrchestrationV2StartDispatchRpc,
   WsOrchestrationV2ForceStopThreadRpc,

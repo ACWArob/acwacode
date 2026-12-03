@@ -127,6 +127,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
 import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
+import { findLoggedRuns } from "./orchestration-v2/UpdateVerdicts.ts";
 import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
 import { classifyTask } from "./textGeneration/taskClassifier.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
@@ -2040,6 +2041,14 @@ export const layerWsRpc = (
           classifyTask(input.prompt).pipe(
             Effect.map((tier) => ({ tier })),
             Effect.provide(FetchHttpClient.layer),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.findLoggedRuns]: (input) =>
+          findLoggedRuns(input).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.provideService(TextGenerators.TextGenerators, textGenerators),
           ),
         [ORCHESTRATION_V2_WS_METHODS.planDispatch]: (input) =>
           requestControllerDispatch(input.prompt, input.targets).pipe(

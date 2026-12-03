@@ -24,6 +24,7 @@ const statusColors = {
   Failed: "bg-red-500/15 text-red-700 dark:text-red-300",
   Done: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
   Running: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+  Logged: "bg-muted text-muted-foreground",
 };
 
 function UpdateCard({ entry, stacked }: { entry: Entry; stacked: boolean }) {
@@ -374,6 +375,7 @@ export function UpdatesPage() {
     (update) => update.status === "Needs you" || update.status === "Failed",
   );
   const entry = attention[0];
+  const toReview = updates.filter((update) => update.status !== "Logged").length;
   return (
     <main className="min-h-0 flex-1 overflow-auto scrollbar-gutter-both">
       <div className="mx-auto max-w-xl p-4 pt-8 sm:px-8 sm:pt-14">
@@ -381,7 +383,7 @@ export function UpdatesPage() {
           <div>
             <h1 className="text-3xl font-semibold tracking-tight">Updates</h1>
             <p aria-live="polite" className="mt-1 text-sm text-muted-foreground">
-              {updates.length} {updates.length === 1 ? "thread" : "threads"} to review
+              {toReview} {toReview === 1 ? "thread" : "threads"} to review
             </p>
           </div>
           <Button variant="outline" size="sm" disabled={!undo} onClick={restore}>
@@ -404,6 +406,12 @@ export function UpdatesPage() {
           title="Running"
           entries={updates.filter((update) => update.status === "Running")}
         />
+        <div className="text-muted-foreground">
+          <UpdateList
+            title="Logged"
+            entries={updates.filter((update) => update.status === "Logged")}
+          />
+        </div>
       </div>
     </main>
   );

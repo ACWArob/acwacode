@@ -1,5 +1,11 @@
 import { expect, it } from "vite-plus/test";
-import { firstUpdateSentence, orderUpdates, setUpdateSeen } from "./updates.logic";
+import {
+  applyLoggedVerdicts,
+  firstUpdateSentence,
+  orderUpdates,
+  setUpdateSeen,
+  threadUpdate,
+} from "./updates.logic";
 
 it("orders unseen updates by urgency and recency, and can restore a dismissed update", () => {
   const entries = [
@@ -23,4 +29,43 @@ it("uses the first readable sentence when the local summary is unavailable", () 
     "Checks passed.",
   );
   expect(firstUpdateSentence("# Waiting for review\nSecond line")).toBe("Waiting for review");
+});
+
+const ended = (status: string, extra = {}) =>
+  threadUpdate(
+    {
+      id: "t",
+      environmentId: "e",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+      latestRun: { runId: "r", status },
+      runtime: null,
+      ...extra,
+    } as never,
+    {},
+  )[0]?.status;
+
+it("logs runs that produced no result", () => {
+  expect(ended("completed")).toBe("Done");
+  expect(ended("interrupted")).toBe("Logged");
+  expect(ended("failed")).toBe("Failed");
+  expect(ended("failed", { limitRecovery: { runId: "r" } })).toBe("Logged");
+  expect(ended("failed", { runtime: { status: "failed", lastErrorClass: "usage_limit" } })).toBe(
+    "Logged",
+  );
+});
+
+it("moves a judged non-result below running work", () => {
+  const entries = [
+    { key: "a", status: "Done", at: 9 },
+    { key: "b", status: "Running", at: 1 },
+  ] as const;
+  expect(
+    orderUpdates(applyLoggedVerdicts(entries, new Set(["a", "b"])), {}).map((e) => [
+      e.key,
+      e.status,
+    ]),
+  ).toEqual([
+    ["b", "Running"],
+    ["a", "Logged"],
+  ]);
 });

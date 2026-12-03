@@ -202,6 +202,11 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
     }),
+    loggedRuns: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:orchestration:logged-runs",
+      tag: ORCHESTRATION_V2_WS_METHODS.findLoggedRuns,
+      staleTimeMs: 60_000,
+    }),
     classifyTask: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:classify-task",
       tag: ORCHESTRATION_V2_WS_METHODS.classifyTask,

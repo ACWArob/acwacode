@@ -17,6 +17,7 @@ const RPC_AGGREGATES = {
   [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.classifyTask]: "orchestration",
+  [ORCHESTRATION_V2_WS_METHODS.findLoggedRuns]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.planDispatch]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.startDispatch]: "orchestration",
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: "orchestration",
