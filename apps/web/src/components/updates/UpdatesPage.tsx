@@ -1,49 +1,39 @@
 import { useNavigate } from "@tanstack/react-router";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { derivePendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
-import { ArrowLeftIcon, ArrowRightIcon, InboxIcon, Undo2Icon } from "lucide-react";
+import { ArrowLeftIcon, ArrowRightIcon, CheckCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
 import { useRef, useState } from "react";
-import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useProject, useThreadProjection } from "../../state/entities";
+import { useThreadProjection } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
-import { environmentThreadDetails } from "../../state/threads";
 import { Button } from "../ui/button";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { firstUpdateSentence, isFinishedUpdate } from "./updates.logic";
+import { updateDetail } from "./updateDetail";
+import { isFinishedUpdate } from "./updates.logic";
 import { UpdateReplyForm } from "./UpdateReplyForm";
 import { UpdatesFeed } from "./UpdatesFeed";
 import { UpdatesInbox } from "./UpdatesInbox";
-import { UpdateStatusBadge, UpdateSummary, UpdatesMessage } from "./UpdatesMessage";
+import { UpdateHeader, UpdateText } from "./UpdatesMessage";
+import { Pressable, slideAway } from "./UpdatesMotion";
 import { type UpdateEntry, useUpdates, useUpdatesState } from "./useUpdates";
 
 function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }) {
-  const { ref, thread, status } = entry;
-  const project = useProject({ environmentId: ref.environmentId, projectId: thread.projectId });
-  const detail = useThreadProjection(ref)?.projection;
-  const pending = detail && derivePendingThreadRequests(detail);
-  const approval = pending?.approvals[0];
-  const question = pending?.userInputs[0];
-  const assistant = detail?.visibleTurnItems.findLast(
-    ({ item }) => item.type === "assistant_message" && item.text.trim(),
-  )?.item;
-  const action =
-    approval?.detail ??
-    approval?.reason ??
-    question?.questions.map((item) => item.question).join(" ") ??
-    (status === "Needs you" ? "Open the thread to respond." : "");
+  const { ref, status } = entry;
+  const projection = useThreadProjection(ref)?.projection;
+  const detail = projection && updateDetail(status, projection);
   const navigate = useNavigate();
   const dismiss = useUpdatesState((state) => state.dismiss);
   const canReply = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
   const gesture = useRef<{ id: number; x: number; y: number } | null>(null);
   const [offset, setOffset] = useState(0);
+  const expanded = useUpdatesState((state) => state.rows[entry.key]?.expanded ?? false);
+  const editRow = useUpdatesState((state) => state.editRow);
+  const card = useRef<HTMLDivElement>(null);
 
   const focusCard = useStableCallback((node: HTMLElement | null) => {
     node?.focus({ preventScroll: true });
   });
 
+  const leave = () => slideAway(card.current ? [card.current] : [], () => dismiss(entry));
   const open = () => {
     dismiss(entry);
     void navigate({
@@ -53,7 +43,7 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
   };
 
   return (
-    <div className="relative isolate pb-3">
+    <div ref={card} className="relative isolate pb-3">
       {stacked && (
         <div
           aria-hidden="true"
@@ -77,16 +67,24 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
           if (event.key === "Enter" || event.key === "Escape") {
             event.preventDefault();
             if (event.key === "Enter") open();
-            else dismiss(entry);
+            else leave();
           }
         }}
         tabIndex={0}
         ref={focusCard}
       >
         <div
-          className="touch-pan-y select-none space-y-4 p-5 sm:p-7"
+          className="touch-pan-y select-none space-y-3 p-5 sm:p-7"
           onPointerDown={(event) => {
             if (!event.isPrimary || event.button !== 0) return;
+            // Capturing the pointer would swallow clicks on anything pressable inside.
+            // Dragging across the full message selects its text instead of swiping the card.
+            if (
+              (event.target as Element).closest(
+                "button, a, input, textarea, select, [data-update-full]",
+              )
+            )
+              return;
             gesture.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
             event.currentTarget.setPointerCapture(event.pointerId);
           }}
@@ -107,66 +105,40 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
             const dx = event.clientX - origin.x;
             if (Math.abs(dx) < 55 || Math.abs(dx) <= Math.abs(event.clientY - origin.y)) return;
             if (dx > 0) open();
-            else dismiss(entry);
+            else leave();
           }}
         >
-          <div className="flex items-start justify-between gap-3">
-            <p className="break-words text-sm text-muted-foreground">
-              {project?.title ?? "Project"}
-            </p>
-            <UpdateStatusBadge status={status} />
-          </div>
-          <h2 className="break-words text-xl font-semibold tracking-tight">{thread.title}</h2>
-          {assistant?.type === "assistant_message" &&
-            (assistant.status === "completed" ? (
-              <UpdateSummary
-                threadRef={ref}
-                messageKey={assistant.id}
-                text={assistant.text}
-                action={action}
-              />
-            ) : (
-              <p className="text-sm font-medium">{firstUpdateSentence(assistant.text)}</p>
-            ))}
-          {status === "Needs you" && (
-            <div className="rounded-lg border border-channel-claude/30 bg-channel-claude/5 p-3 text-sm">
-              <p className="font-medium">
-                {approval || thread.hasPendingApprovals ? "Approval requested" : "Answer requested"}
-              </p>
-              <p className="mt-1 line-clamp-3 break-words text-muted-foreground">
-                {approval?.detail ??
-                  approval?.reason ??
-                  question?.questions.map((item) => item.question).join(" ") ??
-                  "Open the thread to respond."}
-              </p>
-            </div>
+          <UpdateHeader entry={entry} />
+          {detail ? (
+            <UpdateText
+              entry={entry}
+              message={detail.message}
+              {...(detail.request ? { request: detail.request } : {})}
+              prominent
+              expanded={expanded}
+              onExpandedChange={(expanded) => editRow(entry.key, { expanded })}
+            />
+          ) : (
+            <p className="text-sm text-muted-foreground">Loading message…</p>
           )}
         </div>
         <div className="px-5 pb-5 sm:px-7 sm:pb-7">
-          {assistant?.type === "assistant_message" ? (
-            <UpdatesMessage
-              key={assistant.id}
-              threadRef={ref}
-              text={assistant.text}
-              cwd={thread.worktreePath ?? project?.workspaceRoot}
-            />
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              {detail ? "No assistant message yet." : "Loading latest message…"}
-            </p>
-          )}
-          {canReply && pending && (
-            <div className="mt-5 has-[>form[hidden]]:hidden">
-              <UpdateReplyForm entry={entry} pending={pending} />
+          {canReply && detail && (
+            <div className="mb-4 has-[>form[hidden]]:hidden">
+              <UpdateReplyForm entry={entry} pending={detail.pending} onSent={leave} />
             </div>
           )}
-          <div className="mt-4 flex flex-wrap justify-between gap-2 border-t pt-4">
-            <Button variant="outline" onClick={() => dismiss(entry)}>
-              <ArrowLeftIcon /> Mark seen
-            </Button>
-            <Button onClick={open}>
-              Open thread <ArrowRightIcon />
-            </Button>
+          <div className="flex flex-wrap justify-between gap-2 border-t pt-4">
+            <Pressable>
+              <Button variant="outline" onClick={leave}>
+                <ArrowLeftIcon /> Seen
+              </Button>
+            </Pressable>
+            <Pressable>
+              <Button onClick={open}>
+                Open thread <ArrowRightIcon />
+              </Button>
+            </Pressable>
           </div>
         </div>
       </section>
@@ -174,95 +146,54 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
   );
 }
 
-function CompactUpdate({ entry }: { entry: UpdateEntry }) {
-  const [expanded, setExpanded] = useState(false);
-  const [copying, setCopying] = useState(false);
-  const [copyError, setCopyError] = useState(false);
-  const { copyToClipboard, isCopied } = useCopyToClipboard({ target: "message" });
-  const copy = async () => {
-    setCopyError(false);
-    setCopying(true);
-    const atom = environmentThreadDetails.threadAtom(entry.ref);
-    const ready = await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom,
-      predicate: (value) => value !== null,
-      timeoutMs: 5_000,
-    });
-    const message = ready
-      ? appAtomRegistry
-          .get(atom)
-          ?.projection.visibleTurnItems.findLast(
-            ({ item }) => item.type === "assistant_message" && item.text.trim(),
-          )?.item
-      : null;
-    if (message?.type === "assistant_message") copyToClipboard(message.text);
-    else setCopyError(true);
-    setCopying(false);
-  };
-  return (
-    <li className="border-b border-border last:border-b-0">
-      <div className="flex items-center justify-between gap-2 px-3 py-2">
-        <button
-          className="min-w-0 flex-1 truncate rounded text-left text-sm focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {entry.thread.title}
-        </button>
-        <Button variant="ghost" size="sm" disabled={copying} onClick={() => void copy()}>
-          {copying ? "Copying…" : isCopied ? "Copied" : "Copy"}
-        </Button>
-      </div>
-      {copyError && (
-        <p role="alert" className="px-3 text-sm text-destructive">
-          No message available to copy.
-        </p>
-      )}
-      {expanded && <UpdateCard entry={entry} stacked={false} />}
-    </li>
-  );
-}
+const needsAttention = (entry: UpdateEntry) =>
+  entry.status === "Needs you" || entry.status === "Failed";
 
-function UpdateList({ title, entries }: { title: string; entries: readonly UpdateEntry[] }) {
-  if (entries.length === 0) return null;
-  return (
-    <section className="mt-6">
-      <h2 className="mb-2 text-sm font-semibold">{title}</h2>
-      <ul className="rounded-xl border border-border">
-        {entries.map((entry) => (
-          <CompactUpdate key={entry.key} entry={entry} />
-        ))}
-      </ul>
-    </section>
-  );
-}
+const summaryParts = [
+  ["Needs you", "need you"],
+  ["Failed", "failed"],
+  ["Done", "finished"],
+  ["Running", "running"],
+] as const;
 
 export function UpdatesPage() {
   const updates = useUpdates();
   const undo = useUpdatesState((state) => state.undo);
   const restore = useUpdatesState((state) => state.restore);
   const dismiss = useUpdatesState((state) => state.dismiss);
-  const finished = updates.filter(isFinishedUpdate);
   const view = useUpdatesState((state) => state.view);
   const setView = useUpdatesState((state) => state.setView);
-  const attention = updates.filter(
-    (update) => update.status === "Needs you" || update.status === "Failed",
-  );
+  const page = useRef<HTMLElement>(null);
+  const finished = updates.filter(isFinishedUpdate);
+  const attention = updates.filter(needsAttention);
   const entry = attention[0];
-  const toReview = updates.filter((update) => update.status !== "Logged").length;
+  const summary = summaryParts
+    .map(([status, label]) => {
+      const count = updates.filter((update) => update.status === status).length;
+      return count > 0 ? `${count} ${label}` : "";
+    })
+    .filter(Boolean)
+    .join(" · ");
+  const caughtUp = (
+    <div className="rounded-2xl border border-dashed p-8 text-center text-muted-foreground">
+      <InboxIcon className="mx-auto mb-3 size-5" />
+      <p>You’re caught up. New replies from your agents show up here.</p>
+    </div>
+  );
   return (
-    <main className="min-h-0 flex-1 overflow-auto scrollbar-gutter-both">
-      <div className="mx-auto max-w-xl p-4 pt-8 sm:px-8 sm:pt-14">
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="text-3xl font-semibold tracking-tight">Updates</h1>
-            <p aria-live="polite" className="mt-1 text-sm text-muted-foreground">
-              {toReview} {toReview === 1 ? "thread" : "threads"} to review
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+    <main
+      ref={page}
+      className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden scrollbar-gutter-both"
+    >
+      <div className="mx-auto max-w-2xl p-4 pt-8 sm:px-8 sm:pt-12">
+        <header className="mb-8 space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h1 className="text-3xl font-semibold tracking-tight">Updates</h1>
+              <p aria-live="polite" className="mt-1 text-sm tabular-nums text-muted-foreground">
+                {summary || "Nothing waiting"}
+              </p>
+            </div>
             <ToggleGroup
               aria-label="Updates view"
               value={[view]}
@@ -276,49 +207,44 @@ export function UpdatesPage() {
               <Toggle value="cards">Cards</Toggle>
               <Toggle value="inbox">Inbox</Toggle>
             </ToggleGroup>
-            <Button variant="outline" size="sm" disabled={!undo} onClick={restore}>
-              <Undo2Icon /> Undo seen
-            </Button>
+          </div>
+          <div className="flex flex-wrap gap-2 border-t pt-4">
+            <Pressable>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={finished.length === 0}
+                onClick={() =>
+                  slideAway(
+                    [
+                      ...(page.current?.querySelectorAll<HTMLElement>("[data-update-finished]") ??
+                        []),
+                    ],
+                    () => dismiss(...finished),
+                  )
+                }
+              >
+                <CheckCheckIcon /> Mark all finished as seen
+              </Button>
+            </Pressable>
+            <Pressable>
+              <Button variant="ghost" size="sm" disabled={!undo} onClick={restore}>
+                <Undo2Icon /> Undo seen
+              </Button>
+            </Pressable>
           </div>
         </header>
-        <Button
-          variant="outline"
-          size="sm"
-          className="mb-4"
-          disabled={finished.length === 0}
-          onClick={() => dismiss(...finished)}
-        >
-          Mark all finished as seen
-        </Button>
-        {view === "feed" ? (
-          <UpdatesFeed entries={updates} />
-        ) : view === "inbox" ? (
+        {view === "inbox" ? (
           <UpdatesInbox entries={updates} />
+        ) : updates.length === 0 ? (
+          caughtUp
+        ) : view === "feed" ? (
+          <UpdatesFeed entries={updates} />
         ) : (
-          <>
-            {entry ? (
-              <UpdateCard key={entry.key} entry={entry} stacked={attention.length > 1} />
-            ) : updates.length === 0 ? (
-              <div className="rounded-2xl border border-dashed p-8 text-center text-muted-foreground">
-                <InboxIcon className="mx-auto mb-3 size-5" />
-                <p>You’re caught up.</p>
-              </div>
-            ) : null}
-            <UpdateList
-              title="Finished"
-              entries={updates.filter((update) => update.status === "Done")}
-            />
-            <UpdateList
-              title="Running"
-              entries={updates.filter((update) => update.status === "Running")}
-            />
-            <div className="text-muted-foreground">
-              <UpdateList
-                title="Logged"
-                entries={updates.filter((update) => update.status === "Logged")}
-              />
-            </div>
-          </>
+          <div className="space-y-8">
+            {entry && <UpdateCard key={entry.key} entry={entry} stacked={attention.length > 1} />}
+            <UpdatesFeed entries={updates.filter((update) => !needsAttention(update))} />
+          </div>
         )}
       </div>
     </main>

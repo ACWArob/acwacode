@@ -23,10 +23,19 @@ import {
 
 type UpdatesView = "feed" | "cards" | "inbox";
 
+interface UpdateRowState {
+  replying?: boolean;
+  expanded?: boolean;
+  draft?: string;
+}
+
 interface UpdatesState {
   seen: Record<string, number>;
   view: UpdatesView;
   setView: (view: UpdatesView) => void;
+  /** What the user is in the middle of; kept here because a new status remounts the row. */
+  rows: Record<string, UpdateRowState>;
+  editRow: (key: string, change: UpdateRowState) => void;
   undo: UpdateSeenBefore[] | null;
   dismiss: (...entries: { key: string; at: number }[]) => void;
   restore: () => void;
@@ -38,16 +47,29 @@ export const useUpdatesState = create<UpdatesState>()(
       seen: {},
       view: "feed",
       setView: (view) => set({ view }),
+      rows: {},
+      editRow: (key, change) =>
+        set(({ rows }) => ({ rows: { ...rows, [key]: { ...rows[key], ...change } } })),
       undo: null,
-      dismiss: (...entries) => set(({ seen }) => markUpdatesSeen(seen, entries)),
+      // A row that leaves comes back closed, with its unsent draft.
+      dismiss: (...entries) =>
+        set(({ seen, rows }) => {
+          const closed = { ...rows };
+          for (const { key } of entries) {
+            const draft = rows[key]?.draft;
+            if (draft) closed[key] = { draft };
+            else delete closed[key];
+          }
+          return { ...markUpdatesSeen(seen, entries), rows: closed };
+        }),
       restore: () =>
         set(({ seen, undo }) => (undo ? { seen: undoUpdatesSeen(seen, undo), undo: null } : {})),
     }),
     {
       name: "t3-updates-seen",
       partialize: ({ seen, view }) => ({ seen, view }),
-      // Version 0 saved its default view, Cards, whether or not anyone picked it, or none.
-      version: 1,
+      // Older versions saved Cards, by default or by choice; the redesigned Feed replaces it once.
+      version: 2,
       migrate: (stored) => {
         const state = stored as Pick<UpdatesState, "seen" | "view">;
         return { ...state, view: state.view === "inbox" ? "inbox" : "feed" };

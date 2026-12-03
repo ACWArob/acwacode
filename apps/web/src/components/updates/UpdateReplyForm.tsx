@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { Button } from "../ui/button";
 import type { UpdateStatus } from "./updates.logic";
+import { Pressable } from "./UpdatesMotion";
 import { type UpdateEntry, useUpdateReply, useUpdatesState } from "./useUpdates";
 
 /** Approvals and questions that cannot be answered from here need the thread itself. */
@@ -17,14 +18,18 @@ export function UpdateReplyForm({
   entry,
   pending,
   autoFocus = false,
+  onSent,
 }: {
   entry: UpdateEntry;
   pending: PendingThreadRequests;
   autoFocus?: boolean;
+  /** Takes the update off the list once its reply is accepted. */
+  onSent: () => void;
 }) {
   const question = pending.userInputs[0];
-  const dismiss = useUpdatesState((state) => state.dismiss);
-  const [reply, setReply] = useState("");
+  const reply = useUpdatesState((state) => state.rows[entry.key]?.draft ?? "");
+  const editRow = useUpdatesState((state) => state.editRow);
+  const setReply = (draft: string) => editRow(entry.key, { draft });
   // Answers belong to one question; a replacement starts empty even if it reuses ids.
   const [picked, setPicked] = useState<{
     requestId: string | undefined;
@@ -37,7 +42,9 @@ export function UpdateReplyForm({
   const [error, setError] = useState<string | null>(null);
   const commands = useUpdateReply();
   const focusFirst = useStableCallback((form: HTMLFormElement | null) => {
-    if (autoFocus) form?.querySelector<HTMLElement>("textarea, input, select")?.focus();
+    if (!autoFocus) return;
+    // The panel is still opening, so focusing must not scroll to its collapsed position.
+    form?.querySelector<HTMLElement>("textarea, input, select")?.focus({ preventScroll: true });
   });
 
   const send = async () => {
@@ -54,7 +61,7 @@ export function UpdateReplyForm({
     }
     setReply("");
     setAnswers({});
-    dismiss(entry);
+    onSent();
   };
 
   return (
@@ -122,9 +129,11 @@ export function UpdateReplyForm({
           onChange={(event) => setReply(event.target.value)}
         />
       )}
-      <Button type="submit" size="sm" disabled={sending || (!question && !reply.trim())}>
-        {sending ? "Sending…" : "Send reply"}
-      </Button>
+      <Pressable>
+        <Button type="submit" size="sm" disabled={sending || (!question && !reply.trim())}>
+          {sending ? "Sending…" : "Send reply"}
+        </Button>
+      </Pressable>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

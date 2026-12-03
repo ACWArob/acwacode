@@ -96,15 +96,60 @@ export function threadUpdate(
   return [{ key, at, status, ref, thread }];
 }
 
-export function firstUpdateSentence(text: string): string {
-  const plain = text
-    .trim()
-    .replace(/^[#>*\s-]+/, "")
-    .replaceAll(/[`*_]/g, "");
-  return (
-    plain.match(/^[^\n]*?[.!?](?=\s|$)/)?.[0].slice(0, 240) ??
-    plain.split("\n", 1)[0]!.slice(0, 240)
-  );
+/** A message as one line of plain text: no code, tables, markup, or one-word section headings. */
+function plainMessage(text: string) {
+  const lines = text
+    .replace(/```[\s\S]*?(```|$)/g, "")
+    .split("\n")
+    // Table rows read as word salad once flattened.
+    .filter((line) => !/^\s*\|/.test(line))
+    .map((line) => ({
+      heading: /^\s*#{1,6}\s/.test(line),
+      text: line
+        .replace(/^\s*(#{1,6}\s+|>\s*|[-*+]\s+|\d+\.\s+)/, "")
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+        // Emphasis only in pairs, so names like __init__.py and globs like *.ts survive.
+        .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1")
+        .replace(/(?<![\w*/])\*(?=[^\s*./])([^*]+?)(?<=\S)\*(?![\w*/])/g, "$1")
+        .replaceAll("`", "")
+        .trim(),
+    }))
+    .filter((line) => line.text && !/^[\s:-]+$/.test(line.text));
+  const body = lines.filter((line) => !line.heading || line.text.split(/\s+/).length > 2);
+  return (body.length ? body : lines)
+    .map((line) => line.text)
+    .join(" ")
+    .replace(/\s+/g, " ");
+}
+
+/** The first sentence and what follows it, for when there is no written summary. */
+export function headlineAndPreview(text: string) {
+  const plain = plainMessage(text);
+  if (!plain && text.trim()) return { headline: "Code or a table.", preview: "" };
+  const headline = (plain.match(/^.*?[.!?](?=\s|$)/)?.[0] ?? plain).slice(0, 240);
+  return { headline, preview: plain.slice(headline.length).trim().slice(0, 400) };
+}
+
+export function groupByProject<T extends { thread: { environmentId: string; projectId: string } }>(
+  entries: readonly T[],
+) {
+  const groups = new Map<
+    string,
+    {
+      key: string;
+      environmentId: T["thread"]["environmentId"];
+      projectId: T["thread"]["projectId"];
+      entries: T[];
+    }
+  >();
+  for (const entry of entries) {
+    const { environmentId, projectId } = entry.thread;
+    const key = `${environmentId}:${projectId}`;
+    const group = groups.get(key);
+    if (group) group.entries.push(entry);
+    else groups.set(key, { key, environmentId, projectId, entries: [entry] });
+  }
+  return [...groups.values()];
 }
 
 // The newest finished runs get judged; older ones stay as they were.

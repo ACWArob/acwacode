@@ -4,7 +4,7 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { InboxIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useProject, useThreadProjection } from "../../state/entities";
+import { useThreadProjection } from "../../state/entities";
 import { useEnvironmentScope } from "../../state/session";
 import { environmentThreadDetails } from "../../state/threads";
 import { Button } from "../ui/button";
@@ -15,7 +15,9 @@ import {
   resolveInboxReply,
   routeInboxReply,
 } from "./inbox.logic";
-import { UpdateStatusBadge, UpdatesMessage } from "./UpdatesMessage";
+import { updateDetail } from "./updateDetail";
+import { UpdateHeader, UpdateText } from "./UpdatesMessage";
+import { Pressable, slideAway } from "./UpdatesMotion";
 import { type UpdateEntry, useUpdateReply, useUpdatesState } from "./useUpdates";
 
 // Every message shown holds its thread's full detail open, so the stream stays short.
@@ -48,74 +50,73 @@ function InboxMessage({
   onReply: () => void;
 }) {
   const { ref, thread, status } = entry;
-  const project = useProject({ environmentId: ref.environmentId, projectId: thread.projectId });
-  const detail = useThreadProjection(ref)?.projection;
-  const pending = detail && derivePendingThreadRequests(detail);
-  const approval = pending?.approvals[0];
-  const questions = pending?.userInputs[0]?.questions;
-  const assistant = detail?.visibleTurnItems.findLast(
-    ({ item }) => item.type === "assistant_message" && item.text.trim(),
-  )?.item;
+  const projection = useThreadProjection(ref)?.projection;
+  const detail = projection && updateDetail(status, projection);
+  const approval = detail?.pending.approvals[0];
+  const questions = detail?.pending.userInputs[0]?.questions;
   const canReply = useEnvironmentScope(ref.environmentId, AuthOrchestrationOperateScope);
   const dismiss = useUpdatesState((state) => state.dismiss);
   const navigate = useNavigate();
+  const [expanded, setExpanded] = useState(false);
+  const row = useRef<HTMLLIElement>(null);
   return (
-    <li
-      aria-current={replying || undefined}
-      className="space-y-3 rounded-2xl border bg-card p-4 text-card-foreground aria-current:border-ring"
-    >
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <p className="truncate text-xs text-muted-foreground">{project?.title ?? "Project"}</p>
-          <h2 className="break-words text-sm font-semibold">{thread.title}</h2>
-          <p className="truncate text-xs text-muted-foreground">@{mentionHandle(thread.title)}</p>
+    <li ref={row} aria-current={replying || undefined} data-update-row className="group">
+      <div className="space-y-3 rounded-2xl border bg-card p-4 text-card-foreground group-aria-current:border-ring">
+        <UpdateHeader entry={entry} />
+        <p className="truncate text-xs text-muted-foreground">@{mentionHandle(thread.title)}</p>
+        {detail ? (
+          <UpdateText
+            entry={entry}
+            message={detail.message}
+            expanded={expanded}
+            onExpandedChange={setExpanded}
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">Loading message…</p>
+        )}
+        {status === "Needs you" && (
+          <div className="space-y-1 rounded-lg border border-warning/40 bg-warning/6 p-3 text-sm break-words">
+            {questions ? (
+              questions.map((question) => (
+                <p key={question.id}>
+                  {question.question}
+                  {question.options.length > 0 && (
+                    <span className="block text-muted-foreground">
+                      {question.options.map((option) => option.label).join(" · ")}
+                    </span>
+                  )}
+                </p>
+              ))
+            ) : (
+              <p>{approval?.detail ?? approval?.reason ?? "Open the thread to respond."}</p>
+            )}
+          </div>
+        )}
+        <div className="flex flex-wrap gap-2">
+          <Pressable>
+            <Button size="sm" disabled={!canReply} onClick={onReply}>
+              Reply
+            </Button>
+          </Pressable>
+          <Pressable>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void navigate({ to: "/$environmentId/$threadId", params: ref })}
+            >
+              Open
+            </Button>
+          </Pressable>
+          <Pressable>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => slideAway(row.current ? [row.current] : [], () => dismiss(entry))}
+            >
+              Seen
+            </Button>
+          </Pressable>
         </div>
-        <UpdateStatusBadge status={status} />
-      </div>
-      {assistant?.type === "assistant_message" ? (
-        <UpdatesMessage
-          key={assistant.id}
-          threadRef={ref}
-          text={assistant.text}
-          cwd={thread.worktreePath ?? project?.workspaceRoot}
-        />
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {detail ? "No assistant message yet." : "Loading latest message…"}
-        </p>
-      )}
-      {status === "Needs you" && (
-        <div className="space-y-1 rounded-lg border border-channel-claude/30 bg-channel-claude/5 p-3 text-sm break-words">
-          {questions ? (
-            questions.map((question) => (
-              <p key={question.id}>
-                {question.question}
-                {question.options.length > 0 && (
-                  <span className="block text-muted-foreground">
-                    {question.options.map((option) => option.label).join(" · ")}
-                  </span>
-                )}
-              </p>
-            ))
-          ) : (
-            <p>{approval?.detail ?? approval?.reason ?? "Open the thread to respond."}</p>
-          )}
-        </div>
-      )}
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={!canReply} onClick={onReply}>
-          Reply
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void navigate({ to: "/$environmentId/$threadId", params: ref })}
-        >
-          Open thread
-        </Button>
-        <Button variant="ghost" size="sm" onClick={() => dismiss(entry)}>
-          Mark seen
-        </Button>
       </div>
     </li>
   );

@@ -1,7 +1,8 @@
 import { expect, it } from "vite-plus/test";
 import {
   applyLoggedVerdicts,
-  firstUpdateSentence,
+  groupByProject,
+  headlineAndPreview,
   isFinishedUpdate,
   markUpdatesSeen,
   orderUpdates,
@@ -43,11 +44,47 @@ it("marks every finished update seen at once, and undoes them together", () => {
   expect(undoUpdatesSeen(marked.seen, marked.undo)).toEqual(before);
 });
 
-it("uses the first readable sentence when the local summary is unavailable", () => {
-  expect(firstUpdateSentence("**Checks passed.** Review the changes when ready.")).toBe(
-    "Checks passed.",
+it("splits a message into a plain headline and the lines after it", () => {
+  const split = (text: string) => headlineAndPreview(text);
+  expect(split("**Checks passed.** Review the changes when ready.")).toEqual({
+    headline: "Checks passed.",
+    preview: "Review the changes when ready.",
+  });
+  expect(split("# Waiting for review\nSecond line").headline).toBe(
+    "Waiting for review Second line",
   );
-  expect(firstUpdateSentence("# Waiting for review\nSecond line")).toBe("Waiting for review");
+  // A one-word section heading is not a headline.
+  expect(split("## Done\n\n- I added `note_sheet` to [the list](x.md). Tests pass.")).toEqual({
+    headline: "I added note_sheet to the list.",
+    preview: "Tests pass.",
+  });
+  expect(split("```\nlog\n```\nIt works.")).toEqual({ headline: "It works.", preview: "" });
+  expect(split("## Done").headline).toBe("Done");
+  expect(split("```ts\nsum(1, 2);\n```")).toEqual({ headline: "Code or a table.", preview: "" });
+  // Underscores and stars that are part of a name or a glob are not emphasis.
+  expect(split("Renamed `__init__.py` and src/**/*.ts, *really*.").headline).toBe(
+    "Renamed __init__.py and src/**/*.ts, really.",
+  );
+  expect(split("All passed:\n\n| Step | Result |\n|---|---|\n| Test | ok |")).toEqual({
+    headline: "All passed:",
+    preview: "",
+  });
+});
+
+it("groups updates by project, keeping the newest project first", () => {
+  const entry = (key: string, projectId: string) => ({
+    key,
+    thread: { environmentId: "e", projectId },
+  });
+  expect(
+    groupByProject([entry("1", "b"), entry("2", "a"), entry("3", "b")]).map((group) => [
+      group.projectId,
+      group.entries.map((item) => item.key),
+    ]),
+  ).toEqual([
+    ["b", ["1", "3"]],
+    ["a", ["2"]],
+  ]);
 });
 
 const ended = (status: string, extra = {}) =>
