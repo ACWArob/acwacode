@@ -212,3 +212,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 ## Lessons
 
 - 2026-12-02 — Browser tests loaded production React and lost `act` — unset an inherited `NODE_ENV=production` before running Vitest browser checks.
+- 2026-12-03 — `check:changed` on `new-features` compared 300 files against `origin/main` and a knip pass hit its 900s timeout on a swapping Mac — pass `HEAD` to check only uncommitted work.
