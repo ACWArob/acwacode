@@ -398,6 +398,8 @@ command palette. The pencil button hides the sheet again; your notes stay with t
 - Draw around strokes, text boxes, and pictures with the lasso to select them, or tap a text box
   or picture to select just that. Drag the selection to move it, or drag its corner handle to
   resize it. The bar below it can duplicate, delete, copy, or **Ask** about just the selection.
+- With the move tool, drag anything straight away: a text box, a picture, or a word or small
+  drawing. It works with a finger even after you have used a pencil; drag bare paper to scroll.
 - Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Convert
   to typed notes, Attach all pages, Duplicate, Move page left or right, Clear, Delete, and the
   paper style (blank, narrow, lined, wide, grid, dots, Cornell).

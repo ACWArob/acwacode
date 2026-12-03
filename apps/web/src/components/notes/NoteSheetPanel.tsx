@@ -105,6 +105,7 @@ import {
   strokesInLasso,
   translateStrokes,
 } from "./noteLasso.logic";
+import { movePress, pickAt } from "./noteMove.logic";
 import {
   HIGHLIGHTER_INK,
   isUniformInk,
@@ -162,6 +163,9 @@ const SELECTION_HANDLE_PX = 22;
 const DUPLICATE_OFFSET = 32;
 /** A lasso shorter than this (page units) is a tap, which selects the item under it. */
 const TAP_DISTANCE = 10;
+/** How close the move tool's press must be to ink, in CSS pixels. */
+const MOVE_REACH_PX = { touch: 18, precise: 10 };
+const MOVE_SLOP_PX = 6;
 const TEXT_DEFAULT_WIDTH = 640;
 const TEXT_MIN_WIDTH = 200;
 const TEXT_MARGIN = 40;
@@ -729,6 +733,8 @@ interface TransformGesture {
   dx: number;
   dy: number;
   factor: number;
+  /** A move waits for this much travel (page units), so a tap only selects. */
+  slop: number;
 }
 
 type Gesture =
@@ -1056,6 +1062,7 @@ export function NoteSheetPanel(props: {
       gesture.float.height = 0;
       if (overlayRef.current) overlayRef.current.style.transform = "";
       setTransforming(false);
+      redrawInk();
     }
     clearLive();
   };
@@ -1180,6 +1187,61 @@ export function NoteSheetPanel(props: {
     holdTimerRef.current = window.setTimeout(() => snapHeldShape(gesture), HOLD_MS + 50);
   };
 
+  /** Lifts the selection off the page so it can be dragged or resized. */
+  const startTransform = (
+    pointerId: number,
+    point: NotePoint,
+    current: Selection,
+    mode: TransformGesture["mode"],
+    slop: number,
+  ) => {
+    const live = liveRef.current!;
+    live.style.opacity = "1";
+    const page = currentPage(sheetRef.current);
+    const chosen = new Set(current.indexes);
+    const lifted = new Set(current.itemIds);
+    const float = document.createElement("canvas");
+    float.width = live.width;
+    float.height = live.height;
+    const floatCtx = canvasContext(float, scaleRef.current);
+    if (floatCtx) {
+      drawPageContent(
+        floatCtx,
+        {
+          strokes: current.indexes.map((index) => page.strokes[index]!),
+          items: selectedItems(page, current),
+        },
+        {
+          paper: null,
+          dark: pageShowsDark(sheetRef.current, page),
+          top: 0,
+          bottom: PAGE_HEIGHT,
+          background: null,
+          image: readyImage,
+        },
+      );
+    }
+    redrawInk({
+      strokes: page.strokes.filter((_, index) => !chosen.has(index)),
+      hidden: lifted,
+    });
+    const gesture: TransformGesture = {
+      kind: "transform",
+      pointerId,
+      mode,
+      selection: current,
+      start: point,
+      float,
+      dx: 0,
+      dy: 0,
+      factor: 1,
+      slop,
+    };
+    gestureRef.current = gesture;
+    setTransforming(true);
+    paintTransform(gesture);
+  };
+
   const startLassoOrTransform = (pointerId: number, point: NotePoint) => {
     const current = selectionRef.current;
     const live = liveRef.current!;
@@ -1187,54 +1249,45 @@ export function NoteSheetPanel(props: {
     if (current) {
       const hit = hitTestSelection(point, current.bounds, SELECTION_HANDLE_PX / scaleRef.current);
       if (hit) {
-        const page = currentPage(sheetRef.current);
-        const chosen = new Set(current.indexes);
-        const lifted = new Set(current.itemIds);
-        const float = document.createElement("canvas");
-        float.width = live.width;
-        float.height = live.height;
-        const floatCtx = canvasContext(float, scaleRef.current);
-        if (floatCtx) {
-          drawPageContent(
-            floatCtx,
-            {
-              strokes: current.indexes.map((index) => page.strokes[index]!),
-              items: selectedItems(page, current),
-            },
-            {
-              paper: null,
-              dark: pageShowsDark(sheetRef.current, page),
-              top: 0,
-              bottom: PAGE_HEIGHT,
-              background: null,
-              image: readyImage,
-            },
-          );
-        }
-        redrawInk({
-          strokes: page.strokes.filter((_, index) => !chosen.has(index)),
-          hidden: lifted,
-        });
-        const gesture: TransformGesture = {
-          kind: "transform",
-          pointerId,
-          mode: hit === "inside" ? "move" : "scale",
-          selection: current,
-          start: point,
-          float,
-          dx: 0,
-          dy: 0,
-          factor: 1,
-        };
-        gestureRef.current = gesture;
-        setTransforming(true);
-        paintTransform(gesture);
+        startTransform(pointerId, point, current, hit === "inside" ? "move" : "scale", 0);
         return;
       }
       setSelection(null);
     }
     clearLive();
     gestureRef.current = { kind: "lasso", pointerId, path: [point], length: 0 };
+  };
+
+  /** The move tool: press an item and drag it. Bare paper scrolls. */
+  const startMove = (event: ReactPointerEvent<HTMLCanvasElement>) => {
+    const point = toPoint(event.nativeEvent);
+    const page = currentPage(sheetRef.current);
+    const rectsOf = (kind: NoteItem["kind"]) =>
+      itemRects(page.items.filter((item) => item.kind === kind));
+    const reach = event.pointerType === "touch" ? MOVE_REACH_PX.touch : MOVE_REACH_PX.precise;
+    const pick = pickAt(
+      page.strokes,
+      rectsOf("text"),
+      rectsOf("image"),
+      point,
+      reach / scaleRef.current,
+    );
+    const current = selectionRef.current;
+    const press = movePress(current, pick, point, SELECTION_HANDLE_PX / scaleRef.current);
+    const next = press === "pick" ? selectionOf(page, pick!.indexes, pick!.itemIds) : current;
+    if (press === "empty" || !next) {
+      setSelection(null);
+      gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      return;
+    }
+    if (press === "pick") setSelection(next);
+    startTransform(
+      event.pointerId,
+      point,
+      next,
+      press === "resize" ? "scale" : "move",
+      MOVE_SLOP_PX / scaleRef.current,
+    );
   };
 
   const paintTransform = (gesture: TransformGesture) => {
@@ -1262,9 +1315,13 @@ export function NoteSheetPanel(props: {
   };
 
   const transformStep = (gesture: TransformGesture, point: NotePoint) => {
+    const dx = point.x - gesture.start.x;
+    const dy = point.y - gesture.start.y;
+    if (Math.hypot(dx, dy) < gesture.slop) return;
+    gesture.slop = 0;
     if (gesture.mode === "move") {
-      gesture.dx = point.x - gesture.start.x;
-      gesture.dy = point.y - gesture.start.y;
+      gesture.dx = dx;
+      gesture.dy = dy;
     } else {
       const { minX, minY } = gesture.selection.bounds;
       const sx = gesture.start.x - minX;
@@ -1352,7 +1409,8 @@ export function NoteSheetPanel(props: {
     window.getSelection()?.removeAllRanges();
     // Lets a paste reach the sheet after drawing, without taking focus from the composer.
     if (document.activeElement === document.body) rootRef.current?.focus({ preventScroll: true });
-    if (!pointerDraws(event.pointerType, penSeen)) {
+    // The move tool takes fingers even after a pencil, since it draws nothing.
+    if (tool !== "move" && !pointerDraws(event.pointerType, penSeen)) {
       gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
       return;
     }
@@ -1360,6 +1418,10 @@ export function NoteSheetPanel(props: {
       // A tap outside the open text box closes it rather than starting something new.
       finishEditing();
       gestureRef.current = { kind: "scroll", pointerId: event.pointerId, lastY: event.clientY };
+      return;
+    }
+    if (tool === "move") {
+      startMove(event);
       return;
     }
     const point = toPoint(event.nativeEvent);

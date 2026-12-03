@@ -13,6 +13,7 @@ import {
   LassoSelectIcon,
   LetterTextIcon,
   MessageSquarePlusIcon,
+  MousePointer2Icon,
   MoveLeftIcon,
   MoveRightIcon,
   PaperclipIcon,
@@ -65,6 +66,7 @@ const TOOLS: ReadonlyArray<{ tool: NoteTool; label: string; icon: ReactNode }> =
   { tool: "text", label: "Text", icon: <TypeIcon /> },
   { tool: "eraser", label: "Eraser", icon: <EraserIcon /> },
   { tool: "lasso", label: "Lasso select", icon: <LassoSelectIcon /> },
+  { tool: "move", label: "Move", icon: <MousePointer2Icon /> },
 ];
 
 const PAPERS: ReadonlyArray<{ value: PaperStyle; label: string }> = [
@@ -154,7 +156,7 @@ export function NoteSheetToolbar(props: {
           </ToolButton>
         ))}
       </div>
-      {props.tool === "eraser" || props.tool === "lasso" ? null : (
+      {props.tool === "eraser" || props.tool === "lasso" || props.tool === "move" ? null : (
         <div className="flex items-center" role="group" aria-label="Colour and width">
           {palette.map((color, index) => (
             <button

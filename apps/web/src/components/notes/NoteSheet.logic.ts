@@ -37,7 +37,7 @@ const MAX_PAGES = 200;
 const MAX_HISTORY = 100;
 const STORAGE_VERSION = 1;
 
-export type NoteTool = "pen" | "highlighter" | "line" | "text" | "eraser" | "lasso";
+export type NoteTool = "pen" | "highlighter" | "line" | "text" | "eraser" | "lasso" | "move";
 export const PAPER_STYLES = [
   "blank",
   "narrow",
@@ -451,7 +451,7 @@ function distanceToSegment(px: number, py: number, a: NotePoint, b: NotePoint): 
   return Math.hypot(px - (a.x + t * dx), py - (a.y + t * dy));
 }
 
-function strokeHit(stroke: NoteStroke, x: number, y: number, radius: number): boolean {
+export function strokeHit(stroke: NoteStroke, x: number, y: number, radius: number): boolean {
   const reach = radius + stroke.width / 2;
   const points = stroke.points;
   if (points.length === 1) return Math.hypot(x - points[0]!.x, y - points[0]!.y) <= reach;
