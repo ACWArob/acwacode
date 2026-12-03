@@ -73,6 +73,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "rightPanel.close",
   "view.reopenClosed",
   "view.openUpdates",
+  "updates.focus",
   "focusMode.toggle",
   "pullRequest.copyNumber",
   "diff.toggle",

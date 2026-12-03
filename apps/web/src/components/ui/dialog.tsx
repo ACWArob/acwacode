@@ -15,6 +15,7 @@ import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import { Button, type ButtonVariant } from "~/components/ui/button";
 import {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FULLSCREEN_POPUP_CLASS,
   DIALOG_MEDIA_BACKDROP_CLASS,
   DIALOG_MEDIA_POPUP_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
@@ -117,7 +118,7 @@ function DialogPopup({
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
-  variant?: "default" | "media";
+  variant?: "default" | "media" | "fullscreen";
   mediaControlsPlacement?: "inside" | "outside";
 }) {
   const { popupRef, initialFocus } = useDialogActionInitialFocus();
@@ -126,8 +127,14 @@ function DialogPopup({
     render: (
       <DialogPrimitive.Popup
         className={cn(
-          variant === "media" ? DIALOG_MEDIA_POPUP_CLASS : DIALOG_POPUP_CLASS,
-          "row-start-2 text-popover-foreground",
+          variant === "media"
+            ? DIALOG_MEDIA_POPUP_CLASS
+            : variant === "fullscreen"
+              ? DIALOG_FULLSCREEN_POPUP_CLASS
+              : DIALOG_POPUP_CLASS,
+          variant === "fullscreen"
+            ? "row-start-1 text-foreground"
+            : "row-start-2 text-popover-foreground",
           variant === "default" && "max-h-full max-w-lg",
           bottomStickOnMobile && DIALOG_MOBILE_SHEET_CLASS,
           className,
@@ -155,7 +162,10 @@ function DialogPopup({
   return (
     <DialogPortal>
       {/* Media opens from inside other overlays (a composer chip, a popover), so it sits above them. */}
-      <DialogBackdrop className={variant === "media" ? "z-[60]" : undefined} variant={variant} />
+      <DialogBackdrop
+        className={variant === "media" ? "z-[60]" : undefined}
+        variant={variant === "media" ? "media" : "default"}
+      />
       <DialogViewport
         className={cn(
           bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12",
@@ -164,11 +174,16 @@ function DialogPopup({
           variant === "media" &&
             mediaControlsPlacement === "inside" &&
             "pt-[min(calc(var(--media-dialog-titlebar-height,0px)+1.5rem),50dvh)]",
+          variant === "fullscreen" && "grid-rows-1 p-0",
         )}
         style={
           variant === "media"
             ? ({ "--media-dialog-titlebar-height": `${nativeTitlebarHeight}px` } as CSSProperties)
-            : undefined
+            : variant === "fullscreen"
+              ? ({
+                  "--fullscreen-dialog-titlebar-height": `${nativeTitlebarHeight}px`,
+                } as CSSProperties)
+              : undefined
         }
       >
         {popup}

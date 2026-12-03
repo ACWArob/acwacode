@@ -18,11 +18,14 @@ export function UpdateReplyForm({
   entry,
   pending,
   autoFocus = false,
+  hold,
   onSent,
 }: {
   entry: UpdateEntry;
   pending: PendingThreadRequests;
   autoFocus?: boolean;
+  /** Lets the caller send later, so it can be undone; the draft stays until it goes out. */
+  hold?: (send: () => ReturnType<ReturnType<typeof useUpdateReply>["startTurn"]>) => void;
   /** Takes the update off the list once its reply is accepted. */
   onSent: () => void;
 }) {
@@ -31,13 +34,11 @@ export function UpdateReplyForm({
   const editRow = useUpdatesState((state) => state.editRow);
   const setReply = (draft: string) => editRow(entry.key, { draft });
   // Answers belong to one question; a replacement starts empty even if it reuses ids.
-  const [picked, setPicked] = useState<{
-    requestId: string | undefined;
-    values: Record<string, string | string[]>;
-  }>({ requestId: undefined, values: {} });
-  const answers = picked.requestId === question?.requestId ? picked.values : {};
-  const setAnswers = (values: Record<string, string | string[]>) =>
-    setPicked({ requestId: question?.requestId, values });
+  const picked = useUpdatesState((state) => state.rows[entry.key]?.picked);
+  const answers = picked && picked.requestId === question?.requestId ? picked.values : {};
+  const setAnswers = (values: Record<string, string | string[]>) => {
+    if (question) editRow(entry.key, { picked: { requestId: question.requestId, values } });
+  };
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const commands = useUpdateReply();
@@ -49,11 +50,17 @@ export function UpdateReplyForm({
 
   const send = async () => {
     if (sending) return;
+    const deliver = () =>
+      question
+        ? commands.answer(entry, question.requestId, answers)
+        : commands.startTurn(entry, reply.trim());
+    if (hold) {
+      hold(deliver);
+      return;
+    }
     setSending(true);
     setError(null);
-    const result = question
-      ? await commands.answer(entry, question.requestId, answers)
-      : await commands.startTurn(entry, reply.trim());
+    const result = await deliver();
     setSending(false);
     if (result._tag === "Failure") {
       setError("Couldn’t send your reply. Try again or open the thread.");

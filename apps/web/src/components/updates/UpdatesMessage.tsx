@@ -32,7 +32,16 @@ function UpdateTime({ at }: { at: string }) {
 }
 
 /** Where an update came from and when, with its status. A project group already names the former. */
-export function UpdateHeader({ entry, grouped }: { entry: UpdateEntry; grouped?: boolean }) {
+export function UpdateHeader({
+  entry,
+  grouped,
+  titled,
+}: {
+  entry: UpdateEntry;
+  grouped?: boolean;
+  /** The thread's title is already a heading nearby. */
+  titled?: boolean;
+}) {
   const { ref, thread, status } = entry;
   const project = useProject({ environmentId: ref.environmentId, projectId: thread.projectId });
   return (
@@ -46,8 +55,12 @@ export function UpdateHeader({ entry, grouped }: { entry: UpdateEntry; grouped?:
             <span aria-hidden="true">·</span>
           </>
         )}
-        <span className="truncate">{thread.title}</span>
-        <span aria-hidden="true">·</span>
+        {!titled && (
+          <>
+            <span className="truncate">{thread.title}</span>
+            <span aria-hidden="true">·</span>
+          </>
+        )}
         <UpdateTime at={thread.updatedAt} />
       </p>
       <Badge variant={statusVariants[status]}>{status}</Badge>

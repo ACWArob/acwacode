@@ -10,11 +10,15 @@ const DIALOG_POPUP_BASE_CLASS =
 const DIALOG_POPUP_CLASS = `dialog-glass ${DIALOG_POPUP_BASE_CLASS} rounded-2xl border`;
 const DIALOG_MEDIA_POPUP_CLASS = `${DIALOG_POPUP_BASE_CLASS} max-h-[92vh] w-auto max-w-[92vw] overflow-visible rounded-none border border-transparent bg-transparent p-0 shadow-none`;
 
+// Covers the window, clear of notches, the home bar and the desktop title bar.
+const DIALOG_FULLSCREEN_POPUP_CLASS = `${DIALOG_POPUP_BASE_CLASS} h-full bg-background pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] pt-[max(env(safe-area-inset-top),var(--fullscreen-dialog-titlebar-height,0px))]`;
+
 const DIALOG_MOBILE_SHEET_CLASS =
   "max-sm:max-w-none max-sm:rounded-none max-sm:border-x-0 max-sm:border-t max-sm:border-b-0 max-sm:opacity-[calc(1-min(var(--nested-dialogs),1))] max-sm:data-ending-style:translate-y-4 max-sm:data-starting-style:translate-y-4";
 
 export {
   DIALOG_BACKDROP_CLASS,
+  DIALOG_FULLSCREEN_POPUP_CLASS,
   DIALOG_MEDIA_BACKDROP_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
   DIALOG_POPUP_CLASS,

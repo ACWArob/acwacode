@@ -76,6 +76,8 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+w", command: "terminal.close", when: "terminalFocus" },
   { key: "mod+w", command: "rightPanel.close", when: "!terminalFocus" },
   { key: "mod+shift+u", command: "view.openUpdates", when: "!terminalFocus && !editableFocus" },
+  // Only acts on the Updates page.
+  { key: "f", command: "updates.focus", when: "!terminalFocus && !editableFocus" },
   { key: "mod+shift+t", command: "view.reopenClosed" },
   { key: "mod+shift+.", command: "focusMode.toggle", when: "!terminalFocus" },
   { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },

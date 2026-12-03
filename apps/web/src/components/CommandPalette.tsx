@@ -71,6 +71,7 @@ import {
   FolderPlusIcon,
   InboxIcon,
   LayoutGridIcon,
+  MaximizeIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -1845,6 +1846,18 @@ function OpenCommandPaletteDialog(props: {
     searchTerms: ["updates", "unread", "inbox"],
     run: async () => {
       await navigate({ to: "/updates" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:updates-focus",
+    title: "Updates in focus mode",
+    icon: <MaximizeIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "updates.focus",
+    searchTerms: ["updates", "focus", "full screen", "triage"],
+    run: async () => {
+      await navigate({ to: "/updates", search: { focus: true } });
     },
   });
 

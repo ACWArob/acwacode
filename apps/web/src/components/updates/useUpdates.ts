@@ -16,6 +16,7 @@ import {
   markUpdatesSeen,
   orderUpdates,
   runsToJudge,
+  setUpdateSeen,
   threadUpdate,
   type UpdateSeenBefore,
   undoUpdatesSeen,
@@ -27,6 +28,8 @@ interface UpdateRowState {
   replying?: boolean;
   expanded?: boolean;
   draft?: string;
+  /** Choices made on a pending question, with the question they belong to. */
+  picked?: { requestId: string; values: Record<string, string | string[]> } | undefined;
 }
 
 interface UpdatesState {
@@ -39,6 +42,11 @@ interface UpdatesState {
   undo: UpdateSeenBefore[] | null;
   dismiss: (...entries: { key: string; at: number }[]) => void;
   restore: () => void;
+  putBack: (before: UpdateSeenBefore) => void;
+  /** Updates hidden while their reply can still be undone. Never saved: unsent means unseen. */
+  held: Record<string, true>;
+  hold: (key: string) => void;
+  release: (key: string) => void;
 }
 
 export const useUpdatesState = create<UpdatesState>()(
@@ -64,6 +72,14 @@ export const useUpdatesState = create<UpdatesState>()(
         }),
       restore: () =>
         set(({ seen, undo }) => (undo ? { seen: undoUpdatesSeen(seen, undo), undo: null } : {})),
+      putBack: (before) => set(({ seen }) => ({ seen: setUpdateSeen(seen, before), undo: null })),
+      held: {},
+      hold: (key) => set(({ held }) => ({ held: { ...held, [key]: true } })),
+      release: (key) =>
+        set(({ held }) => {
+          const { [key]: _, ...rest } = held;
+          return { held: rest };
+        }),
     }),
     {
       name: "t3-updates-seen",
@@ -102,9 +118,11 @@ const loggedRunsAtom = Atom.family((request: string) =>
 export function useUpdates() {
   const threads = useVisibleThreadShells();
   const seen = useUpdatesState((state) => state.seen);
+  const held = useUpdatesState((state) => state.held);
   const localVisits = useUiStateStore((state) => state.threadLastVisitedAtById);
   const entries = orderUpdates(
-    threads.flatMap((thread) => threadUpdate(thread, localVisits)),
+    // A held reply keeps its thread off the list whatever happens to it, so it can't go twice.
+    threads.flatMap((thread) => threadUpdate(thread, localVisits)).filter(({ key }) => !held[key]),
     seen,
   );
   const verdicts = useAtomValue(loggedRunsAtom(JSON.stringify(runsToJudge(entries))));
@@ -118,11 +136,17 @@ export function useUpdates() {
 
 export type UpdateEntry = ReturnType<typeof useUpdates>[number];
 
-/** The two ways a reply leaves Updates: a new turn, or the answer to a pending question. */
+/** The ways a reply leaves Updates: a new turn, or answering a pending question or approval. */
 export function useUpdateReply() {
   const start = useOrchestrationCommand(threadEnvironment.startTurn);
   const respond = useOrchestrationCommand(threadEnvironment.respondToUserInput);
+  const decide = useOrchestrationCommand(threadEnvironment.respondToApproval);
   return {
+    approve: ({ ref }: UpdateEntry, requestId: RuntimeRequestId) =>
+      decide({
+        environmentId: ref.environmentId,
+        input: { threadId: ref.threadId, requestId, decision: "accept" },
+      }),
     startTurn: ({ ref, thread, status }: UpdateEntry, text: string) =>
       start({
         environmentId: ref.environmentId,

@@ -1,6 +1,13 @@
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useSearch } from "@tanstack/react-router";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { ArrowLeftIcon, ArrowRightIcon, CheckCheckIcon, InboxIcon, Undo2Icon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CheckCheckIcon,
+  InboxIcon,
+  MaximizeIcon,
+  Undo2Icon,
+} from "lucide-react";
 import { useRef, useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useThreadProjection } from "../../state/entities";
@@ -11,12 +18,21 @@ import { updateDetail } from "./updateDetail";
 import { isFinishedUpdate } from "./updates.logic";
 import { UpdateReplyForm } from "./UpdateReplyForm";
 import { UpdatesFeed } from "./UpdatesFeed";
+import { UpdatesFocus } from "./UpdatesFocus";
 import { UpdatesInbox } from "./UpdatesInbox";
 import { UpdateHeader, UpdateText } from "./UpdatesMessage";
 import { Pressable, slideAway } from "./UpdatesMotion";
 import { type UpdateEntry, useUpdates, useUpdatesState } from "./useUpdates";
 
-function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }) {
+function UpdateCard({
+  entry,
+  stacked,
+  focusMode,
+}: {
+  entry: UpdateEntry;
+  stacked: boolean;
+  focusMode: boolean;
+}) {
   const { ref, status } = entry;
   const projection = useThreadProjection(ref)?.projection;
   const detail = projection && updateDetail(status, projection);
@@ -30,7 +46,8 @@ function UpdateCard({ entry, stacked }: { entry: UpdateEntry; stacked: boolean }
   const card = useRef<HTMLDivElement>(null);
 
   const focusCard = useStableCallback((node: HTMLElement | null) => {
-    node?.focus({ preventScroll: true });
+    // The next card mounting behind focus mode must not take its keyboard.
+    if (!focusMode) node?.focus({ preventScroll: true });
   });
 
   const leave = () => slideAway(card.current ? [card.current] : [], () => dismiss(entry));
@@ -164,6 +181,13 @@ export function UpdatesPage() {
   const view = useUpdatesState((state) => state.view);
   const setView = useUpdatesState((state) => state.setView);
   const page = useRef<HTMLElement>(null);
+  const navigate = useNavigate();
+  const focusMode = useSearch({
+    from: "/_chat/updates",
+    select: (search) => search.focus ?? false,
+  });
+  const setFocusMode = (focus: boolean) =>
+    void navigate({ to: "/updates", search: focus ? { focus } : {}, replace: !focus });
   const finished = updates.filter(isFinishedUpdate);
   const attention = updates.filter(needsAttention);
   const entry = attention[0];
@@ -194,19 +218,26 @@ export function UpdatesPage() {
                 {summary || "Nothing waiting"}
               </p>
             </div>
-            <ToggleGroup
-              aria-label="Updates view"
-              value={[view]}
-              onValueChange={(next) => {
-                if (next[0] === "feed" || next[0] === "cards" || next[0] === "inbox") {
-                  setView(next[0]);
-                }
-              }}
-            >
-              <Toggle value="feed">Feed</Toggle>
-              <Toggle value="cards">Cards</Toggle>
-              <Toggle value="inbox">Inbox</Toggle>
-            </ToggleGroup>
+            <div className="flex flex-wrap items-center gap-2">
+              <Pressable>
+                <Button variant="outline" size="sm" onClick={() => setFocusMode(true)}>
+                  <MaximizeIcon /> Focus
+                </Button>
+              </Pressable>
+              <ToggleGroup
+                aria-label="Updates view"
+                value={[view]}
+                onValueChange={(next) => {
+                  if (next[0] === "feed" || next[0] === "cards" || next[0] === "inbox") {
+                    setView(next[0]);
+                  }
+                }}
+              >
+                <Toggle value="feed">Feed</Toggle>
+                <Toggle value="cards">Cards</Toggle>
+                <Toggle value="inbox">Inbox</Toggle>
+              </ToggleGroup>
+            </div>
           </div>
           <div className="flex flex-wrap gap-2 border-t pt-4">
             <Pressable>
@@ -242,11 +273,19 @@ export function UpdatesPage() {
           <UpdatesFeed entries={updates} />
         ) : (
           <div className="space-y-8">
-            {entry && <UpdateCard key={entry.key} entry={entry} stacked={attention.length > 1} />}
+            {entry && (
+              <UpdateCard
+                key={entry.key}
+                entry={entry}
+                stacked={attention.length > 1}
+                focusMode={focusMode}
+              />
+            )}
             <UpdatesFeed entries={updates.filter((update) => !needsAttention(update))} />
           </div>
         )}
       </div>
+      <UpdatesFocus entries={updates} open={focusMode} onClose={() => setFocusMode(false)} />
     </main>
   );
 }

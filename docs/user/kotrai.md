@@ -69,6 +69,14 @@ first. **Reply**, **Open** and **Seen** sit under each one, and **Mark all finis
 clears everything marked Done or Logged; **Undo seen** brings them back. **Cards** shows one
 update at a time.
 
+Press **Focus**, or **F** on the Updates page, to take updates one at a time, full screen. Swipe
+left or press the left arrow for **Seen**. Swipe right or press the right arrow to carry on: it
+approves a waiting approval once, answers a yes-or-no question with "yes", and otherwise sends
+"continue". The right-hand label says which before you do it, and it won't guess at other
+questions. Swipe up or press Space to type a reply. Every action has a four-second **Undo**;
+nothing is sent until it lapses, so closing kotrai within those seconds sends nothing. On a long
+message, swipe up from the bottom of it or from the bar underneath. **Esc** leaves.
+
 Switch **Updates** to **Inbox** to answer everything waiting on you in one stream. Press **Reply**
 under a message, or start with `@` and the thread's name (the start of it is enough if only one
 thread matches). A typed answer also answers a single question; approvals and multi-part questions

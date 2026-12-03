@@ -97,7 +97,7 @@ export function threadUpdate(
 }
 
 /** A message as one line of plain text: no code, tables, markup, or one-word section headings. */
-function plainMessage(text: string) {
+export function plainMessage(text: string) {
   const lines = text
     .replace(/```[\s\S]*?(```|$)/g, "")
     .split("\n")
