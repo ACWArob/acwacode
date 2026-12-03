@@ -47,6 +47,18 @@ steps the agent just proposed. The local agent works in the chat's folder, asks 
 commands or writing files that need it, and answers in the same chat; your next message goes back
 to the agent you had. It needs the **Local agent (tools)** model from your local chat provider.
 
+In a new chat where you haven't picked or @mentioned an agent, the local model sizes what you're
+typing and the bar under the composer shows the choice, such as **Auto · small code change**:
+quick tasks go to local Gemma, small code changes to the free Nemotron 3 Ultra on OpenCode (a
+free hosted model, which may train on what you send), everyday work to Claude Sonnet and hard
+work to Opus. Pick an agent there to overrule it. Scheduled tasks keep the model saved on them.
+
+**Settings → General → Shorten long tool output** (on by default) saves Claude's usage: command
+output, web pages and logs over about 2,000 tokens reach Claude as a summary written by the local
+model, with the full text saved under `.kotrai/outputs` in the project for Claude to read when it
+needs exact lines. Other agents don't let kotrai rewrite their tool output, so it applies to
+Claude only.
+
 Press **Note** next to send to post messages to the channel without running any agent. Press it
 again to go back to agents. Note mode lasts until you reload.
 

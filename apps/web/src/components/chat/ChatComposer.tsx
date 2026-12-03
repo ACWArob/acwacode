@@ -1,4 +1,5 @@
 import { VoiceInputSetup } from "./VoiceInputSetup";
+import { useTaskTier } from "./useTaskTier";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
@@ -245,6 +246,7 @@ import {
 } from "./composerProviderState";
 import {
   autoRoute,
+  withTaskTier,
   COUNCIL_HINT,
   resolveLastAgentSelection,
   TEAM_HINT,
@@ -1052,21 +1054,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const toggleNoteMode = useComposerNoteModeStore((state) => state.toggle);
   const agentPick = useComposerAgentPickStore((state) => state.picks[noteThreadKey] ?? null);
   const setAgentPick = useComposerAgentPickStore((state) => state.set);
+  const autoRouteEntries = routableProviderInstanceEntries.flatMap((entry) => {
+    const usable = isProviderInstancePickerReady(entry)
+      ? withUsageLeft(entry, AUTO_ROUTE_USAGE_LIMIT)
+      : null;
+    return usable ? [usable] : [];
+  });
+  // A new chat with nobody picked or named: the local model sizes the task to choose who answers.
+  const taskTier = useTaskTier({
+    environmentId,
+    threadKey: noteThreadKey,
+    draft:
+      activeThreadRuns.length === 0 &&
+      multipleModelSelections === null &&
+      agentPick === null &&
+      !noteMode &&
+      promptProviderRouting?.switchedByMention !== true
+        ? prompt
+        : null,
+  });
+  const route = withTaskTier(
+    autoRoute(prompt, autoRouteEntries, selectedModelSelection),
+    taskTier,
+    autoRouteEntries,
+  );
   const lastAgentSelection =
     multipleModelSelections === null
       ? resolveLastAgentSelection({
           runs: activeThreadRuns,
           noteMode,
-          route: autoRoute(
-            prompt,
-            routableProviderInstanceEntries.flatMap((entry) => {
-              const usable = isProviderInstancePickerReady(entry)
-                ? withUsageLeft(entry, AUTO_ROUTE_USAGE_LIMIT)
-                : null;
-              return usable ? [usable] : [];
-            }),
-            selectedModelSelection,
-          ),
+          route,
           pick: agentPick,
           // OpenRouter models through OpenCode run on small prepaid credits.
           // Open models answer only when picked: prepaid credits or a free tier's daily cap.
@@ -1096,9 +1113,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addressedEntry = addressedSelection
     ? providerInstanceEntries.find((entry) => entry.instanceId === addressedSelection.instanceId)
     : undefined;
+  const autoReason =
+    taskTier !== null && mentionSelection === null && lastAgentSelection === route.topic?.selection
+      ? route.topic.reason
+      : null;
   const mentionTarget =
     addressedSelection && addressedEntry
       ? {
+          autoReason,
           instanceId: addressedSelection.instanceId,
           model: addressedSelection.model,
           matchedHandle: mentionSelection ? (promptProviderRouting?.matchedHandle ?? null) : null,

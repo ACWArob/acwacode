@@ -92,6 +92,8 @@ export function ComposerControlsBar(props: {
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   channelName: string;
   routingTarget?: {
+    /** Why the local model chose this agent for a new chat. */
+    autoReason?: string | null;
     readonly instanceId: ProviderInstanceId;
     readonly model: string;
     readonly matchedHandle: string | null;
@@ -327,7 +329,8 @@ export function ComposerControlsBar(props: {
           : `${handle} · ${modelLabel}`);
     return (
       <span className="truncate text-2xs text-muted-foreground">
-        Replying to <strong className="font-semibold">{targetLabel}</strong>
+        {routingTarget.autoReason ? `Auto · ${routingTarget.autoReason} → ` : "Replying to "}
+        <strong className="font-semibold">{targetLabel}</strong>
       </span>
     );
   })();

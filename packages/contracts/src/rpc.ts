@@ -2082,6 +2082,12 @@ const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.st
   error: Schema.Union([OrchestrationV2StopWorkflowError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2ClassifyTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.classifyTask, {
+  payload: OrchestrationV2RpcSchemas.classifyTask.input,
+  success: OrchestrationV2RpcSchemas.classifyTask.output,
+  error: EnvironmentAuthorizationError,
+});
+
 const WsOrchestrationV2PlanDispatchRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.planDispatch, {
   payload: OrchestrationV2RpcSchemas.planDispatch.input,
   success: OrchestrationV2RpcSchemas.planDispatch.output,
@@ -2509,6 +2515,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,
+  WsOrchestrationV2ClassifyTaskRpc,
   WsOrchestrationV2PlanDispatchRpc,
   WsOrchestrationV2StartDispatchRpc,
   WsOrchestrationV2ForceStopThreadRpc,

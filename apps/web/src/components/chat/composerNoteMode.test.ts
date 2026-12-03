@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { VOICE_CALL_HINT } from "~/speech/voiceCall.logic";
 
 import {
+  withTaskTier,
   autoRoute,
   namedDispatch,
   claudeLast,
@@ -316,5 +317,38 @@ describe("foldGroupTurns", () => {
 
   it("keeps a group turn whose first message already ran", () => {
     expect(foldGroupTurns([{ text: GROUP_TURN_TEXT }]).map((item) => item.followers)).toEqual([0]);
+  });
+});
+
+describe("withTaskTier", () => {
+  const entry = (instanceId: string, driverKind: string, models: ReadonlyArray<string>) =>
+    ({
+      instanceId,
+      driverKind,
+      isAvailable: true,
+      models: models.map((slug) => ({ slug })),
+    }) as never;
+  const entries = [
+    entry("claude", "claudeAgent", ["claude-sonnet-5-5", "claude-opus-5-5"]),
+    entry("local", "acpRegistry", ["gemma-basic"]),
+  ];
+  const route = { topic: null, general: null };
+  const picked = (tier: "trivial" | "small_code") =>
+    withTaskTier(route, tier, entries).topic?.selection.model;
+
+  it("sends a task to its tier, moving up when that tier has no model", () => {
+    expect(picked("trivial")).toBe("gemma-basic");
+    expect(picked("small_code")).toBe("claude-sonnet-5-5");
+  });
+
+  it("leaves an agent asked for by name", () => {
+    const asked = {
+      topic: {
+        reason: "asked for Gemini",
+        selection: { instanceId: "g" as never, model: "flash" },
+      },
+      general: null,
+    };
+    expect(withTaskTier(asked, "hard", entries)).toBe(asked);
   });
 });

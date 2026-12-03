@@ -1870,6 +1870,22 @@ export function ThreadsSettingsPanel() {
         {!isProjectScope && (
           <SettingsRow
             serverScoped
+            title="Shorten long tool output"
+            description="Claude gets command output, web pages and logs over about 2,000 tokens as a summary from a local model, with the full text saved to a file."
+            settingKeys={["tokenMinimizer"]}
+            control={
+              <ScopedSwitch
+                settingKeys={["tokenMinimizer"]}
+                checked={settings.tokenMinimizer}
+                onCheckedChange={(checked) => updateSettings({ tokenMinimizer: Boolean(checked) })}
+                aria-label="Shorten long tool output"
+              />
+            }
+          />
+        )}
+        {!isProjectScope && (
+          <SettingsRow
+            serverScoped
             title="Automatically archive threads"
             description="Archive cross-project originals and finished chats with two turns or fewer after a day of inactivity."
             settingKeys={["autoArchiveThreads"]}

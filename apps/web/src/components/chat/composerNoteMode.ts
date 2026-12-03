@@ -1,4 +1,4 @@
-import type { ModelSelection, OrchestrationV2Run } from "@t3tools/contracts";
+import type { ModelSelection, OrchestrationV2Run, TaskTier } from "@t3tools/contracts";
 import { create } from "zustand";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -246,6 +246,7 @@ export function namedDispatch(
 }
 
 const OPEN_MODEL = /deepseek.*flash.*free/i;
+const NEMOTRON_FREE = /nemotron.*ultra.*free/i;
 
 // Strongest reasoning first, then the cheap agents that can take several parts at once.
 const TEAM_POOL: ReadonlyArray<{
@@ -304,6 +305,58 @@ export function teamDispatch(
     lead,
     hint: `(Run this as parallel work, not turns. Split it into independent parts and start them all at once, one delegate_task call per part, waiting for none. Agents: ${crew.join("; ")}. Give cheap agents the bulk and as many parts as fit; keep Sol for the hardest part. Pure reading, summarizing and extraction go to local_ask FIRST if you have it; check its result. Coordinate and do any part that needs this conversation yourself. Say in one line who is on what, post each result here as it lands starting with its name, then merge them into one answer with next steps.)`,
   };
+}
+
+const TIER_ROUTES: ReadonlyArray<{
+  readonly tier: TaskTier;
+  readonly reason: string;
+  readonly matches: (entry: RouteEntry) => boolean;
+  readonly model: RegExp;
+}> = [
+  {
+    tier: "trivial",
+    reason: "quick task",
+    matches: (entry) => entry.models.some((m) => m.slug === "gemma-basic"),
+    model: /^gemma-basic$/,
+  },
+  {
+    tier: "small_code",
+    reason: "small code change",
+    matches: (entry) => entry.models.some((m) => NEMOTRON_FREE.test(m.slug)),
+    model: NEMOTRON_FREE,
+  },
+  {
+    tier: "normal",
+    reason: "everyday task",
+    matches: (entry) =>
+      entry.driverKind === "claudeAgent" && entry.models.some((m) => /sonnet/i.test(m.slug)),
+    model: /sonnet/i,
+  },
+  {
+    tier: "hard",
+    reason: "hard task",
+    matches: (entry) =>
+      entry.driverKind === "claudeAgent" && entry.models.some((m) => /opus/i.test(m.slug)),
+    model: /opus/i,
+  },
+];
+
+/**
+ * A new chat's route once the local model has sized the task. An agent asked for by name still
+ * wins; a tier with no model available moves up to the next one.
+ */
+export function withTaskTier(
+  route: AutoRoute,
+  tier: TaskTier | null,
+  entries: ReadonlyArray<RouteEntry>,
+): AutoRoute {
+  if (tier === null || route.topic?.reason.startsWith("asked for")) return route;
+  const from = TIER_ROUTES.findIndex((candidate) => candidate.tier === tier);
+  for (const candidate of TIER_ROUTES.slice(from)) {
+    const selection = pickModel(entries, candidate.matches, candidate.model);
+    if (selection) return { ...route, topic: { reason: candidate.reason, selection } };
+  }
+  return route;
 }
 
 /** Picks an agent from what the message says, so the user doesn't have to @ one each time. */

@@ -3904,8 +3904,18 @@ export class OrchestrationV2StartDispatchError extends Schema.TaggedError<Orches
   }
 }
 
+/** How capable a model a new chat's first message needs. */
+export const TaskTier = Schema.Literals(["trivial", "small_code", "normal", "hard"]);
+export type TaskTier = typeof TaskTier.Type;
+
+export const OrchestrationV2ClassifyTaskInput = Schema.Struct({ prompt: TrimmedNonEmptyString });
+
+/** Null when no local model answered. */
+export const OrchestrationV2ClassifyTaskResult = Schema.Struct({ tier: Schema.NullOr(TaskTier) });
+
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  classifyTask: "orchestration.classifyTask",
   planDispatch: "orchestration.planDispatch",
   startDispatch: "orchestration.startDispatch",
   getTurnDiff: "orchestration.getTurnDiff",
@@ -4620,6 +4630,10 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  classifyTask: {
+    input: OrchestrationV2ClassifyTaskInput,
+    output: OrchestrationV2ClassifyTaskResult,
   },
   planDispatch: {
     input: OrchestrationV2PlanDispatchInput,

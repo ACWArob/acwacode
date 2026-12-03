@@ -20,6 +20,7 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
   // Splitting a message for several agents is part of sending it.
+  [ORCHESTRATION_V2_WS_METHODS.classifyTask]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.planDispatch]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.startDispatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,

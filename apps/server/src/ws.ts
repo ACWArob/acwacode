@@ -128,6 +128,7 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
 import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
 import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
+import { classifyTask } from "./textGeneration/taskClassifier.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -2035,6 +2036,11 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.classifyTask]: (input) =>
+          classifyTask(input.prompt).pipe(
+            Effect.map((tier) => ({ tier })),
+            Effect.provide(FetchHttpClient.layer),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.planDispatch]: (input) =>
           requestControllerDispatch(input.prompt, input.targets).pipe(
             Effect.map((assignments) => ({ assignments })),

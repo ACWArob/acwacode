@@ -1517,6 +1517,8 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
   autoArchiveThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // Long tool output reaches a paid agent as a local model's summary plus a file with the rest.
+  tokenMinimizer: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   sidebarAutoSettleOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   backgroundActivity: BackgroundActivitySettings,
 
@@ -1937,6 +1939,7 @@ export const ServerSettingsPatch = Schema.Struct({
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
   autoArchiveThreads: Schema.optionalKey(Schema.Boolean),
+  tokenMinimizer: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   switchModelOnUsageLimit: Schema.optionalKey(Schema.Boolean),

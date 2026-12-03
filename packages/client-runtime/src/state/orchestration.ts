@@ -202,6 +202,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
     }),
+    classifyTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:classify-task",
+      tag: ORCHESTRATION_V2_WS_METHODS.classifyTask,
+    }),
     planDispatch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:plan-dispatch",
       tag: ORCHESTRATION_V2_WS_METHODS.planDispatch,
