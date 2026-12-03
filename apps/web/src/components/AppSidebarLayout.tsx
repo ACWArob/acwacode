@@ -45,6 +45,7 @@ import { SidebarBrandWidthProbe } from "./sidebar/SidebarChrome";
 import { isAppModalPage } from "./sidebar/mainAppLocation";
 import { PhoneTabBar } from "./PhoneTabBar";
 import { useDeviceLayout } from "../hooks/useDeviceLayout";
+import { useKeyboardViewportHeight } from "../hooks/useKeyboardViewportHeight";
 import type { SidebarRouteReveal } from "./sidebar/routeReveal";
 import { useSidebarStageBackdropVariant } from "./SidebarStageBackdrop";
 import {
@@ -491,6 +492,7 @@ export function AppSidebarLayout({
   ) as CSSProperties;
   const deviceLayout = useDeviceLayout();
   const phone = deviceLayout === "phone";
+  const keyboardHeight = useKeyboardViewportHeight(deviceLayout !== "desktop");
   const sidebarProviderStyle = {
     "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
@@ -511,13 +513,20 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
-        className="h-dvh! min-h-0! flex-col"
+        className={cn("min-h-0! flex-col", keyboardHeight === null && "h-dvh!")}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
         forceCollapsed={studyFocusMode}
         data-study-focus-mode={studyFocusMode ? "" : undefined}
         data-device-layout={deviceLayout}
-        style={sidebarProviderStyle}
+        style={
+          keyboardHeight === null
+            ? sidebarProviderStyle
+            : {
+                ...sidebarProviderStyle,
+                height: `calc(${keyboardHeight}px - env(safe-area-inset-top))`,
+              }
+        }
       >
         {showSidebar && !studyFocusMode && !phone ? (
           <TopBar leading={<SidebarControl showSidebar />} />

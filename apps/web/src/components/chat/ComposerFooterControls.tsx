@@ -76,7 +76,9 @@ export const ComposerFooterModeControls = memo(function ComposerFooterModeContro
           />
           <span
             data-composer-control-label
-            className={accessDisplay === "icon" ? "sr-only" : undefined}
+            className={
+              accessDisplay === "icon" ? "sr-only" : "in-data-[device-layout=phone]:sr-only"
+            }
           >
             {runtimeModeOption.label}
           </span>

@@ -4155,7 +4155,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible border-t border-border/60 px-2 py-1",
+                  "flex min-w-0 flex-nowrap items-center overflow-visible border-t border-border/60 px-2 py-1 in-data-[device-layout=phone]:items-start",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
@@ -4184,14 +4184,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  // A phone has no width for both: the controls take a second row.
+                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2 in-data-[device-layout=phone]:flex-wrap"
                 >
                   <div
                     ref={attachExpandedComposerControls}
                     data-chat-composer-controls="footer"
                     data-chat-composer-footer-controls="true"
                     className={cn(
-                      "relative flex min-w-0 flex-1 items-center justify-start gap-0.5",
+                      "relative flex min-w-0 flex-1 items-center justify-start gap-0.5 in-data-[device-layout=phone]:order-last in-data-[device-layout=phone]:basis-full",
                       dictationTakesFooter && "hidden",
                     )}
                   >

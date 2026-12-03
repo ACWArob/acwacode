@@ -3,6 +3,7 @@ import { XIcon } from "lucide-react";
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { useDeviceLayout } from "../hooks/useDeviceLayout";
+import { useKeyboardViewportHeight } from "../hooks/useKeyboardViewportHeight";
 import { useNativeTitlebarHeight } from "../lib/windowControlsOverlay";
 import { PHONE_TAB_BAR_HEIGHT, usePhoneTabBarHidden } from "./PhoneTabBar";
 import { useCloseAppModal } from "./sidebar/mainAppLocation";
@@ -30,6 +31,7 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
   // On a phone this is a page above the tab bar, not a dialog, so the bar stays usable.
   const phone = useDeviceLayout() === "phone";
   const tabBarHidden = usePhoneTabBarHidden();
+  const keyboardHeight = useKeyboardViewportHeight(phone);
 
   return (
     <DialogPrimitive.Root
@@ -68,6 +70,7 @@ export function AppRouteModal({ label, children }: { label: string; children: Re
               "--app-modal-top-inset": `max(env(safe-area-inset-top), ${nativeTitlebarHeight}px)`,
               "--app-modal-sm-top": `max(1.5rem, ${nativeTitlebarHeight}px)`,
               ...(phone && !tabBarHidden ? { bottom: PHONE_TAB_BAR_HEIGHT } : {}),
+              ...(keyboardHeight === null ? {} : { bottom: `calc(100% - ${keyboardHeight}px)` }),
             } as CSSProperties
           }
           // Electron hit-tests drag regions under the backdrop regardless of z-index; without
