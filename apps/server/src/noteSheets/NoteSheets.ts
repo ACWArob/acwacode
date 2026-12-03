@@ -35,6 +35,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import {
   appendToSheet,
+  deletePagesFromSheet,
   emptyStoredSheet,
   type NoteSheetSummary,
   parseStoredSheet,
@@ -58,6 +59,15 @@ export class NoteSheetFullError extends Schema.TaggedError<NoteSheetFullError>()
     return this.limit === "pages"
       ? `The note sheet would pass its ${NOTE_SHEET_MAX_PAGES}-page limit.`
       : "The note sheet would pass its size limit.";
+  }
+}
+
+class NoteSheetPageRangeError extends Schema.TaggedError<NoteSheetPageRangeError>()(
+  "NoteSheetPageRangeError",
+  { threadId: ThreadId, pageCount: Schema.Number },
+) {
+  override get message(): string {
+    return `Page numbers must be 0-based indexes below ${this.pageCount}; read the sheet first.`;
   }
 }
 
@@ -129,6 +139,19 @@ export class NoteSheets extends Context.Service<
     }) => Effect.Effect<
       { readonly firstPageIndex: number; readonly pageCount: number; readonly revision: number },
       NoteSheetMalformedError | NoteSheetFullError | NoteSheetStorageError
+    >;
+    /** Removes 0-based pages and bumps the revision, so an open client reloads. */
+    readonly deletePages: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndexes: ReadonlyArray<number>;
+    }) => Effect.Effect<
+      {
+        readonly removed: number;
+        readonly pageCount: number;
+        readonly currentPage: number;
+        readonly revision: number;
+      },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
     >;
     /** What is on each page without images: titles, typed text, and stroke counts. */
     readonly summarize: (input: {
@@ -254,6 +277,38 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const deletePages: NoteSheets["Service"]["deletePages"] = Effect.fn("NoteSheets.deletePages")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          if (Option.isNone(stored)) {
+            return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
+          }
+          const sheet = parseStoredSheet(stored.value.document);
+          if (sheet === null) {
+            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+          }
+          const outcome = deletePagesFromSheet(sheet, input.pageIndexes);
+          if (outcome._tag === "OutOfRange") {
+            return yield* new NoteSheetPageRangeError({
+              threadId: input.threadId,
+              pageCount: outcome.pageCount,
+            });
+          }
+          const revision = stored.value.revision + 1;
+          yield* writeStored(input.threadId, revision, outcome.document);
+          return {
+            removed: outcome.removed,
+            pageCount: outcome.pageCount,
+            currentPage: outcome.current,
+            revision,
+          };
+        }),
+      );
+    },
+  );
+
   const summarize: NoteSheets["Service"]["summarize"] = Effect.fn("NoteSheets.summarize")(
     function* (input) {
       const stored = yield* readStored(input.threadId);
@@ -322,7 +377,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return NoteSheets.of({ get, save, savePdf, appendPages, summarize });
+  return NoteSheets.of({ get, save, savePdf, appendPages, deletePages, summarize });
 });
 
 export const layer = Layer.effect(NoteSheets, make);

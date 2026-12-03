@@ -160,6 +160,7 @@ describe("noteSheetPagesFromToolItem", () => {
       ["mcp__t3-code__note_sheet_add_page", [{ type: "text", text: JSON.stringify(result) }]],
       ["t3-code.note_sheet_add_page", { structuredContent: result, content: [] }],
       ["note_sheet_add_page", compactDynamicToolOutput(JSON.stringify(result))],
+      ["mcp__t3-code__note_sheet_delete_pages", [{ type: "text", text: JSON.stringify(result) }]],
     ] as const) {
       expect(noteSheetPagesFromToolItem({ toolName, output })).toEqual(pages);
     }

@@ -283,6 +283,40 @@ describe("NoteSheets", () => {
     },
   );
 
+  it.effect(
+    "deletes pages by index, keeps the current page in place, and rejects bad indexes",
+    () => {
+      const { layer } = setup();
+      return Effect.gen(function* () {
+        const sheets = yield* NoteSheets.NoteSheets;
+        yield* sheets.appendPages({
+          threadId: WORKTREE_THREAD,
+          pages: agentPages("P", 3),
+          focus: false,
+        });
+        expect(
+          yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0, 1] }),
+        ).toEqual({
+          removed: 2,
+          pageCount: 1,
+          currentPage: 0,
+          revision: 2,
+        });
+        const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+        expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["P 3"]);
+        expect(stored.current).toBe(0);
+        const error = yield* sheets
+          .deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [5] })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 1 });
+        yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0] });
+        expect(
+          JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!).pages,
+        ).toEqual([[]]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("refuses pages past the page cap without changing the sheet", () => {
     const { layer } = setup();
     return Effect.gen(function* () {

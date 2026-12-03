@@ -19,6 +19,7 @@ import { resolveT3McpToolId } from "./t3McpToolPresentation.ts";
 
 export const SEND_TO_USER_TOOL_NAME = "send_to_user";
 export const NOTE_SHEET_ADD_PAGE_TOOL_NAME = "note_sheet_add_page";
+const NOTE_SHEET_DELETE_PAGES_TOOL_NAME = "note_sheet_delete_pages";
 
 /** Pages `note_sheet_add_page` appended to a thread's note sheet. */
 export interface NoteSheetPagesReference {
@@ -233,12 +234,15 @@ export function htmlRenderFromToolItem(item: {
   return output?.isError ? undefined : output?.htmlRender;
 }
 
-/** The pages a completed `note_sheet_add_page` call added. */
+/** The sheet revision a completed `note_sheet_add_page` or `note_sheet_delete_pages` call left. */
 export function noteSheetPagesFromToolItem(item: {
   readonly toolName: string | null | undefined;
   readonly output?: unknown;
 }): NoteSheetPagesReference | undefined {
-  if (resolveT3McpToolId(item.toolName) !== NOTE_SHEET_ADD_PAGE_TOOL_NAME) return undefined;
+  const toolId = resolveT3McpToolId(item.toolName);
+  if (toolId !== NOTE_SHEET_ADD_PAGE_TOOL_NAME && toolId !== NOTE_SHEET_DELETE_PAGES_TOOL_NAME) {
+    return undefined;
+  }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.noteSheetPages;
 }

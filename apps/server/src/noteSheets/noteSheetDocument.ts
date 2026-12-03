@@ -86,6 +86,40 @@ export function appendToSheet(
     : { _tag: "Appended", document, firstPageIndex };
 }
 
+type DeleteOutcome =
+  | {
+      readonly _tag: "Deleted";
+      readonly document: string;
+      readonly removed: number;
+      readonly pageCount: number;
+      readonly current: number;
+    }
+  | { readonly _tag: "OutOfRange"; readonly pageCount: number };
+
+/** Removes 0-based pages. Removing every page leaves one blank page, as the client does. */
+export function deletePagesFromSheet(
+  sheet: StoredSheet,
+  pageIndexes: ReadonlyArray<number>,
+): DeleteOutcome {
+  const remove = new Set(pageIndexes);
+  const inRange = (index: number) =>
+    Number.isSafeInteger(index) && index >= 0 && index < sheet.pages.length;
+  if (remove.size === 0 || ![...remove].every(inRange)) {
+    return { _tag: "OutOfRange", pageCount: sheet.pages.length };
+  }
+  const kept = sheet.pages.filter((_, index) => !remove.has(index));
+  const pages = kept.length > 0 ? kept : [[]];
+  const removedBefore = [...remove].filter((index) => index < sheet.current).length;
+  const current = Math.max(0, Math.min(pages.length - 1, sheet.current - removedBefore));
+  return {
+    _tag: "Deleted",
+    document: JSON.stringify({ ...sheet, current, pages }),
+    removed: remove.size,
+    pageCount: pages.length,
+    current,
+  };
+}
+
 interface NoteSheetPageSummary {
   readonly index: number;
   readonly title?: string;

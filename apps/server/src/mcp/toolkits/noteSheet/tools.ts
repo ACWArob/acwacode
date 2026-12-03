@@ -134,4 +134,43 @@ const NoteSheetReadTool = Tool.make("note_sheet_read", {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const NoteSheetToolkit = Toolkit.make(NoteSheetAddPageTool, NoteSheetReadTool);
+// Like add_page it changes only the caller's thread's note sheet, never its workspace.
+const NoteSheetDeletePagesTool = Tool.make("note_sheet_delete_pages", {
+  description:
+    "Delete pages from the user's note sheet for this thread. Use only when the user asks to delete, remove or clear pages. Call note_sheet_read first and pass its 0-based page indexes. Deleting every page leaves one blank page.",
+  parameters: Schema.Struct({
+    pageIndexes: Schema.Array(Schema.Int).annotate({
+      description: "0-based page indexes from note_sheet_read.",
+    }),
+  }),
+  success: Schema.Struct({
+    // Same shape as add_page's, so open clients reload the sheet.
+    noteSheetPages: Schema.Struct({
+      threadId: Schema.String,
+      firstPageIndex: Schema.Int,
+      pageCount: Schema.Int,
+      revision: Schema.Int,
+    }),
+    removed: Schema.Int,
+    message: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    NoteSheets.NoteSheets,
+  ],
+})
+  .annotate(Tool.Title, "Delete note sheet pages")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, true)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const NoteSheetToolkit = Toolkit.make(
+  NoteSheetAddPageTool,
+  NoteSheetReadTool,
+  NoteSheetDeletePagesTool,
+);
