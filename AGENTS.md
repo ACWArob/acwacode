@@ -216,3 +216,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-03 — `vp run dev` in the main checkout (not a worktree) defaults to the shared `~/.t3` home — pass `--home-dir "$PWD/.t3"` there.
 - 2026-12-03 — `check:changed` ran the whole suite because untracked `.kotrai/` history counted as changed — exclude it for that run with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=<file listing .kotrai/>`.
 - 2026-12-03 — Finished chats could interrupt the user — keep completions in the Finished list and sidebar badge, and reserve notifications for requests and failures.
+- 2026-12-03 — The Seen slide-out was invisible although the code had it — easing on a whole multi-step `element.animate` rushes the first keyframes, so ease each keyframe and sample the real values.
