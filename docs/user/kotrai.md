@@ -64,18 +64,19 @@ stopped, skipped part of the job or only reported why it couldn't is **Logged** 
 the bottom, and not counted in the badge. The local model makes that call from the agent's final
 message; if it isn't running, finished runs show as Done.
 
-**Updates** opens as a **Feed**: one scroll with every update's headline and message, most urgent
-first. **Reply**, **Open** and **Seen** sit under each one, and **Mark all finished as seen**
-clears everything marked Done or Logged; **Undo seen** brings them back. **Cards** shows one
-update at a time.
+**Updates** opens on **Cards**: one update at a time, most urgent first, with a plain headline, the
+full message and the next card waiting behind. Swipe left or press the left arrow for **Seen**.
+Swipe right or press the right arrow to carry on: it approves a waiting approval once, answers a
+yes-or-no question with "yes", and otherwise sends "continue". The right-hand label says which
+before you do it, and it won't guess at other questions. Swipe up or press Space to type a reply.
+Every action has a four-second **Undo**; nothing is sent until it lapses, so closing kotrai within
+those seconds sends nothing. On a long message, swipe up from the bottom of it or from the bar
+underneath. With a mouse, drag the card by its top. Press **Full screen** or **F** to give the card
+the whole window, and **Esc** to leave.
 
-Press **Focus**, or **F** on the Updates page, to take updates one at a time, full screen. Swipe
-left or press the left arrow for **Seen**. Swipe right or press the right arrow to carry on: it
-approves a waiting approval once, answers a yes-or-no question with "yes", and otherwise sends
-"continue". The right-hand label says which before you do it, and it won't guess at other
-questions. Swipe up or press Space to type a reply. Every action has a four-second **Undo**;
-nothing is sent until it lapses, so closing kotrai within those seconds sends nothing. On a long
-message, swipe up from the bottom of it or from the bar underneath. **Esc** leaves.
+Switch to **Feed** for one scroll with every update. **Reply**, **Open** and **Seen** sit under
+each one, and **Mark all finished as seen** clears everything marked Done or Logged; **Undo seen**
+brings them back. kotrai remembers which view you picked.
 
 Switch **Updates** to **Inbox** to answer everything waiting on you in one stream. Press **Reply**
 under a message, or start with `@` and the thread's name (the start of it is enough if only one

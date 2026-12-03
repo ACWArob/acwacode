@@ -1852,7 +1852,7 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push({
     kind: "action",
     value: "action:updates-focus",
-    title: "Updates in focus mode",
+    title: "Updates in full screen",
     icon: <MaximizeIcon className={ITEM_ICON_CLASS} />,
     shortcutCommand: "updates.focus",
     searchTerms: ["updates", "focus", "full screen", "triage"],

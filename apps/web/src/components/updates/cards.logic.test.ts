@@ -2,13 +2,13 @@ import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread
 import { describe, expect, it } from "vite-plus/test";
 import {
   currentReply,
-  focusDeck,
+  cardDeck,
   isYesNoQuestion,
   keyAction,
   planContinue,
   swipeAction,
   threadMoved,
-} from "./focus.logic";
+} from "./cards.logic";
 
 const swipe = (dx: number, dy: number, over: Partial<Parameters<typeof swipeAction>[0]> = {}) =>
   swipeAction({ dx, dy, sideways: true, upward: true, ...over });
@@ -223,10 +223,11 @@ describe("threadMoved", () => {
   });
 });
 
-describe("focusDeck", () => {
+describe("cardDeck", () => {
   it("steps through everything but running work", () => {
-    expect(focusDeck([{ status: "Needs you" }, { status: "Running" }, { status: "Done" }])).toEqual(
-      [{ status: "Needs you" }, { status: "Done" }],
-    );
+    expect(cardDeck([{ status: "Needs you" }, { status: "Running" }, { status: "Done" }])).toEqual([
+      { status: "Needs you" },
+      { status: "Done" },
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import {
   headlineAndPreview,
   isFinishedUpdate,
   markUpdatesSeen,
+  migrateUpdatesView,
   orderUpdates,
   setUpdateSeen,
   undoUpdatesSeen,
@@ -124,4 +125,10 @@ it("moves a judged non-result below running work", () => {
     ["b", "Running"],
     ["a", "Logged"],
   ]);
+});
+
+it("opens on Cards, including over a saved Feed default, and keeps a chosen Inbox", () => {
+  expect(migrateUpdatesView("feed")).toBe("cards");
+  expect(migrateUpdatesView(undefined)).toBe("cards");
+  expect(migrateUpdatesView("inbox")).toBe("inbox");
 });
