@@ -54,6 +54,7 @@ import {
   latestNativeContextUsage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { deliverContextHandoffs, withInlineContext } from "./ContextHandoffDelivery.ts";
+import { shouldRollOverContext } from "./contextRollover.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -1378,6 +1379,11 @@ export const layer: Layer.Layer<
                 runtimePolicy: resolvedRuntimePolicy,
               }),
         );
+        const rollover =
+          resumed._tag === "Success" &&
+          !isCompactionCommandMessage(providerMessage) &&
+          !goalCommand &&
+          shouldRollOverContext(resumed.success.contextUsage ?? providerThread.contextUsage);
         if (resumed._tag === "Success") {
           const context = handoffContextForThread(resumed.success);
           context.budget = yield* Effect.cached(context.budget);
@@ -1394,7 +1400,7 @@ export const layer: Layer.Layer<
             Effect.as(true),
             Effect.catchTags({ ContextHandoffBudgetError: () => Effect.succeed(false) }),
           );
-          if (fits) return resumed.success;
+          if (fits && !rollover) return resumed.success;
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
           const { handoff } = yield* recoveryHandoff;
@@ -1417,6 +1423,7 @@ export const layer: Layer.Layer<
               Effect.succeed(false)
           );
           if (hasPendingWork) {
+            if (fits) return resumed.success;
             return yield* loadFromProvider(
               Effect.fail(
                 new ProviderAdapter.ProviderAdapterTurnStartError({
@@ -1446,12 +1453,19 @@ export const layer: Layer.Layer<
           driver: session.driver,
           providerThreadId: providerThread.id,
           runId,
-          reason: uncertainDelivery
-            ? "uncertain_history_delivery"
-            : resumed._tag === "Success"
-              ? "handoff_budget_exhausted"
-              : "resume_failed",
-          errorTag: resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
+          reason: rollover
+            ? "context_window_near_limit"
+            : uncertainDelivery
+              ? "uncertain_history_delivery"
+              : resumed._tag === "Success"
+                ? "handoff_budget_exhausted"
+                : "resume_failed",
+          ...(rollover
+            ? {}
+            : {
+                errorTag:
+                  resumed._tag === "Failure" ? resumed.failure._tag : "ContextHandoffBudgetError",
+              }),
         });
         const replacement = yield* loadFromProvider(
           session.ensureThread({
@@ -1461,7 +1475,11 @@ export const layer: Layer.Layer<
             runtimePolicy: resolvedRuntimePolicy,
             providerSessionId,
             // Clear the native ref to force a fresh session while preserving row identity.
-            existingProviderThread: { ...providerThread, nativeThreadRef: null },
+            existingProviderThread: {
+              ...providerThread,
+              nativeThreadRef: null,
+              contextUsage: null,
+            },
             forceNewNativeThread: true,
           }),
         );
@@ -1498,7 +1516,7 @@ export const layer: Layer.Layer<
             placement: "run_start",
           }),
           status: "completed",
-          title: "Recovered context",
+          title: rollover ? "Continued in a fresh session" : "Recovered context",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
