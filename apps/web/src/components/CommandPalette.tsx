@@ -69,6 +69,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  InboxIcon,
   LayoutGridIcon,
   MessageSquareDashedIcon,
   LinkIcon,
@@ -1847,6 +1848,18 @@ function OpenCommandPaletteDialog(props: {
             ? paletteRouteTarget.threadRef.environmentId
             : null),
       );
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:updates",
+    title: "Open updates",
+    icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "view.openUpdates",
+    searchTerms: ["updates", "unread", "inbox"],
+    run: async () => {
+      await navigate({ to: "/updates" });
     },
   });
 
