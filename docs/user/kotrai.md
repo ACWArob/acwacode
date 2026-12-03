@@ -427,6 +427,8 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   **Save page as letter PDF**, which warns if any typed text would come out too small.
 - Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
   the project's `notes/` folder.
+- The search button in the toolbar finds typed text, agent text, and page titles across your note
+  sheets on this server, and opens the page you pick. Handwriting is not searched.
 - When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap
   it to open the sheet on that page.
 

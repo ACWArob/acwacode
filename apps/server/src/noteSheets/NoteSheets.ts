@@ -3,6 +3,9 @@ import {
   NOTE_SHEET_DOCUMENT_MAX_BYTES,
   NOTE_SHEET_PDF_MAX_BYTES,
   NOTE_SHEET_RECENT_LIMIT,
+  NOTE_SHEET_SEARCH_LIMIT,
+  type NoteSheetSearchInput,
+  type NoteSheetSearchResult,
   NonNegativeInt,
   NoteSheetConflictError,
   type NoteSheetGetInput,
@@ -44,6 +47,7 @@ import {
   type NoteSheetSummary,
   parseStoredSheet,
   replacePageInSheet,
+  searchSheet,
   summarizeSheet,
 } from "./noteSheetDocument.ts";
 
@@ -119,6 +123,10 @@ export class NoteSheets extends Context.Service<
     ) => Effect.Effect<NoteSheetGetResult, NoteSheetStorageError>;
     /** The last saved sheets by file time, without reading any document. */
     readonly listRecent: () => Effect.Effect<NoteSheetListRecentResult, NoteSheetListError>;
+    /** Reads every saved sheet for pages whose title or typed text matches. */
+    readonly search: (
+      input: NoteSheetSearchInput,
+    ) => Effect.Effect<NoteSheetSearchResult, NoteSheetListError>;
     /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
     readonly save: (
       input: NoteSheetSaveInput,
@@ -250,36 +258,63 @@ const make = Effect.gen(function* () {
     });
   });
 
+  /** Every saved sheet's thread and file time, newest first. */
+  const listSheetFiles = Effect.fnUntraced(function* () {
+    const listError = (cause: unknown) => new NoteSheetListError({ cause });
+    const names = yield* fileSystem.readDirectory(sheetsDir).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          cause.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.fail(listError(cause)),
+      }),
+    );
+    const files = yield* Effect.forEach(
+      names.filter((name) => SHEET_FILE_NAME.test(name)),
+      (name) =>
+        fileSystem.stat(path.join(sheetsDir, name)).pipe(
+          Effect.map((info) => ({ name, modified: Option.getOrUndefined(info.mtime) })),
+          Effect.mapError(listError),
+        ),
+      { concurrency: 16 },
+    );
+    return files
+      .flatMap(({ name, modified }) => (modified ? [{ name, modified }] : []))
+      .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+      .map(({ name, modified }) => ({
+        threadId: ThreadId.make(Buffer.from(name.slice(0, -5), "hex").toString("utf8")),
+        updatedAt: modified.toISOString(),
+      }));
+  });
+
   const listRecent: NoteSheets["Service"]["listRecent"] = Effect.fn("NoteSheets.listRecent")(
     function* () {
-      const listError = (cause: unknown) => new NoteSheetListError({ cause });
-      const names = yield* fileSystem.readDirectory(sheetsDir).pipe(
-        Effect.catchTags({
-          PlatformError: (cause) =>
-            cause.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.fail(listError(cause)),
-        }),
-      );
-      const files = yield* Effect.forEach(
-        names.filter((name) => SHEET_FILE_NAME.test(name)),
-        (name) =>
-          fileSystem.stat(path.join(sheetsDir, name)).pipe(
-            Effect.map((info) => ({ name, modified: Option.getOrUndefined(info.mtime) })),
-            Effect.mapError(listError),
-          ),
-        { concurrency: 16 },
-      );
-      return {
-        sheets: files
-          .flatMap(({ name, modified }) => (modified ? [{ name, modified }] : []))
-          .sort((a, b) => b.modified.getTime() - a.modified.getTime())
-          .slice(0, NOTE_SHEET_RECENT_LIMIT)
-          .map(({ name, modified }) => ({
-            threadId: ThreadId.make(Buffer.from(name.slice(0, -5), "hex").toString("utf8")),
-            updatedAt: modified.toISOString(),
-          })),
-      };
+      const files = yield* listSheetFiles();
+      return { sheets: files.slice(0, NOTE_SHEET_RECENT_LIMIT) };
     },
   );
+
+  const search: NoteSheets["Service"]["search"] = Effect.fn("NoteSheets.search")(function* (input) {
+    const hits: Array<NoteSheetSearchResult["hits"][number]> = [];
+    for (const { threadId } of yield* listSheetFiles()) {
+      // One unreadable sheet must not hide the matches in all the others.
+      const stored = yield* readStored(threadId).pipe(
+        Effect.catchTags({ NoteSheetStorageError: () => Effect.succeedNone }),
+      );
+      const sheet = Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+      const found = sheet === null ? [] : searchSheet(sheet, input.query);
+      if (found.length === 0) continue;
+      // A deleted chat's sheet stays on disk, and its matches must not crowd out the others.
+      const thread = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError((cause) => new NoteSheetListError({ cause })));
+      if (thread === null) continue;
+      hits.push(...found.map((hit) => ({ threadId, ...hit })));
+      if (hits.length > NOTE_SHEET_SEARCH_LIMIT) break;
+    }
+    return {
+      hits: hits.slice(0, NOTE_SHEET_SEARCH_LIMIT),
+      truncated: hits.length > NOTE_SHEET_SEARCH_LIMIT,
+    };
+  });
 
   const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(function* (input) {
     const byteLength = Buffer.byteLength(input.document, "utf8");
@@ -491,6 +526,7 @@ const make = Effect.gen(function* () {
   return NoteSheets.of({
     get,
     listRecent,
+    search,
     save,
     savePdf,
     appendPages,

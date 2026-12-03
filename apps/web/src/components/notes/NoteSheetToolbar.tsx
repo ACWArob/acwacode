@@ -141,6 +141,7 @@ export function NoteSheetToolbar(props: {
   readonly actions: NoteSheetActions;
   /** The PDF import button, shown beside Add page. */
   readonly pdfImport?: ReactNode;
+  readonly search?: ReactNode;
 }) {
   const { view, actions } = props;
   const autoSend = useNoteSheetAutoSend(props.threadKey);
@@ -242,6 +243,7 @@ export function NoteSheetToolbar(props: {
           <GalleryHorizontalEndIcon />
         </ToolButton>
         {props.pdfImport}
+        {props.search}
         <Menu>
           <MenuTrigger
             render={<Button type="button" size="icon" variant="ghost" aria-label="Page menu" />}

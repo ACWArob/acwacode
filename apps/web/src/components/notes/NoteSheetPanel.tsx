@@ -149,6 +149,7 @@ import {
   useNoteSheetBlankPageRequest,
 } from "../chat/noteSheetJump";
 import { NotePdfImportButton } from "./NotePdfImportButton";
+import { NoteSheetSearchButton } from "./NoteSheetSearchButton";
 import { NoteStudyBar } from "./NoteStudyBar";
 import {
   type NoteSheetAttachOptions,
@@ -2244,8 +2245,8 @@ export function NoteSheetPanel(props: {
   const pageCount = view.count;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies a page request, held outside React until this sheet has that page (re-checked when pages arrive)
   useEffect(() => {
-    if (jump !== null) applyJump(jump, pageCount);
-  }, [jump, pageCount]);
+    if (jump !== null && sync.loadSettled) applyJump(jump, pageCount);
+  }, [jump, pageCount, sync.loadSettled]);
 
   const wantsBlankPage = useNoteSheetBlankPageRequest(threadKey);
   const applyBlankPage = useEffectEvent(() => {
@@ -2304,6 +2305,7 @@ export function NoteSheetPanel(props: {
         busy={busy}
         pageStripOpen={stripOpen}
         actions={actions}
+        search={<NoteSheetSearchButton threadRef={props.threadRef} />}
         pdfImport={
           <NotePdfImportButton
             threadRef={props.threadRef}

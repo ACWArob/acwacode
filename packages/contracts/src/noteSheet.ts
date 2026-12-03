@@ -32,12 +32,34 @@ export const NoteSheetListRecentResult = Schema.Struct({
 });
 export type NoteSheetListRecentResult = typeof NoteSheetListRecentResult.Type;
 
+export const NOTE_SHEET_SEARCH_LIMIT = 40;
+
+export const NoteSheetSearchInput = Schema.Struct({
+  query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type NoteSheetSearchInput = typeof NoteSheetSearchInput.Type;
+
+/** Pages whose title or typed text holds every word, most recently saved sheets first. */
+export const NoteSheetSearchResult = Schema.Struct({
+  hits: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      pageIndex: NonNegativeInt,
+      title: Schema.optionalKey(Schema.String),
+      snippet: Schema.String,
+    }),
+  ),
+  /** More pages matched than were returned. */
+  truncated: Schema.Boolean,
+});
+export type NoteSheetSearchResult = typeof NoteSheetSearchResult.Type;
+
 export class NoteSheetListError extends Schema.TaggedError<NoteSheetListError>()(
   "NoteSheetListError",
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "Failed to list recent note sheets.";
+    return "Failed to list note sheets.";
   }
 }
 

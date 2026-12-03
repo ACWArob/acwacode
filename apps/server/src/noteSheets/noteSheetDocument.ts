@@ -181,7 +181,7 @@ export interface NoteSheetSummary {
   readonly pages: ReadonlyArray<NoteSheetPageSummary>;
 }
 
-export function summarizeSheet(sheet: StoredSheet): NoteSheetSummary {
+export function summarizeSheet(sheet: StoredSheet, textLimit = TYPED_TEXT_MAX): NoteSheetSummary {
   return {
     pageCount: sheet.pages.length,
     currentPage: Math.max(0, Math.min(sheet.pages.length - 1, sheet.current)),
@@ -202,10 +202,29 @@ export function summarizeSheet(sheet: StoredSheet): NoteSheetSummary {
       return {
         index,
         ...(title === undefined ? {} : { title }),
-        typedText: typed.length > TYPED_TEXT_MAX ? `${typed.slice(0, TYPED_TEXT_MAX)}…` : typed,
+        typedText: typed.length > textLimit ? `${typed.slice(0, textLimit)}…` : typed,
         strokeCount: Array.isArray(page.s) ? page.s.length : 0,
         hasBackground: page.b !== undefined && page.b !== null,
       };
     }),
   };
+}
+
+const SNIPPET_LEAD = 30;
+const SNIPPET_CHARS = 110;
+
+/** The pages whose title or typed text holds every word of `query`, with the text around it. */
+export function searchSheet(sheet: StoredSheet, query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  return summarizeSheet(sheet, Infinity).pages.flatMap((page) => {
+    const text = page.typedText.replace(/\s+/g, " ").trim();
+    const searched = `${page.title ?? ""} ${text}`.toLowerCase();
+    if (!words.every((word) => searched.includes(word))) return [];
+    const found = words.map((word) => text.toLowerCase().indexOf(word)).find((at) => at >= 0);
+    const from = Math.max(0, (found ?? 0) - SNIPPET_LEAD);
+    const cut = text.slice(from, from + SNIPPET_CHARS);
+    const snippet = `${from > 0 ? "…" : ""}${cut}${from + SNIPPET_CHARS < text.length ? "…" : ""}`;
+    return [{ pageIndex: page.index, ...(page.title ? { title: page.title } : {}), snippet }];
+  });
 }

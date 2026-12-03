@@ -411,6 +411,45 @@ describe("NoteSheets", () => {
     }).pipe(Effect.scoped, Effect.provide(layer));
   });
 
+  it.effect("finds titles and typed text across sheets, with the page to jump to", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const typed = { k: "t", id: "mine", x: 0, y: 0, w: 200, text: "the Chain rule", z: 28 };
+      const long = { ...typed, id: "long", text: `${"filler ".repeat(300)}zeta` };
+      yield* sheets.save({
+        threadId: WORKTREE_THREAD,
+        document: JSON.stringify({
+          v: 1,
+          current: 0,
+          pages: [[], { s: [], i: [typed] }, { s: [], i: [long] }],
+        }),
+        baseRevision: 0,
+      });
+      yield* sheets.appendPages({
+        threadId: PROJECT_THREAD,
+        pages: agentPages("Limits"),
+        focus: true,
+      });
+      expect(yield* sheets.search({ query: "rule chain" })).toEqual({
+        hits: [{ threadId: WORKTREE_THREAD, pageIndex: 1, snippet: "the Chain rule" }],
+        truncated: false,
+      });
+      expect((yield* sheets.search({ query: "limits" })).hits).toMatchObject([
+        { threadId: PROJECT_THREAD, title: "Limits 1" },
+      ]);
+      // Deep in a long page.
+      expect((yield* sheets.search({ query: "zeta" })).hits).toMatchObject([{ pageIndex: 2 }]);
+      yield* sheets.save({
+        threadId: ThreadId.make("thread-gone"),
+        document: JSON.stringify({ v: 1, current: 0, pages: [{ s: [], i: [typed] }] }),
+        baseRevision: 0,
+      });
+      expect((yield* sheets.search({ query: "rule chain" })).hits).toHaveLength(1);
+      expect((yield* sheets.search({ query: "nowhere" })).hits).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("refuses pages past the page cap without changing the sheet", () => {
     const { layer } = setup();
     return Effect.gen(function* () {

@@ -18,6 +18,13 @@ export const noteSheetRecent = createEnvironmentRpcQueryAtomFamily(connectionAto
   idleTtlMs: 60_000,
 });
 
+export const noteSheetSearch = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:search",
+  tag: WS_METHODS.noteSheetsSearch,
+  staleTimeMs: 0,
+  idleTtlMs: 10_000,
+});
+
 export const noteSheetSave = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:note-sheets:save",
   tag: WS_METHODS.noteSheetsSave,

@@ -2745,6 +2745,7 @@ export const layerWsRpc = (
         [WS_METHODS.cabinetSubscribeEvents]: (_input) => cabinet.events,
         [WS_METHODS.noteSheetsGet]: (input) => noteSheets.get(input),
         [WS_METHODS.noteSheetsListRecent]: (_input) => noteSheets.listRecent(),
+        [WS_METHODS.noteSheetsSearch]: (input) => noteSheets.search(input),
         [WS_METHODS.noteSheetsSave]: (input) => noteSheets.save(input),
         [WS_METHODS.noteSheetsSavePdf]: (input) => noteSheets.savePdf(input),
         [WS_METHODS.uiSendCommand]: (input) => remoteUiCommands.publish(input),
