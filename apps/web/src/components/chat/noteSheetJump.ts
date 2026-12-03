@@ -52,3 +52,27 @@ export function useNoteSheetJump(threadKey: string): NoteSheetJumpRequest | null
   const read = () => readNoteSheetJump(threadKey);
   return useSyncExternalStore(subscribe, read, read);
 }
+
+/** A request no sheet picked up by then is dropped, so a much later open does not turn the page. */
+const BLANK_PAGE_REQUEST_TTL_MS = 30_000;
+const blankPageRequests = new Map<string, number>();
+
+/** Asks the sheet of `threadKey` to open on a blank page once it has loaded. */
+export function requestNoteSheetBlankPage(threadKey: string): void {
+  blankPageRequests.set(threadKey, Date.now());
+  publish();
+}
+
+/** Consumes the request; true when it is still recent enough to act on. */
+export function takeNoteSheetBlankPage(threadKey: string): boolean {
+  const requestedAt = blankPageRequests.get(threadKey);
+  if (requestedAt === undefined) return false;
+  blankPageRequests.delete(threadKey);
+  publish();
+  return Date.now() - requestedAt < BLANK_PAGE_REQUEST_TTL_MS;
+}
+
+export function useNoteSheetBlankPageRequest(threadKey: string): boolean {
+  const read = () => blankPageRequests.has(threadKey);
+  return useSyncExternalStore(subscribe, read, read);
+}

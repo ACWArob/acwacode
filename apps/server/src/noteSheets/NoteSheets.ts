@@ -2,11 +2,14 @@ import {
   IsoDateTime,
   NOTE_SHEET_DOCUMENT_MAX_BYTES,
   NOTE_SHEET_PDF_MAX_BYTES,
+  NOTE_SHEET_RECENT_LIMIT,
   NonNegativeInt,
   NoteSheetConflictError,
   type NoteSheetGetInput,
   type NoteSheetGetResult,
   NoteSheetInvalidPdfError,
+  NoteSheetListError,
+  type NoteSheetListRecentResult,
   NoteSheetPathRefusedError,
   type NoteSheetSaveInput,
   type NoteSheetSavePdfInput,
@@ -80,6 +83,8 @@ const StoredNoteSheetJson = Schema.fromJsonString(StoredNoteSheet);
 const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
 const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
 
+/** The names `sheetPath` writes; anything else in the folder is a temporary file. */
+const SHEET_FILE_NAME = /^(?:[0-9a-f]{2})+\.json$/;
 const PDF_MAGIC = "%PDF-";
 const PDF_NAME_MAX_LENGTH = 120;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -110,6 +115,8 @@ export class NoteSheets extends Context.Service<
     readonly get: (
       input: NoteSheetGetInput,
     ) => Effect.Effect<NoteSheetGetResult, NoteSheetStorageError>;
+    /** The last saved sheets by file time, without reading any document. */
+    readonly listRecent: () => Effect.Effect<NoteSheetListRecentResult, NoteSheetListError>;
     /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
     readonly save: (
       input: NoteSheetSaveInput,
@@ -219,6 +226,37 @@ const make = Effect.gen(function* () {
       onSome: (sheet) => sheet,
     });
   });
+
+  const listRecent: NoteSheets["Service"]["listRecent"] = Effect.fn("NoteSheets.listRecent")(
+    function* () {
+      const listError = (cause: unknown) => new NoteSheetListError({ cause });
+      const names = yield* fileSystem.readDirectory(sheetsDir).pipe(
+        Effect.catchTags({
+          PlatformError: (cause) =>
+            cause.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.fail(listError(cause)),
+        }),
+      );
+      const files = yield* Effect.forEach(
+        names.filter((name) => SHEET_FILE_NAME.test(name)),
+        (name) =>
+          fileSystem.stat(path.join(sheetsDir, name)).pipe(
+            Effect.map((info) => ({ name, modified: Option.getOrUndefined(info.mtime) })),
+            Effect.mapError(listError),
+          ),
+        { concurrency: 16 },
+      );
+      return {
+        sheets: files
+          .flatMap(({ name, modified }) => (modified ? [{ name, modified }] : []))
+          .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+          .slice(0, NOTE_SHEET_RECENT_LIMIT)
+          .map(({ name, modified }) => ({
+            threadId: ThreadId.make(Buffer.from(name.slice(0, -5), "hex").toString("utf8")),
+            updatedAt: modified.toISOString(),
+          })),
+      };
+    },
+  );
 
   const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(function* (input) {
     const byteLength = Buffer.byteLength(input.document, "utf8");
@@ -377,7 +415,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return NoteSheets.of({ get, save, savePdf, appendPages, deletePages, summarize });
+  return NoteSheets.of({ get, listRecent, save, savePdf, appendPages, deletePages, summarize });
 });
 
 export const layer = Layer.effect(NoteSheets, make);

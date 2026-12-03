@@ -27,6 +27,7 @@ import {
   type NoteStroke,
   type NoteTextItem,
   noteSheetPdfName,
+  openBlankPage,
   PAGE_HEIGHT,
   pageExtrasFingerprint,
   pageHasAgentContent,
@@ -139,6 +140,14 @@ describe("page history", () => {
 });
 
 describe("page list", () => {
+  it("opens a blank page for a new note, reusing one left at the end", () => {
+    const used = sheetOf([stroke([[1, 1]])]);
+    const opened = openBlankPage(used);
+    expect([opened.pages.length, opened.current]).toEqual([2, 1]);
+    const again = openBlankPage(goToPage(opened, 0));
+    expect([again.pages.length, again.current]).toEqual([2, 1]);
+  });
+
   it("adds and duplicates after the current page and moves to it", () => {
     const ink = stroke([[5, 5]]);
     const sheet = duplicatePage(addPage(sheetOf([ink], [])));

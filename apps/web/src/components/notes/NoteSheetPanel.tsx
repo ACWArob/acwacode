@@ -19,6 +19,8 @@ import { toastManager } from "../ui/toast";
 import {
   addItems,
   addPage,
+  openBlankPage,
+  pageHasContent,
   addPdfPages,
   appendPage,
   buildJpegPdf,
@@ -124,6 +126,8 @@ import {
   clearNoteSheetJump,
   type NoteSheetJumpRequest,
   useNoteSheetJump,
+  takeNoteSheetBlankPage,
+  useNoteSheetBlankPageRequest,
 } from "../chat/noteSheetJump";
 import { NotePdfImportButton } from "./NotePdfImportButton";
 import { NoteStudyBar } from "./NoteStudyBar";
@@ -1838,6 +1842,22 @@ export function NoteSheetPanel(props: {
   useEffect(() => {
     if (jump !== null && pageCount > jump.pageIndex) applyJump(jump);
   }, [jump, pageCount]);
+
+  const wantsBlankPage = useNoteSheetBlankPageRequest(threadKey);
+  const applyBlankPage = useEffectEvent(() => {
+    if (!takeNoteSheetBlankPage(threadKey)) return;
+    // The page is about to change under any stroke or text box in progress.
+    abandonGesture();
+    finishEditing();
+    const next = openBlankPage(sheetRef.current);
+    if (pageHasContent(next.pages[next.current]!)) {
+      toastManager.add({ type: "error", title: "The note sheet is full" });
+    } else if (next !== sheetRef.current) commit(next, true);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- applies the panel's New note request after the server copy has loaded, so the page is not added to a stale sheet
+  useEffect(() => {
+    if (wantsBlankPage && sync.loadSettled) applyBlankPage();
+  }, [wantsBlankPage, sync.loadSettled]);
 
   const runVoiceCommand = useStableCallback((command: NoteSheetCommand) => {
     if (command === "next-page") actions.onPage(1);

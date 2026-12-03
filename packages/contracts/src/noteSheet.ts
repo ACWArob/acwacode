@@ -20,6 +20,27 @@ export const NoteSheetGetResult = Schema.Struct({
 });
 export type NoteSheetGetResult = typeof NoteSheetGetResult.Type;
 
+/** Spare room, since clients drop sheets whose thread is gone. */
+export const NOTE_SHEET_RECENT_LIMIT = 30;
+
+export const NoteSheetListRecentInput = Schema.Struct({});
+export type NoteSheetListRecentInput = typeof NoteSheetListRecentInput.Type;
+
+/** Which threads have a saved sheet, newest first. Never carries a document. */
+export const NoteSheetListRecentResult = Schema.Struct({
+  sheets: Schema.Array(Schema.Struct({ threadId: ThreadId, updatedAt: IsoDateTime })),
+});
+export type NoteSheetListRecentResult = typeof NoteSheetListRecentResult.Type;
+
+export class NoteSheetListError extends Schema.TaggedError<NoteSheetListError>()(
+  "NoteSheetListError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Failed to list recent note sheets.";
+  }
+}
+
 export const NoteSheetSaveInput = Schema.Struct({
   threadId: ThreadId,
   /** Opaque JSON owned by the client. */

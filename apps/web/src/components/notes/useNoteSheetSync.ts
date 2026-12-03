@@ -11,7 +11,12 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerNoteSheetAgentReload } from "./noteSheetAgentPages";
-import { noteSheetGet, noteSheetSave, noteSheetSavePdf } from "../../state/noteSheets";
+import {
+  noteSheetGet,
+  noteSheetRecent,
+  noteSheetSave,
+  noteSheetSavePdf,
+} from "../../state/noteSheets";
 import {
   bytesToBase64,
   initialSyncState,
@@ -78,6 +83,8 @@ function createSyncEngine(config: {
   readonly onRemoteDocument: (document: string) => void;
   readonly onStatus: (status: NoteSheetSyncStatus) => void;
   readonly takePendingDocument: () => string | null | undefined;
+  /** The first request for the server copy has finished, whether or not it worked. */
+  readonly onFirstLoad: () => void;
 }) {
   const { environmentId, threadId } = config.threadRef;
   let state: NoteSheetSyncState = initialSyncState(config.initialDoc, readMeta(config.threadKey));
@@ -147,7 +154,10 @@ function createSyncEngine(config: {
     if (disposed) return;
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) report();
-      else failed(result);
+      else {
+        failed(result);
+        config.onFirstLoad();
+      }
       return;
     }
     // Ink drawn while the load was in flight joins the merge too.
@@ -160,6 +170,7 @@ function createSyncEngine(config: {
     loaded = true;
     trouble = null;
     if (outcome.decision.kind !== "keep") config.onRemoteDocument(outcome.decision.document);
+    config.onFirstLoad();
     push(false);
   }
 
@@ -192,6 +203,10 @@ function createSyncEngine(config: {
     );
     inFlight = false;
     if (result._tag === "Success") {
+      // A sheet's first save is what puts it in the side panel's recent notes.
+      if (state.baseRevision === 0) {
+        config.registry.refresh(noteSheetRecent({ environmentId, input: {} }));
+      }
       // Recorded even after dispose, so the stored dirty flag matches what the server has.
       commit(onSaveOk(state, { revision: result.value.revision, pushed }));
       trouble = null;
@@ -248,12 +263,13 @@ export function useNoteSheetSync(options: {
   readonly onRemoteDocument: (document: string) => void;
   /** Writes and returns a local save that is still deferred; undefined when none is. */
   readonly takePendingDocument: () => string | null | undefined;
-}): { readonly status: NoteSheetSyncStatus } {
+}): { readonly status: NoteSheetSyncStatus; readonly loadSettled: boolean } {
   const { threadKey, serialized } = options;
   const { environmentId, threadId } = options.threadRef;
   const registry = useContext(RegistryContext);
   const canSync = useAtomValue(noteSheetSave.permissionAtom(environmentId));
   const [status, setStatus] = useState<NoteSheetSyncStatus>("syncing");
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
   const engineRef = useRef<SyncEngine | null>(null);
   const onRemoteDocument = useEffectEvent((document: string) => options.onRemoteDocument(document));
   const currentDocument = useEffectEvent(() => serialized);
@@ -269,6 +285,7 @@ export function useNoteSheetSync(options: {
       initialDoc: currentDocument(),
       onRemoteDocument,
       onStatus: setStatus,
+      onFirstLoad: () => setFirstLoadDone(true),
       takePendingDocument,
     });
     engineRef.current = engine;
@@ -299,7 +316,10 @@ export function useNoteSheetSync(options: {
     engineRef.current?.edit(serialized);
   }, [serialized]);
 
-  return { status: canSync ? status : "no-permission" };
+  return {
+    status: canSync ? status : "no-permission",
+    loadSettled: !canSync || firstLoadDone,
+  };
 }
 
 export type SaveNoteSheetPdfResult =

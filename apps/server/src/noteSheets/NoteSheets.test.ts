@@ -7,6 +7,7 @@ import {
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import { composeNotePage, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
 
@@ -63,8 +64,8 @@ const setup = () => {
               }),
       }),
     ),
-    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-note-sheets-test-" })),
-    Layer.provide(NodeServices.layer),
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-note-sheets-test-" })),
+    Layer.provideMerge(NodeServices.layer),
   );
   return { writes, layer };
 };
@@ -116,6 +117,32 @@ describe("NoteSheets", () => {
         updatedAt: second.updatedAt,
       });
       expect((yield* sheets.get({ threadId: PROJECT_THREAD })).revision).toBe(0);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("lists saved sheets newest first without their documents", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      expect(yield* sheets.listRecent()).toEqual({ sheets: [] });
+
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      for (const [threadId, seconds] of [
+        [PROJECT_THREAD, 2_000],
+        [WORKTREE_THREAD, 1_000],
+      ] as const) {
+        yield* sheets.save({ threadId, document: "ink", baseRevision: 0 });
+        const file = `${stateDir}/note-sheets/${Buffer.from(threadId).toString("hex")}.json`;
+        yield* fileSystem.utimes(file, seconds, seconds);
+      }
+
+      expect(yield* sheets.listRecent()).toEqual({
+        sheets: [
+          { threadId: PROJECT_THREAD, updatedAt: "1970-01-01T00:33:20.000Z" },
+          { threadId: WORKTREE_THREAD, updatedAt: "1970-01-01T00:16:40.000Z" },
+        ],
+      });
     }).pipe(Effect.provide(layer));
   });
 

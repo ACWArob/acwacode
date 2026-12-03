@@ -214,6 +214,14 @@ export function appendPage(sheet: NoteSheet): NoteSheet {
   return { ...sheet, pages: [...sheet.pages, pageOf()], current: sheet.pages.length };
 }
 
+/** Turns to a blank last page, adding one only when the last page is in use and there is room. */
+export function openBlankPage(sheet: NoteSheet): NoteSheet {
+  const last = sheet.pages.at(-1)!;
+  return pageHasContent(last) || last.title
+    ? appendPage(sheet)
+    : goToPage(sheet, sheet.pages.length - 1);
+}
+
 /** Moves a page to another position; the current page stays current wherever it lands. */
 export function movePage(sheet: NoteSheet, from: number, to: number): NoteSheet {
   const count = sheet.pages.length;

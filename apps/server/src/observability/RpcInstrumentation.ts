@@ -91,6 +91,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.cabinetUnlinkProject]: "cabinet",
   [WS_METHODS.cabinetSubscribeEvents]: "cabinet",
   [WS_METHODS.noteSheetsGet]: "noteSheets",
+  [WS_METHODS.noteSheetsListRecent]: "noteSheets",
   [WS_METHODS.noteSheetsSave]: "noteSheets",
   [WS_METHODS.noteSheetsSavePdf]: "noteSheets",
   [WS_METHODS.uiSendCommand]: "ui",

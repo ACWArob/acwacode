@@ -374,6 +374,8 @@ the same time. Send **start study mode** (or **study mode**, **open notes**, **c
 sheet**) as a message, tap the pencil button in the composer, or pick **Start study mode** in the
 command palette. The pencil button hides the sheet again; your notes stay with the chat.
 
+- On iPad and other touch or narrow screens, the side panel has a **Notes** row at the top.
+  **New note** opens a blank page on this chat's sheet; tap a recent note to open that chat's sheet.
 - Write with an Apple Pencil, a mouse, or a finger. Once you have used a pencil, fingers scroll the
   page instead of drawing.
 - Pick pen, highlighter, straight line, text, eraser (erases whole strokes), or lasso, plus colour

@@ -362,6 +362,9 @@ import {
   NoteSheetGetInput,
   NoteSheetGetResult,
   NoteSheetInvalidPdfError,
+  NoteSheetListError,
+  NoteSheetListRecentInput,
+  NoteSheetListRecentResult,
   NoteSheetPathRefusedError,
   NoteSheetSaveInput,
   NoteSheetSavePdfInput,
@@ -577,6 +580,7 @@ export const WS_METHODS = {
   cabinetRejectProposal: "cabinet.rejectProposal",
   cabinetSubscribeEvents: "cabinet.subscribeEvents",
   noteSheetsGet: "noteSheets.get",
+  noteSheetsListRecent: "noteSheets.listRecent",
   noteSheetsSave: "noteSheets.save",
   noteSheetsSavePdf: "noteSheets.savePdf",
   uiSendCommand: "ui.sendCommand",
@@ -1042,6 +1046,12 @@ const WsUiSubscribeCommandsRpc = Rpc.make(WS_METHODS.uiSubscribeCommands, {
   success: RemoteUiCommand,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const WsNoteSheetsListRecentRpc = Rpc.make(WS_METHODS.noteSheetsListRecent, {
+  payload: NoteSheetListRecentInput,
+  success: NoteSheetListRecentResult,
+  error: Schema.Union([NoteSheetListError, EnvironmentAuthorizationError]),
 });
 
 const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
@@ -2384,6 +2394,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsCabinetRejectProposalRpc,
   WsCabinetSubscribeEventsRpc,
   WsNoteSheetsGetRpc,
+  WsNoteSheetsListRecentRpc,
   WsNoteSheetsSaveRpc,
   WsNoteSheetsSavePdfRpc,
   WsUiSendCommandRpc,
