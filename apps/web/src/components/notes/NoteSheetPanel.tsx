@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { ScopedThreadRef } from "@t3tools/contracts";
-import { ClipboardCopyIcon, CopyPlusIcon, MessageSquarePlusIcon, Trash2Icon } from "lucide-react";
+import {
+  ClipboardCopyIcon,
+  ClipboardPasteIcon,
+  CopyPlusIcon,
+  MessageSquarePlusIcon,
+  Trash2Icon,
+} from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -112,6 +118,7 @@ import { drawMathOps, loadNoteMathFonts, noteMathFontsSettled } from "./noteMath
 import {
   boundsOf,
   cropRect,
+  loopArea,
   duplicateStrokes,
   hitTestSelection,
   type LassoBounds,
@@ -154,11 +161,19 @@ import { NoteStudyBar } from "./NoteStudyBar";
 import {
   type NoteSheetAttachOptions,
   type NoteSheetAttachPages,
+  ASK_SELECTION_PROMPT,
   CHEAT_SHEET_PROMPT,
   studyPrompt,
   type StudyAction,
 } from "./noteStudy.logic";
 import { letterFrame, printWarning } from "./notePrint.logic";
+import {
+  type NoteClip,
+  pasteClip,
+  readNoteClip,
+  setNoteClip,
+  useNoteClip,
+} from "./noteClipboard.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type NoteSheetCommand, registerNoteSheetCommands } from "./noteSheetCommands";
 import {
@@ -755,6 +770,8 @@ interface Selection {
   readonly indexes: ReadonlyArray<number>;
   readonly itemIds: ReadonlyArray<string>;
   readonly bounds: LassoBounds;
+  /** A circled area with nothing movable in it, such as part of a PDF slide; only for asking. */
+  readonly area?: true;
 }
 
 interface TransformGesture {
@@ -877,6 +894,7 @@ export function NoteSheetPanel(props: {
   const overlayRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(NOTE_ZOOM_MIN);
   const [zoomPercent, setZoomPercent] = useState(100);
+  const clip = useNoteClip();
   const touchesRef = useRef(new Map<number, { x: number; y: number }>());
   const firstTouchAtRef = useRef(0);
   const pinchRef = useRef<Pinch | null>(null);
@@ -1435,7 +1453,9 @@ export function NoteSheetPanel(props: {
     const live = liveRef.current!;
     live.style.opacity = "1";
     if (current) {
-      const hit = hitTestSelection(point, current.bounds, SELECTION_HANDLE_PX / scaleRef.current);
+      const hit = current.area
+        ? null
+        : hitTestSelection(point, current.bounds, SELECTION_HANDLE_PX / scaleRef.current);
       if (hit) {
         startTransform(pointerId, point, current, hit === "inside" ? "move" : "scale", 0);
         return;
@@ -1869,7 +1889,11 @@ export function NoteSheetPanel(props: {
         const hit = itemAt(rects, start.x, start.y);
         if (hit) ids = [hit];
       }
-      setSelection(selectionOf(page, indexes, ids));
+      const area = gesture.length < TAP_DISTANCE ? null : loopArea(gesture.path);
+      setSelection(
+        selectionOf(page, indexes, ids) ??
+          (area ? { indexes: [], itemIds: [], bounds: area, area: true } : null),
+      );
       return;
     }
     if (gesture.kind === "erase") {
@@ -1959,13 +1983,15 @@ export function NoteSheetPanel(props: {
     copyPng(() => pagePng(currentPage(sheet), sheet.paper), "page");
   };
 
-  /** The selected strokes and items (over the PDF background), cropped to their bounds. */
+  /** The selected strokes and items (over the PDF background), or a circled area, cropped. */
   const selectionPng = () => {
     const sheet = sheetRef.current;
     const page = currentPage(sheet);
     const current = selectionRef.current;
     if (!current) return null;
-    const region = cropRect(current.bounds, EXPORT_PADDING, PAGE_WIDTH, PAGE_HEIGHT);
+    const padding = current.area ? 0 : EXPORT_PADDING;
+    const region = cropRect(current.bounds, padding, PAGE_WIDTH, PAGE_HEIGHT);
+    if (current.area) return () => pagePng(page, sheet.paper, region);
     const chosen: DrawablePage = {
       strokes: current.indexes.map((index) => page.strokes[index]!),
       items: selectedItems(page, current),
@@ -2020,15 +2046,73 @@ export function NoteSheetPanel(props: {
       const page = sheetRef.current.current + 1;
       runBusy(async () => {
         const blob = await png();
-        props.onAttachPages([
-          new File([blob], `notes-page-${page}-selection.png`, { type: "image/png" }),
-        ]);
-      }, "Couldn't attach the selection");
+        const file = new File([blob], `notes-page-${page}-selection.png`, { type: "image/png" });
+        // The composer reports its own failures, so nothing here claims it was sent.
+        await props.onAttachPages([file], ASK_SELECTION_PROMPT, { send: true });
+      }, "Couldn't send the selection");
     },
     copy: () => {
+      const current = selectionRef.current;
       const png = selectionPng();
-      if (png) copyPng(png, "selection");
+      if (!current || !png) return;
+      if (current.area) {
+        setNoteClip(null);
+        copyPng(png, "selection");
+        return;
+      }
+      const page = currentPage(sheetRef.current);
+      const copied: NoteClip = {
+        strokes: current.indexes.map((index) => page.strokes[index]!),
+        items: selectedItems(page, current),
+        picture: null,
+      };
+      setNoteClip(copied);
+      toastManager.add({ type: "success", title: "Selection copied", description: "Tap Paste." });
+      // The picture is for other apps; pasting onto a sheet works even where this is refused.
+      const picture = png().then(async (blob) => {
+        const bitmap = await createImageBitmap(blob);
+        const size = { width: bitmap.width, height: bitmap.height };
+        bitmap.close();
+        if (readNoteClip() === copied) setNoteClip({ ...copied, picture: size });
+        return blob;
+      });
+      try {
+        void navigator.clipboard
+          .write([new ClipboardItem({ "image/png": picture })])
+          .catch(() => {});
+      } catch {
+        void picture.catch(() => {});
+      }
     },
+  };
+
+  const pasteSelection = () => {
+    const copied = readNoteClip();
+    if (!copied) return;
+    abandonGesture();
+    finishEditing();
+    const pasted = pasteClip(currentPage(sheetRef.current), copied, noteItemId);
+    const next =
+      pasted && updateCurrentPage(sheetRef.current, (page) => editContent(page, pasted.content));
+    if (!pasted || !next || serializeSheet(next) === null) {
+      toastManager.add({ type: "error", title: "The sheet has no room for that" });
+      return;
+    }
+    commit(next, true);
+    if (tool !== "move") setTool("lasso");
+    setSelection(selectionOf(currentPage(next), pasted.indexes, pasted.itemIds));
+  };
+
+  /** A pasted picture that is our own copy of a selection pastes as the strokes themselves. */
+  const pastePicture = async (file: Blob) => {
+    const size = readNoteClip()?.picture;
+    if (size) {
+      const bitmap = await createImageBitmap(file).catch(() => null);
+      const ours = bitmap?.width === size.width && bitmap.height === size.height;
+      bitmap?.close();
+      if (ours) return pasteSelection();
+    }
+    insertImage(file);
   };
 
   /** Downscales the image until the sheet can still be stored, centres it, and selects it. */
@@ -2077,9 +2161,14 @@ export function NoteSheetPanel(props: {
     const target = event.target;
     if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
     const file = [...event.clipboardData.files].find((entry) => entry.type.startsWith("image/"));
-    if (!file) return;
+    if (!file) {
+      if (!readNoteClip() || event.clipboardData.getData("text/plain")) return;
+      event.preventDefault();
+      pasteSelection();
+      return;
+    }
     event.preventDefault();
-    insertImage(file);
+    void pastePicture(file);
   };
 
   const onPdfImported = (result: { readonly path: string; readonly pageCount: number }) => {
@@ -2294,6 +2383,13 @@ export function NoteSheetPanel(props: {
       tabIndex={-1}
       className="flex h-full min-h-0 flex-col bg-background outline-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
       onPaste={onPaste}
+      onCopy={(event) => {
+        const { target } = event;
+        if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
+        if (!selectionRef.current) return;
+        event.preventDefault();
+        selectionActions.copy();
+      }}
     >
       <NoteSheetToolbar
         threadKey={threadKey}
@@ -2327,6 +2423,14 @@ export function NoteSheetPanel(props: {
         }}
       />
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {clip && (tool === "lasso" || tool === "move") ? (
+          <div className="absolute top-3 left-3 z-20">
+            <Button size="sm" variant="outline" onClick={pasteSelection}>
+              <ClipboardPasteIcon />
+              Paste
+            </Button>
+          </div>
+        ) : null}
         {zoomPercent > 100 ? (
           <div className="absolute top-3 right-3 z-20">
             <Button
@@ -2399,12 +2503,15 @@ export function NoteSheetPanel(props: {
                   height: percent(selection.bounds.maxY - selection.bounds.minY, PAGE_HEIGHT),
                 }}
               >
-                <span className="absolute -right-2 -bottom-2 size-4 rounded-full border-2 border-background bg-primary shadow-sm" />
+                {selection.area ? null : (
+                  <span className="absolute -right-2 -bottom-2 size-4 rounded-full border-2 border-background bg-primary shadow-sm" />
+                )}
               </div>
             ) : null}
             {selection && !transforming ? (
               <SelectionBar
                 bounds={selection.bounds}
+                area={selection.area ?? false}
                 busy={busy}
                 onDuplicate={selectionActions.duplicate}
                 onDelete={selectionActions.delete}
@@ -2433,6 +2540,7 @@ export function NoteSheetPanel(props: {
 /** Actions for a lasso selection, below it (or above it near the page bottom). */
 function SelectionBar(props: {
   readonly bounds: LassoBounds;
+  readonly area: boolean;
   readonly busy: boolean;
   readonly onDuplicate: () => void;
   readonly onDelete: () => void;
@@ -2458,26 +2566,30 @@ function SelectionBar(props: {
           : `calc(${percent(bounds.maxY, PAGE_HEIGHT)} + 8px)`,
       }}
     >
-      <Button
-        type="button"
-        size="icon"
-        variant="ghost"
-        aria-label="Duplicate selection"
-        title="Duplicate"
-        onClick={props.onDuplicate}
-      >
-        <CopyPlusIcon />
-      </Button>
-      <Button
-        type="button"
-        size="icon"
-        variant="ghost"
-        aria-label="Delete selection"
-        title="Delete"
-        onClick={props.onDelete}
-      >
-        <Trash2Icon />
-      </Button>
+      {props.area ? null : (
+        <>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Duplicate selection"
+            title="Duplicate"
+            onClick={props.onDuplicate}
+          >
+            <CopyPlusIcon />
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Delete selection"
+            title="Delete"
+            onClick={props.onDelete}
+          >
+            <Trash2Icon />
+          </Button>
+        </>
+      )}
       <Button
         type="button"
         size="icon"
@@ -2490,7 +2602,7 @@ function SelectionBar(props: {
       </Button>
       <Button type="button" size="sm" variant="outline" disabled={props.busy} onClick={props.onAsk}>
         <MessageSquarePlusIcon />
-        Ask
+        Ask about selection
       </Button>
     </div>
   );

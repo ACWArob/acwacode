@@ -14,6 +14,8 @@ export type NoteSheetAttachPages = (
 export const CHEAT_SHEET_PROMPT =
   "Make a one-page exam cheat sheet from these note sheet pages with note_sheet_make_cheatsheet: my key formulas, definitions and worked patterns, as dense as stays readable.";
 
+export const ASK_SELECTION_PROMPT = "Explain this part of my notes.";
+
 export type StudyAction = "hint" | "check" | "solution";
 
 /**

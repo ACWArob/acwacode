@@ -14,6 +14,22 @@ export interface LassoBounds {
   readonly maxY: number;
 }
 
+/** A lasso narrower or flatter than this (page units) circles nothing worth asking about. */
+const MIN_AREA = 24;
+
+/** The box a lasso circled, or null for a flick or a tap. */
+export function loopArea(path: ReadonlyArray<LassoPoint>): LassoBounds | null {
+  const xs = path.map((point) => point.x);
+  const ys = path.map((point) => point.y);
+  const area = {
+    minX: Math.min(...xs),
+    minY: Math.min(...ys),
+    maxX: Math.max(...xs),
+    maxY: Math.max(...ys),
+  };
+  return area.maxX - area.minX >= MIN_AREA && area.maxY - area.minY >= MIN_AREA ? area : null;
+}
+
 export type SelectionHit = "inside" | "handle-se";
 
 export function pointInPolygon(point: LassoPoint, polygon: ReadonlyArray<LassoPoint>): boolean {

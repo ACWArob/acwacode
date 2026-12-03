@@ -399,7 +399,9 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   Lines, arrows, rectangles, triangles, and ellipses are recognised.
 - Draw around strokes, text boxes, and pictures with the lasso to select them, or tap a text box
   or picture to select just that. Drag the selection to move it, or drag its corner handle to
-  resize it. The bar below it can duplicate, delete, copy, or **Ask** about just the selection.
+  resize it. The bar below it can duplicate, delete, copy, or **Ask about selection**, which sends
+  just that part to the chat. Circle part of a PDF page to ask about it too.
+- After **Copy**, turn to any page and tap **Paste** (or press ⌘V) with the lasso or move tool.
 - With the move tool, drag anything straight away: a text box, a picture, or a word or small
   drawing. It works with a finger even after you have used a pencil; drag bare paper to scroll.
 - Use the page arrows and **Add page** to move between pages. The **⋯** menu has Copy page, Convert
