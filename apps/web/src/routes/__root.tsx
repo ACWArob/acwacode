@@ -1,4 +1,5 @@
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
+import { ControllerDispatchPreviewHost } from "../components/chat/ControllerDispatchPreview";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   Outlet,
@@ -192,6 +193,7 @@ function RootRouteBranch() {
       <ReopenClosedViewShortcut />
       <UpdatesShortcut />
       <ConfirmDialogHost />
+      <ControllerDispatchPreviewHost />
       <CustomSnoozeDialogHost />
       <GuestShareDialogHost />
       <ProjectCloneToastCoordinator />

@@ -106,6 +106,7 @@ import {
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
+  FetchHttpClient,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -125,6 +126,8 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
+import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
+import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -2031,6 +2034,22 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.planDispatch]: (input) =>
+          requestControllerDispatch(input.prompt, input.targets).pipe(
+            Effect.map((assignments) => ({ assignments })),
+            Effect.provide(FetchHttpClient.layer),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.startDispatch]: (input) =>
+          // Detached: the lead was told these tasks exist, so a dropped client must not stop them.
+          ControllerDispatch.startDispatch(input).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+            Effect.forkDetach,
+            Effect.flatMap(Fiber.join),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>

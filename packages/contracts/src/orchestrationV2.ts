@@ -3859,8 +3859,55 @@ export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalComma
 
 export type OrchestrationV2ServerCommand = OrchestrationV2Command | OrchestrationV2InternalCommand;
 
+/** A message that names several models, split into one task each by the local controller. */
+export const OrchestrationV2PlanDispatchInput = Schema.Struct({
+  prompt: TrimmedNonEmptyString,
+  targets: Schema.Array(Schema.Struct({ id: TrimmedNonEmptyString, label: TrimmedNonEmptyString })),
+});
+export type OrchestrationV2PlanDispatchInput = typeof OrchestrationV2PlanDispatchInput.Type;
+
+/** Null when the local controller gave no usable split. */
+export const OrchestrationV2PlanDispatchResult = Schema.Struct({
+  assignments: Schema.NullOr(
+    Schema.Array(Schema.Struct({ targetId: Schema.String, task: Schema.String })),
+  ),
+});
+export type OrchestrationV2PlanDispatchResult = typeof OrchestrationV2PlanDispatchResult.Type;
+
+/** Starts one child task per assignment under the run that message started. */
+export const OrchestrationV2StartDispatchInput = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  assignments: Schema.Array(
+    Schema.Struct({
+      modelSelection: ModelSelection,
+      title: TrimmedNonEmptyString,
+      task: TrimmedNonEmptyString,
+    }),
+  ),
+});
+export type OrchestrationV2StartDispatchInput = typeof OrchestrationV2StartDispatchInput.Type;
+
+export const OrchestrationV2StartDispatchResult = Schema.Struct({
+  started: Schema.Int,
+  /** One line per task that could not start. */
+  failures: Schema.Array(Schema.String),
+});
+export type OrchestrationV2StartDispatchResult = typeof OrchestrationV2StartDispatchResult.Type;
+
+export class OrchestrationV2StartDispatchError extends Schema.TaggedError<OrchestrationV2StartDispatchError>()(
+  "OrchestrationV2StartDispatchError",
+  { threadId: ThreadId, detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  planDispatch: "orchestration.planDispatch",
+  startDispatch: "orchestration.startDispatch",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
@@ -4573,6 +4620,14 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  planDispatch: {
+    input: OrchestrationV2PlanDispatchInput,
+    output: OrchestrationV2PlanDispatchResult,
+  },
+  startDispatch: {
+    input: OrchestrationV2StartDispatchInput,
+    output: OrchestrationV2StartDispatchResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

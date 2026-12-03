@@ -136,6 +136,9 @@ function switchedOpenLast(
   return last !== undefined && isSwitchOpen(last.text);
 }
 
+// Starts the hint the web composer adds to a split message; its agents are already chosen.
+const CONTROLLER_HINT_START = "(kotrai split this message";
+
 /** Only a message the caller typed takes part: not steers, continuations, tasks or group turns. */
 function isPlainSend(command: MessageDispatch): boolean {
   return (
@@ -155,7 +158,8 @@ function isPlainSend(command: MessageDispatch): boolean {
     command.dispatchMode.type !== "steer_active" &&
     command.dispatchMode.type !== "restart_active" &&
     !command.text.trimStart().startsWith("@") &&
-    !command.text.startsWith("↳")
+    !command.text.startsWith("↳") &&
+    !command.text.includes(CONTROLLER_HINT_START)
   );
 }
 

@@ -1,5 +1,15 @@
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
-import { claudeLast, GROUP_TURN_TEXT, namedDispatch, teamDispatch } from "./composerNoteMode";
+import {
+  claudeLast,
+  COUNCIL_HINT,
+  GROUP_TURN_TEXT,
+  namedDispatch,
+  teamDispatch,
+  type NamedDispatch,
+} from "./composerNoteMode";
+import { controllerTargets } from "./controllerDispatch.logic";
+import { useControllerDispatch } from "./useControllerDispatch";
+import { VOICE_TEAM_HINT } from "../../speech/voiceCall.logic";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -25,6 +35,7 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ScopedThreadRef,
+  type MessageId,
   type ThreadId,
   ProviderInteractionMode,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -359,6 +370,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const askController = useControllerDispatch();
   const cleanOutThread = useOrchestrationCommand(threadEnvironment.cleanOut, {
     label: "clean out channel",
   });
@@ -876,18 +888,68 @@ export function useComposerSend(input: ComposerSendInput) {
               : {}),
           }
         : null;
-    // Several @mentions (or @all): the first agent runs now, the rest queue behind it on this
-    // thread and see the earlier answers through the provider handoff. A Team task instead goes
-    // to Claude, who runs the parts in parallel.
+    // Several @mentions (or @all) on an idle thread: a local model splits the message and each
+    // mentioned model works on its part in parallel. Where that can't run, the first agent runs
+    // now and the rest queue behind it. A Team task instead goes to Claude, who splits it.
+    const splitTargets =
+      routingInput === null ||
+      phase === "running" ||
+      phase === "connecting" ||
+      sendQueuesBehindSetup ||
+      approvalFeedbackTarget !== undefined ||
+      sendCtx.shownPendingApprovalIds.length > 0 ||
+      directAnnotation !== undefined ||
+      // Children get only their task text, so anything attached would be lost to them.
+      !composerHoldsOnlyText ||
+      typedMessageText.startsWith("/") ||
+      // A council asks everyone the same thing in turn.
+      [COUNCIL_HINT, VOICE_TEAM_HINT].some((hint) => typedMessageText.includes(hint)) ||
+      teamDispatch(typedMessageText, routingInput.instanceEntries) !== null
+        ? []
+        : controllerTargets(resolvePromptProviderTargets(routingInput, { perModel: true }));
+    let split: {
+      readonly dispatch: NamedDispatch;
+      readonly start: (threadId: ThreadId, messageId: MessageId) => Promise<void>;
+    } | null = null;
+    if (splitTargets.length > 0) {
+      const draftBeforeSplit = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
+      sendInFlightRef.current = true;
+      const outcome = await askController({
+        environmentId,
+        prompt: typedMessageText,
+        targets: splitTargets,
+        lead: ctxSelectedModelSelection,
+      });
+      sendInFlightRef.current = false;
+      if (outcome.type === "cancel") return;
+      if (
+        currentRouteThreadKeyRef.current !== routeThreadKey ||
+        composerDraftContentChanged(
+          draftBeforeSplit,
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        )
+      ) {
+        toastManager.add({
+          type: "info",
+          title: "Not sent",
+          description: "The chat or draft changed while splitting. Send it again.",
+        });
+        return;
+      }
+      if (outcome.type === "send") split = outcome;
+    }
     const atMentionTargets =
       routingInput === null
         ? []
         : resolvePromptProviderTargets(routingInput).filter((target) => target.switchedByMention);
     const team =
-      routingInput === null || atMentionTargets.length < 2
+      split !== null || routingInput === null || atMentionTargets.length < 2
         ? null
         : teamDispatch(typedMessageText, routingInput.instanceEntries);
     const dispatch =
+      split?.dispatch ??
       team ??
       (routingInput === null || atMentionTargets.length > 0
         ? null
@@ -895,7 +957,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const messageTextForSend = dispatch
       ? `${typedMessageText}\n\n${dispatch.hint}`
       : typedMessageText;
-    const mentionedTargets = claudeLast(team ? [] : atMentionTargets, (selection) =>
+    const mentionedTargets = claudeLast(split || team ? [] : atMentionTargets, (selection) =>
       providerInstanceEntries.some(
         (entry) => entry.instanceId === selection.instanceId && entry.driverKind === "claudeAgent",
       ),
@@ -1607,7 +1669,8 @@ export function useComposerSend(input: ComposerSendInput) {
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: postAsNote ? "note" : turnDispatchMode,
+          // A run may have started while the split was on screen; the lead must not steer it.
+          dispatchMode: postAsNote ? "note" : split !== null ? "queue" : turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -1666,6 +1729,7 @@ export function useComposerSend(input: ComposerSendInput) {
             if (queued._tag === "Failure") failure = queued;
           }
         }
+        if (split !== null && !postAsNote) void split.start(threadIdForSend, messageIdForSend);
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),

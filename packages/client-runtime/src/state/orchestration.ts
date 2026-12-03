@@ -202,6 +202,14 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:stop-workflow",
       tag: ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
     }),
+    planDispatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:plan-dispatch",
+      tag: ORCHESTRATION_V2_WS_METHODS.planDispatch,
+    }),
+    startDispatch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:start-dispatch",
+      tag: ORCHESTRATION_V2_WS_METHODS.startDispatch,
+    }),
     forceStopThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,

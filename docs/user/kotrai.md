@@ -34,8 +34,12 @@ The composer shows **Replying to** and the agent before you send. Click it to ch
   free open model, DeepSeek V4.1 Flash (free), take the bulk (several parts at once), and Claude posts each result as it lands,
   then merges them. This needs the Team rule in your full force section below.
 
-An `@mention` in the message always wins, and `@claude @codex` or `@all` asks several agents in
-turn.
+An `@mention` in the message always wins. When a message names two or more models
+(`@claude @codex`, or `@all`) in an idle chat, a free local model (Gemma in LM Studio, on this
+machine) splits it into one task each. You can edit the split; if you leave it alone it sends
+after 5 seconds. The models then work at the same time, each in its own chat, and the agent you
+were talking to posts each result back here. If the local model isn't running, the agents answer
+in turn instead. **Council** still asks everyone the same thing in turn.
 
 Press **Note** next to send to post messages to the channel without running any agent. Press it
 again to go back to agents. Note mode lasts until you reload.

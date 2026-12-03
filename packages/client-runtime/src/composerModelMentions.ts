@@ -802,18 +802,24 @@ export function resolvePromptProviderRouting(
 const ALL_AGENTS_PATTERN = /(?:^|\s)@all(?=$|[\s.,!?;:])/iu;
 
 /**
- * Every agent a prompt addresses, in mention order, one entry per provider instance.
+ * Every agent a prompt addresses, in mention order, one entry per provider instance (or, with
+ * `perModel`, per model).
  * `@all` addresses every eligible instance on its default model. With no mention this returns
  * the channel's current selection alone, so callers can always dispatch the first entry.
  */
 export function resolvePromptProviderTargets(
   input: PromptProviderRoutingInput,
+  { perModel = false } = {},
 ): ReadonlyArray<PromptProviderRoutingResult> {
   const results: PromptProviderRoutingResult[] = collectResolvedMentions(input).map(
     (entry) => entry.result,
   );
   if (ALL_AGENTS_PATTERN.test(input.prompt)) {
     for (const instance of input.instanceEntries.filter(isEligibleInstance)) {
+      // Per model, `@all` adds only the agents not already named, so a named model is not doubled.
+      if (perModel && results.some((r) => r.modelSelection.instanceId === instance.instanceId)) {
+        continue;
+      }
       const resolved = resolveDefaultModelOptionForInstance({
         entry: instance,
         options: getInstanceOptions(instance, input.modelOptionsByInstance),
@@ -833,7 +839,8 @@ export function resolvePromptProviderTargets(
   }
   const seen = new Set<string>();
   const unique = results.filter((result) => {
-    const key = result.modelSelection.instanceId;
+    const { instanceId, model } = result.modelSelection;
+    const key = perModel ? `${instanceId}/${model}` : instanceId;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
