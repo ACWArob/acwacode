@@ -41,6 +41,12 @@ after 5 seconds. The models then work at the same time, each in its own chat, an
 were talking to posts each result back here. If the local model isn't running, the agents answer
 in turn instead. **Council** still asks everyone the same thing in turn.
 
+To give a job to the free local model, say so in the chat: "let open weight do that", "gemma do
+this: list the large files", or "give that to the local model". "That" means the commands or
+steps the agent just proposed. The local agent works in the chat's folder, asks before running
+commands or writing files that need it, and answers in the same chat; your next message goes back
+to the agent you had. It needs the **Local agent (tools)** model from your local chat provider.
+
 Press **Note** next to send to post messages to the channel without running any agent. Press it
 again to go back to agents. Note mode lasts until you reload.
 

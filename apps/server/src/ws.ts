@@ -2012,6 +2012,7 @@ export const layerWsRpc = (
                         ThreadMessageIntake.dispatchCommand,
                       ).pipe(
                         Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
+                        Effect.provide(FetchHttpClient.layer),
                       )
                   ).pipe(Effect.provide(intakeContext)),
                 )

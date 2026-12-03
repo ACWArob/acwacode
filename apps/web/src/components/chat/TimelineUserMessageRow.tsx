@@ -1,4 +1,6 @@
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
+import { splitHandoffHint } from "@t3tools/shared/localHandoff";
+import { Badge } from "../ui/badge";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
 import {
   CHAT_USER_MARKDOWN_REMARK_PLUGINS,
@@ -475,7 +477,8 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   const canOpenSender =
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const handoff = splitHandoffHint(userMessage.text);
+  const resolvedContext = resolveUserMessageContext({ ...row.message, text: handoff.text });
   const previewImages = userImages.filter((image) => image.name.startsWith("preview-annotation-"));
   const revertTurnCount = row.revertTurnCount;
   const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
@@ -870,6 +873,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                   : `${userMessage.guestName} (guest)`}
             </MessageAuthorHeading>
           )}
+          {handoff.sent ? (
+            <Badge variant="secondary" size="sm">
+              Sent to local model
+            </Badge>
+          ) : null}
           {folded ? (
             <FoldedMessageHeader
               icon={MessagesSquareIcon}

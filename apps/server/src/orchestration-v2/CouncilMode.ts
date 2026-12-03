@@ -6,9 +6,16 @@ import {
   type OrchestrationV2Command,
   type ServerProvider,
 } from "@t3tools/contracts";
+import {
+  handoffTask,
+  readHandoffPhrase,
+  splitHandoffHint,
+  withHandoffHint,
+} from "@t3tools/shared/localHandoff";
 import { Effect } from "effect";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { classifyHandoff } from "../textGeneration/handoffClassifier.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
@@ -163,6 +170,63 @@ function isPlainSend(command: MessageDispatch): boolean {
   );
 }
 
+// The local chat agent's tool-using model: it works in the thread's folder.
+const LOCAL_AGENT_MODEL = "local-agent";
+
+function localAgent(providers: ReadonlyArray<ServerProvider>): ModelSelection | null {
+  const provider = providers.find(
+    (candidate) =>
+      isReady(candidate) && candidate.models.some((model) => model.slug === LOCAL_AGENT_MODEL),
+  );
+  return provider ? { instanceId: provider.instanceId, model: LOCAL_AGENT_MODEL } : null;
+}
+
+/** The message rewritten for the local agent, or null when it is not a hand-off. */
+const planHandoff = Effect.fn("CouncilMode.planHandoff")(function* (
+  command: MessageDispatch,
+  providers: ReadonlyArray<ServerProvider>,
+) {
+  const phrase = readHandoffPhrase(command.text);
+  if (phrase.type === "no") return null;
+  const executor = localAgent(providers);
+  if (executor === null) return null;
+  if (phrase.type === "maybe" && !(yield* classifyHandoff(command.text))) return null;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { projection } = yield* threads.getThreadSnapshotWindow(command.threadId, {
+    rowLimit: 400,
+  });
+  const task = handoffTask({
+    pronoun: phrase.type === "yes" ? phrase.pronoun : "that",
+    rest: phrase.type === "yes" ? phrase.rest : command.text,
+    lastAgentMessage:
+      projection.messages.findLast((message) => message.role === "assistant")?.text ?? null,
+  });
+  return task === null
+    ? null
+    : { ...command, modelSelection: executor, text: withHandoffHint(command.text, task) };
+});
+
+/** The model to return to when the message before this one was handed to the local agent. */
+function modelBeforeHandoff(
+  command: MessageDispatch,
+  projection: {
+    readonly messages: ReadonlyArray<{ readonly role: string; readonly text: string }>;
+    readonly runs: ReadonlyArray<{
+      readonly ordinal: number;
+      readonly modelSelection: ModelSelection;
+    }>;
+  },
+): ModelSelection | null {
+  const last = projection.messages.findLast((message) => message.role === "user");
+  if (command.modelSelection?.model !== LOCAL_AGENT_MODEL || !last) return null;
+  if (!splitHandoffHint(last.text).sent) return null;
+  return (
+    projection.runs
+      .toSorted((left, right) => right.ordinal - left.ordinal)
+      .find((run) => run.modelSelection.model !== LOCAL_AGENT_MODEL)?.modelSelection ?? null
+  );
+}
+
 export type CouncilPlan =
   | { readonly type: "pass" }
   | { readonly type: "toggle"; readonly note: MessagePost }
@@ -182,6 +246,8 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
 ) {
   if (!isPlainSend(command)) return { type: "pass" } satisfies CouncilPlan;
   const registry = yield* ProviderRegistry.ProviderRegistry;
+  const handoff = yield* planHandoff(command, yield* registry.getProviders);
+  if (handoff !== null) return { type: "reroute", command: handoff } satisfies CouncilPlan;
   if (isSwitchOpen(command.text)) {
     const executor = openExecutor(yield* registry.getProviders);
     if (!executor) return { type: "pass" } satisfies CouncilPlan;
@@ -213,6 +279,13 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
     rowLimit: 400,
   });
   const providers = yield* registry.getProviders;
+  const previous = modelBeforeHandoff(command, projection);
+  if (previous !== null) {
+    return {
+      type: "reroute",
+      command: { ...command, modelSelection: previous },
+    } satisfies CouncilPlan;
+  }
   if (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)) {
     // Clients without a picker would keep sending to the open model; hand the thread back.
     const lead = seatSelection(providers, COUNCIL_SEATS[2], 100);

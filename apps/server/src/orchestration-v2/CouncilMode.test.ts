@@ -9,6 +9,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { HttpClient } from "effect/http";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
@@ -65,12 +66,19 @@ const send = (text: string, extra = {}) =>
     ...extra,
   }) as const;
 
+// Only a loosely worded hand-off asks the local classifier; none of these do.
+const noLocalModel = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make(() => Effect.die("no local model request expected")),
+);
+
 const layer = (messages: ReadonlyArray<{ readonly role: string; readonly text: string }>) =>
   Layer.mergeAll(
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadSnapshotWindow: () => Effect.succeed({ projection: { messages } } as never),
     }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+    noLocalModel,
   );
 
 it("reads council and solo as switches and nothing else", () => {
@@ -223,6 +231,7 @@ it.effect("switch open prefers OpenCode's default open model, free ones included
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
+        noLocalModel,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadSnapshotWindow: () => Effect.succeed({ projection: { messages: [] } } as never),
         }),
@@ -238,3 +247,36 @@ it.effect("switch open prefers OpenCode's default open model, free ones included
     ),
   ),
 );
+
+const localProviders = [
+  ...providers,
+  provider("localChat", "acpRegistry", ["gemma-basic", "local-agent"]),
+];
+
+it.effect("hands the proposed steps to the local agent, then returns to the earlier model", () => {
+  const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+  const local = { instanceId: ProviderInstanceId.make("localChat"), model: "local-agent" };
+  const messages: Array<{ role: string; text: string }> = [
+    { role: "assistant", text: "Run:\n```sh\nls -l\n```" },
+  ];
+  const services = Layer.mergeAll(
+    layer([]),
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadSnapshotWindow: () =>
+        Effect.succeed({
+          projection: { messages, runs: [{ ordinal: 1, modelSelection: claude }] },
+        } as never),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(localProviders) }),
+  );
+  return Effect.gen(function* () {
+    const handed = yield* planCouncil(send("let open weight do that", { modelSelection: claude }));
+    assert.strictEqual(handed.type, "reroute");
+    if (handed.type !== "reroute") return;
+    assert.deepStrictEqual(handed.command.modelSelection, local);
+    assert.include(handed.command.text, "```sh\nls -l\n```");
+    messages.push({ role: "user", text: handed.command.text });
+    const next = yield* planCouncil(send("thanks, now explain it", { modelSelection: local }));
+    assert.deepStrictEqual(next.type === "reroute" && next.command.modelSelection, claude);
+  }).pipe(Effect.provide(services));
+});
