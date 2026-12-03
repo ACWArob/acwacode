@@ -311,7 +311,6 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
 import { getDisplayModelName, getTriggerDisplayModelName } from "./chat/providerIconUtils";
 import { autoRoute, isFailedSelection, useComposerAgentPickStore } from "./chat/composerNoteMode";
 import { resolveFailedRunRetry } from "./chat/failedRunRetry.logic";
-import { insertLongChatSummaryPrompt, LongChatNotice } from "./chat/LongChatNotice";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
@@ -2630,16 +2629,6 @@ export default function ChatView(props: ChatViewProps) {
     useComposerAgentPickStore.getState().set(routeThreadKey, failedRunRetryTarget.selection);
     void composer.appendAndSend(text, []);
   });
-  const summarizeLongChatStable = useStableCallback(() => {
-    insertLongChatSummaryPrompt(composerDraftTarget);
-    composerRef.current?.focusAtEnd();
-  });
-  const startChatFromSummaryStable = useStableCallback((summary: string) => {
-    if (activeProjectRef === null) return;
-    void handleNewThread(activeProjectRef, {
-      prompt: `Continuing from an earlier chat. Its summary:\n\n${summary}`,
-    });
-  });
   const failedRunRetry =
     failedRunRetryTarget && canOperateThread
       ? {
@@ -3770,15 +3759,6 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
-                    {isServerThread && activeProjectRef !== null ? (
-                      <LongChatNotice
-                        threadKey={routeThreadKey}
-                        usedTokens={activeContextWindow?.usedTokens ?? null}
-                        messages={serverProjection?.messages ?? EMPTY_CALL_MESSAGES}
-                        onSummarize={summarizeLongChatStable}
-                        onNewChat={startChatFromSummaryStable}
-                      />
-                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

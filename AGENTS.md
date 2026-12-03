@@ -208,3 +208,7 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 ## Additional tips
 
 - Security is important, but should not be over-indexed on, especially for dev mode/maintainer-only features.
+
+## Lessons
+
+- 2026-12-02 — Browser tests loaded production React and lost `act` — unset an inherited `NODE_ENV=production` before running Vitest browser checks.

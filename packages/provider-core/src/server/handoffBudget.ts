@@ -53,6 +53,9 @@ export function latestNativeContextUsage(
     latest = {
       usage: {
         usedTokens: turn.tokenUsage.usedTokens,
+        ...(turn.tokenUsage.autoCompactThreshold === undefined
+          ? {}
+          : { autoCompactThreshold: turn.tokenUsage.autoCompactThreshold }),
         ...(turn.tokenUsage.maxTokens != null && turn.tokenUsage.maxTokens > 0
           ? { maxTokens: turn.tokenUsage.maxTokens }
           : {}),

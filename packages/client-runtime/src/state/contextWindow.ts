@@ -83,6 +83,21 @@ export function deriveLatestContextWindowSnapshot(
   liveUsage?: OrchestrationV2ProviderTurnTokenUsage | null,
   providerThread?: Pick<OrchestrationV2ProviderThread, "id" | "contextUsage" | "updatedAt"> | null,
 ): ContextWindowSnapshot | null {
+  const rollover = entries.findLast(
+    ({ item }) =>
+      item.type === "handoff" &&
+      item.title === "Earlier context saved" &&
+      (providerThread == null || item.providerThreadId === providerThread.id),
+  )?.item;
+  const rolloverAt =
+    rollover?.type === "handoff" ? DateTime.toEpochMillis(rollover.updatedAt) : undefined;
+  if (
+    rolloverAt !== undefined &&
+    liveUsage != null &&
+    Date.parse(liveUsage.updatedAt) <= rolloverAt
+  ) {
+    liveUsage = null;
+  }
   if (liveUsage != null) {
     const usedTokens = Math.max(0, liveUsage.usedTokens);
     const maxTokens = liveUsage.maxTokens ?? null;
@@ -120,7 +135,8 @@ export function deriveLatestContextWindowSnapshot(
   if (
     providerUsage !== null &&
     providerUsage !== undefined &&
-    providerUsageUpdatedAt !== undefined
+    providerUsageUpdatedAt !== undefined &&
+    (rolloverAt === undefined || DateTime.toEpochMillis(providerUsageUpdatedAt) >= rolloverAt)
   ) {
     const maxTokens = asFiniteNumber(providerUsage.maxTokens);
     const usedTokens = providerUsage.usedTokens;
@@ -152,6 +168,7 @@ export function deriveLatestContextWindowSnapshot(
   }
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
+    if (entry?.item === rollover) break;
     if (!entry || entry.item.type !== "compaction") {
       continue;
     }

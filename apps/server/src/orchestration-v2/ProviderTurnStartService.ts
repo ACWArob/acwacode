@@ -54,7 +54,7 @@ import {
   latestNativeContextUsage,
 } from "@t3tools/provider-core/server/handoffBudget";
 import { deliverContextHandoffs, withInlineContext } from "./ContextHandoffDelivery.ts";
-import { shouldRollOverContext } from "./contextRollover.ts";
+import { buildRolloverHistory, shouldRollOverContext } from "./contextRollover.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -845,6 +845,7 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
+      let contextRolledOver = false;
       const userText = projectComposerContextForProvider({
         text: providerMessage.text,
         records: providerMessage.context?.records ?? [],
@@ -1109,8 +1110,23 @@ export const layer: Layer.Layer<
           return [...retryHandoff, ...noteHandoff];
         },
       );
+      const recoveryHistory = yield* Effect.cached(
+        projectionStore
+          .getTurnStartHistory(input.threadId)
+          .pipe(
+            Effect.map((items) =>
+              items.filter(
+                (item) =>
+                  item.runId === null ||
+                  projection.runs.some(
+                    (source) => source.id === item.runId && source.ordinal < run.ordinal,
+                  ),
+              ),
+            ),
+          ),
+      );
       const prepareRecoveryHandoff = Effect.fn("ProviderTurnStartService.prepareRecoveryHandoff")(
-        function* () {
+        function* (seed?: string) {
           const transferId = yield* idAllocator.allocate.contextTransfer({
             sourceThreadId: projection.thread.id,
             targetThreadId: projection.thread.id,
@@ -1128,16 +1144,21 @@ export const layer: Layer.Layer<
             coveredRunOrdinals: { from: 1, to: Math.max(1, run.ordinal - 1) },
             strategy: "full_thread_summary",
             runs: projection.runs,
-            items: (yield* projectionStore.getTurnStartHistory(input.threadId)).filter(
-              (item) =>
-                item.runId === null ||
-                projection.runs.some(
-                  (source) => source.id === item.runId && source.ordinal < run.ordinal,
-                ),
-            ),
+            items: seed === undefined ? yield* recoveryHistory : [],
             createdAt,
           });
-          return { handoff, transferId, createdAt };
+          return {
+            handoff:
+              seed === undefined
+                ? handoff
+                : {
+                    ...handoff,
+                    summaryText: seed,
+                    history: { coverage: seed, messages: [], omittedItems: 0 },
+                  },
+            transferId,
+            createdAt,
+          };
         },
       );
       const recoveryHandoff = yield* Effect.cached(prepareRecoveryHandoff());
@@ -1379,13 +1400,25 @@ export const layer: Layer.Layer<
                 runtimePolicy: resolvedRuntimePolicy,
               }),
         );
-        const rollover =
-          resumed._tag === "Success" &&
-          !isCompactionCommandMessage(providerMessage) &&
-          !goalCommand &&
-          shouldRollOverContext(resumed.success.contextUsage ?? providerThread.contextUsage);
+        let rollover:
+          | {
+              readonly filePath: string;
+              readonly transcript: string;
+              readonly prepared: Effect.Success<ReturnType<typeof prepareRecoveryHandoff>>;
+            }
+          | undefined;
         if (resumed._tag === "Success") {
           const context = handoffContextForThread(resumed.success);
+          const cwd = resolvedRuntimePolicy.cwd;
+          const shouldRollOver =
+            cwd !== null &&
+            !manualResume &&
+            !isCompactionCommandMessage(providerMessage) &&
+            !goalCommand &&
+            shouldRollOverContext(context.handoffUsage, {
+              sameNativeSession: context.sameNativeThread,
+              nativeCompaction: session.driver === "codex" || session.driver === "claudeAgent",
+            });
           context.budget = yield* Effect.cached(context.budget);
           resumedHandoffContext = context;
           resumedRetryHandoff = yield* prepareRetryHandoff(context);
@@ -1400,10 +1433,31 @@ export const layer: Layer.Layer<
             Effect.as(true),
             Effect.catchTags({ ContextHandoffBudgetError: () => Effect.succeed(false) }),
           );
-          if (fits && !rollover) return resumed.success;
+          if (fits && !shouldRollOver) return resumed.success;
+          if (shouldRollOver) {
+            const filePath = path.join(
+              cwd,
+              ".kotrai",
+              "history",
+              `${encodeURIComponent(projection.thread.id)}-${run.ordinal}.md`,
+            );
+            const messages = (yield* recoveryHistory).flatMap((item) =>
+              item.type === "user_message" || item.type === "assistant_message"
+                ? [
+                    {
+                      role:
+                        item.type === "user_message" ? ("user" as const) : ("assistant" as const),
+                      text: item.text,
+                    },
+                  ]
+                : [],
+            );
+            const { transcript, seed } = buildRolloverHistory(filePath, messages);
+            rollover = { filePath, transcript, prepared: yield* prepareRecoveryHandoff(seed) };
+          }
           const freshThread = { ...resumed.success, nativeThreadRef: null };
           const freshContext = handoffContextForThread(freshThread);
-          const { handoff } = yield* recoveryHandoff;
+          const { handoff } = rollover?.prepared ?? (yield* recoveryHandoff);
           const fitsFresh = yield* deliverContextHandoffs({
             handoffs: withRecoveryHandoff(handoff),
             providerThread: freshThread,
@@ -1449,6 +1503,27 @@ export const layer: Layer.Layer<
           return yield* loadFromProvider(Effect.fail(resumed.failure));
         }
 
+        if (rollover !== undefined) {
+          const { filePath, transcript } = rollover;
+          const temporaryPath = `${filePath}.tmp`;
+          const saved = yield* fileSystem
+            .makeDirectory(path.dirname(filePath), { recursive: true, mode: 0o700 })
+            .pipe(
+              Effect.andThen(
+                fileSystem.writeFileString(temporaryPath, transcript, { mode: 0o600 }),
+              ),
+              Effect.andThen(fileSystem.rename(temporaryPath, filePath)),
+              Effect.as(true),
+              Effect.catch((cause) =>
+                Effect.logWarning("Could not save earlier chat context", { cause }).pipe(
+                  Effect.as(false),
+                ),
+              ),
+            );
+          if (resumed._tag === "Success" && !saved) return resumed.success;
+          if (!(yield* isCurrentAttemptInStatus("starting"))) return undefined;
+        }
+
         yield* Effect.logWarning("Recovering provider context in a fresh native session", {
           driver: session.driver,
           providerThreadId: providerThread.id,
@@ -1484,7 +1559,9 @@ export const layer: Layer.Layer<
           }),
         );
         if (replacement === undefined) return undefined;
-        const { handoff, transferId, createdAt } = yield* recoveryHandoff;
+        const { handoff, transferId, createdAt } = rollover?.prepared ?? (yield* recoveryHandoff);
+        contextRolledOver = rollover !== undefined;
+        if (contextRolledOver) resumedRetryHandoff = [];
         effectiveHandoffs = withRecoveryHandoff(handoff);
         resumeFellBack = true;
         const previousRun = projection.runs.findLast(
@@ -1516,7 +1593,7 @@ export const layer: Layer.Layer<
             placement: "run_start",
           }),
           status: "completed",
-          title: rollover ? "Continued in a fresh session" : "Recovered context",
+          title: rollover ? "Earlier context saved" : "Recovered context",
           startedAt: createdAt,
           completedAt: createdAt,
           updatedAt: createdAt,
@@ -1529,7 +1606,7 @@ export const layer: Layer.Layer<
           fromModelSelections: previousRun === undefined ? [] : [previousRun.modelSelection],
           toModel: run.modelSelection.model,
           strategy: handoff.strategy,
-          summary: handoff.summaryText,
+          summary: rollover?.filePath ?? handoff.summaryText,
         };
         yield* eventSink.write({
           events: [
@@ -1602,7 +1679,7 @@ export const layer: Layer.Layer<
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       const runningProviderThread: OrchestrationV2ProviderThread = {
         ...loadedProviderThread,
-        contextUsage: handoffUsage,
+        contextUsage: contextRolledOver ? { usedTokens: 0 } : handoffUsage,
         id: providerThread.id,
         driver: session.driver,
         providerInstanceId: run.providerInstanceId,

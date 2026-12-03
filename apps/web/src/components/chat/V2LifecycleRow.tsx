@@ -64,6 +64,8 @@ import { formatShortTimestamp } from "../../timestampFormat";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon, providerTextColor } from "./ProviderInstanceIcon";
 import { cn } from "~/lib/utils";
+import { EarlierContextDivider } from "./LongChatNotice";
+import { savedContextPath } from "./longChatNotice.logic";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
@@ -90,6 +92,15 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "handoff") {
+    const filePath = savedContextPath(item);
+    if (filePath !== null) {
+      return (
+        <EarlierContextDivider
+          threadRef={scopeThreadRef(props.environmentId, item.threadId)}
+          filePath={filePath}
+        />
+      );
+    }
     return (
       <EnvironmentHandoffRow
         environmentId={props.environmentId}
