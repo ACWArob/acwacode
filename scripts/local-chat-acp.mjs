@@ -12,6 +12,8 @@ import * as NodeReadline from "node:readline";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 
+import { repoMap } from "./local-repo-map.mjs";
+
 const BASE = (process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1").replace(/\/+$/, "");
 // LM Studio's REST listing (model "type") lives beside the OpenAI-compatible /v1 routes.
 const ROOT = BASE.replace(/\/v1$/, "");
@@ -1413,9 +1415,10 @@ const FAST_AGENT_REPLY_TOKENS = 2000;
 const FAST_AGENT_TASK_CHARS = 8000;
 const AGENT_OUTPUT_CAP = 6000;
 const AGENT_COMMAND_TIMEOUT_MS = 60000;
-const AGENT_TOOLS = ["list_dir", "read_file", "search", "run", "write_file", "final"];
+const AGENT_TOOLS = ["repo_map", "list_dir", "read_file", "search", "run", "write_file", "final"];
 const AGENT_SYSTEM_PROMPT = `You are a local agent working in the user's folder on their Mac.
 Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
+- repo_map {"path": ".", "focus": "words"}: outline of the code, most-used files first, with definitions and line numbers. For anything about code, call it before opening files; focus is optional
 - list_dir {"path": "."}: list a folder
 - read_file {"path": "...", "start_line": 1}: read up to 200 lines of a text file
 - search {"pattern": "...", "path": "."}: find lines containing text (plain text, not regex)
@@ -1484,6 +1487,7 @@ const capOutput = (text) =>
   text.length > AGENT_OUTPUT_CAP ? cutMiddle(text, AGENT_OUTPUT_CAP, saveOutput(text)) : text;
 
 const AGENT_TOOL_INFO = {
+  repo_map: { kind: "search", title: (a) => `Map ${a.path ?? "."}` },
   list_dir: { kind: "read", title: (a) => `List ${a.path ?? "."}` },
   read_file: { kind: "read", title: (a) => `Read ${a.path ?? ""}` },
   search: { kind: "search", title: (a) => `Search "${String(a.pattern ?? "").slice(0, 60)}"` },
@@ -1718,6 +1722,7 @@ export async function runAgentTool(
     resolveInside(cwd, args.path ?? ".") ??
     (tool === "read_file" ? savedOutput(args.path) : undefined);
   if (target === undefined) return "Error: that path is outside the folder.";
+  if (tool === "repo_map") return capOutput(await repoMap(target, { focus: args.focus ?? "" }));
   if (tool === "list_dir") {
     try {
       const entries = NodeFS.readdirSync(target, { withFileTypes: true })

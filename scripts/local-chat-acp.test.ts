@@ -533,6 +533,38 @@ describe("local agent", () => {
   });
 });
 
+describe("repo map", () => {
+  it("outlines code with the most used file first, inside its cap and the folder", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-map-"));
+    const write = (path: string, text: string) => {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, path)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, path), text);
+    };
+    try {
+      write("a/first.js", 'import { shared } from "../z/core.js";\nexport function first() {}\n');
+      write("b/second.py", "from core import shared\n\ndef second():\n    return shared()\n");
+      write("z/core.js", "export function shared() {\n  return 1;\n}\n");
+      write("node_modules/dep/index.js", "export function hidden() {}\n");
+      const map = (args: Record<string, unknown>) =>
+        runAgentTool(dir, "repo_map", args, async () => false);
+
+      const all = await map({});
+      expect(all.split("\n").slice(0, 2)).toEqual(["z/core.js", "  1: export function shared()"]);
+      expect(all).toContain("b/second.py\n  3: def second()");
+      expect(all).not.toContain("hidden");
+      expect((await map({ focus: "second" })).split("\n")[0]).toBe("b/second.py");
+      expect(await map({ path: ".." })).toContain("outside the folder");
+
+      for (let i = 0; i < 300; i += 1) write(`many/file${i}.js`, `export function f${i}() {}\n`);
+      const big = await map({});
+      expect(big.length).toBeLessThanOrEqual(6000);
+      expect(big).toMatch(/\(\d+ more files; /);
+    } finally {
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("token budget", () => {
   const exchange = (name: string, size: number) => [
     { role: "assistant", content: `call ${name}` },
