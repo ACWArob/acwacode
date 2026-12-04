@@ -61,11 +61,15 @@ effectIt.effect("asks the installed local Gemma once and checks the returned tar
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.provideService(
         ConfigProvider.ConfigProvider,
-        ConfigProvider.fromUnknown({ LOCAL_MODEL_URL: "http://127.0.0.1:1111/v1" }),
+        ConfigProvider.fromUnknown({
+          LOCAL_MODEL_URL: "http://127.0.0.1:1111/v1",
+          // Not this Mac's own lease file.
+          LOCAL_MODEL_LEASE: "/nonexistent/deep.json",
+        }),
       ),
     );
     expect(requests).toEqual([
-      "http://127.0.0.1:1111/v1/models",
+      "http://127.0.0.1:1111/api/v0/models",
       "http://127.0.0.1:1111/v1/chat/completions",
     ]);
     expect(result).toEqual([

@@ -51,7 +51,11 @@ const services = Layer.mergeAll(
         Effect.provideService(HttpClient.HttpClient, gemma),
         Effect.provideService(
           ConfigProvider.ConfigProvider,
-          ConfigProvider.fromUnknown({ LOCAL_MODEL_URL: "http://127.0.0.1:1111/v1" }),
+          ConfigProvider.fromUnknown({
+            LOCAL_MODEL_URL: "http://127.0.0.1:1111/v1",
+            // Not this Mac's own lease file.
+            LOCAL_MODEL_LEASE: "/nonexistent/deep.json",
+          }),
         ),
       ),
   }),

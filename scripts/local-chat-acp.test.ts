@@ -78,13 +78,19 @@ interface LocalChatModule {
   readonly parseMemoryPressure: (text: string) => number | undefined;
   readonly loadRefused: (text: string) => boolean;
   readonly judgeDeepFit: (input: {
-    readonly reclaimGiB?: number;
+    readonly swapPercent?: number;
     readonly estimate?: { readonly ok: boolean; readonly output: string };
     readonly freePercent?: number;
     readonly refusedAt?: number;
     readonly now?: number;
     readonly totalGiB?: number;
   }) => { ok: boolean; reason: string };
+  readonly leaseState: (lease: unknown, now?: number) => string;
+  readonly parseSwapPercent: (text: string) => number | undefined;
+  readonly topMemoryUsers: (
+    topOutput: string,
+    psOutput: string,
+  ) => Array<{ name: string; gib: number }>;
   readonly isVisionModel: (listing: unknown, id: string) => boolean;
   readonly stripThinking: (text: string) => string;
   readonly withNoThink: (messages: ReadonlyArray<OpenAiMessage>) => Array<OpenAiMessage>;
@@ -142,6 +148,9 @@ const {
   cleanCliOutput,
   isVisionModel,
   judgeDeepFit,
+  leaseState,
+  parseSwapPercent,
+  topMemoryUsers,
   loadRefused,
   modelList,
   orderSteps,
@@ -169,6 +178,19 @@ const memoryPressureOutput = (freePercent: number) =>
     "Swapouts: 120000",
     `System-wide memory free percentage: ${freePercent}%`,
   ].join("\n");
+const TOP_OUTPUT = `Processes: 600 total
+PID    MEM
+101    7885M+
+102    1900M
+103    1228M
+104    864M
+105    200M`;
+const PS_OUTPUT = `  101 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  102 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper (Renderer).app/Contents/MacOS/Google Chrome Helper (Renderer) --type=renderer
+  103 /Library/Frameworks/Python.framework/Versions/3.11/Resources/Python.app/Contents/MacOS/Python job.py
+  104 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+  105 /Applications/Docker.app/Contents/MacOS/com.docker.backend`;
+const TOP_USERS = "Docker VM 7.7 GB, Chrome 2.7 GB, Python job 1.2 GB";
 const estimateOutput = (gib: number, fits: boolean) =>
   [
     `Model: ${QWEN}`,
@@ -558,15 +580,9 @@ describe("local models", () => {
     });
     expect(judgeDeepFit({ estimate: big, freePercent: 64, totalGiB: 24 })).toEqual({
       ok: false,
-      reason: "memory would drop to 1% free (need 25%); close apps or use the fast model",
+      reason: "memory would drop to 1% free (need 25%)",
     });
     expect(judgeDeepFit({ estimate: small, freePercent: 66, totalGiB: 24 }).ok).toBe(false);
-    // 50% free with the 6.29 GB fast model loaded: unloading it first leaves room for an 8.5 GiB model.
-    const gemma12 = { ok: true, output: estimateOutput(8.5, true) };
-    expect(judgeDeepFit({ estimate: gemma12, freePercent: 50, totalGiB: 24 }).ok).toBe(false);
-    expect(
-      judgeDeepFit({ estimate: gemma12, freePercent: 50, totalGiB: 24, reclaimGiB: 5.86 }).ok,
-    ).toBe(true);
     expect(judgeDeepFit({ estimate: small }).ok).toBe(true);
     expect(judgeDeepFit({}).ok).toBe(true);
     expect(judgeDeepFit({ freePercent: 24 }).ok).toBe(false);
@@ -581,6 +597,50 @@ describe("local models", () => {
     ).toBe(false);
     expect(judgeDeepFit({ refusedAt: 1000, now: 1000 + 4 * 60000 }).ok).toBe(false);
     expect(judgeDeepFit({ refusedAt: 1000, now: 1000 + 6 * 60000 }).ok).toBe(true);
+  });
+
+  it.each([
+    // Measured after the other local model is unloaded, so its memory and swap already count as free.
+    ["fits with swap under the limit", { freePercent: 70, swapPercent: 74 }, ""],
+    [
+      "is blocked while swap would still be over 75%",
+      { freePercent: 70, swapPercent: 96 },
+      "swap is still 96% full with the other local model unloaded (limit 75%)",
+    ],
+    ["fits when swap can't be read", { freePercent: 70 }, ""],
+    [
+      "is blocked when free memory is too low whatever the swap",
+      { freePercent: 40, swapPercent: 10 },
+      "memory would drop to 5% free (need 25%)",
+    ],
+  ])("a swap to a 8.5 GiB model %s", (_name, measured, reason) => {
+    const estimate = { ok: true, output: estimateOutput(8.5, true) };
+    expect(judgeDeepFit({ estimate, totalGiB: 24, ...measured })).toEqual({
+      ok: reason === "",
+      reason,
+    });
+  });
+
+  it("reads swap use, and keeps the deep lease only while deep work is recent", () => {
+    expect(parseSwapPercent("total = 20480.00M  used = 19770.88M  free = 709.12M")).toBeCloseTo(
+      96.5,
+      1,
+    );
+    expect(parseSwapPercent("")).toBeUndefined();
+    expect(leaseState(null)).toBe("none");
+    expect(leaseState({ model: QWEN, swappingAt: 1000 }, 2000)).toBe("swapping");
+    // A swapper that died stops blocking the others.
+    expect(leaseState({ model: QWEN, swappingAt: 1000 }, 1000 + 2 * 60000)).toBe("none");
+    expect(leaseState({ model: QWEN, usedAt: 1000 }, 1000 + 4 * 60000)).toBe("deep");
+    expect(leaseState({ model: QWEN, usedAt: 1000 }, 1000 + 6 * 60000)).toBe("expired");
+  });
+
+  it("names the apps using the most memory", () => {
+    expect(topMemoryUsers(TOP_OUTPUT, PS_OUTPUT)).toMatchObject([
+      { name: "Docker VM" },
+      { name: "Chrome" },
+      { name: "Python job" },
+    ]);
   });
 
   it("knows a vision model from LM Studio's listing and switches off thinking for a retry", () => {
@@ -755,7 +815,13 @@ fs.appendFileSync(path.join(dir, "calls.log"), args.join(" ") + "\\n");
 const loaded = fs.existsSync(state) ? fs.readFileSync(state, "utf8").split("\\n").filter(Boolean) : [];
 const save = (ids) => fs.writeFileSync(state, ids.join("\\n"));
 const mode = fs.readFileSync(path.join(dir, "mode.txt"), "utf8").trim();
-if (args[0] === "ps") process.stdout.write(loaded.join("\\n"));
+if (args[0] === "ps" && args[1] === "--json") {
+  const looks = path.join(dir, "looks.txt");
+  const seen = fs.existsSync(looks) ? Number(fs.readFileSync(looks, "utf8")) : 0;
+  fs.writeFileSync(looks, String(seen + 1));
+  const status = mode === "busy" && seen < 2 ? "generating" : "idle";
+  process.stdout.write(JSON.stringify(loaded.map((id) => ({ identifier: id, status, queued: 0 }))));
+} else if (args[0] === "ps") process.stdout.write(loaded.join("\\n"));
 if (args[0] === "unload") save(loaded.filter((id) => id !== args[1]));
 if (args[0] === "load" && args.includes("--estimate-only")) {
   process.stdout.write(${JSON.stringify(estimateOutput(14.52, true))}.replace("may be loaded", mode === "too-big" ? "will fail to load" : "may be loaded"));
@@ -770,7 +836,20 @@ if (args[0] === "load" && args.includes("--estimate-only")) {
 
 function startAgent(
   env: Record<string, string>,
-  { freePercent = 71, lms }: { freePercent?: number; lms?: "fits" | "too-big" | "refuse" } = {},
+  {
+    freePercent = 71,
+    swapPercent = 10,
+    lms,
+    loaded = [],
+    elicit,
+  }: {
+    freePercent?: number;
+    swapPercent?: number;
+    lms?: "fits" | "too-big" | "refuse" | "busy";
+    loaded?: ReadonlyArray<string>;
+    /** Answers the agent's questions; without it the client says it can't be asked. */
+    elicit?: (message: string, setSwap: (percent: number) => void) => string;
+  } = {},
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-home-"));
   // Fake memory_pressure so the memory guard sees the same Mac on every OS.
@@ -781,18 +860,39 @@ function startAgent(
     `#!/bin/sh\ncat <<'EOF'\n${memoryPressureOutput(freePercent)}\nEOF\n`,
     { mode: 0o755 },
   );
+  const setSwap = (percent: number) =>
+    NodeFS.writeFileSync(
+      NodePath.join(home, "swap.txt"),
+      `total = 1000.00M  used = ${percent * 10}.00M  free = ${1000 - percent * 10}.00M`,
+    );
+  setSwap(swapPercent);
+  NodeFS.writeFileSync(NodePath.join(home, "top.txt"), TOP_OUTPUT);
+  NodeFS.writeFileSync(NodePath.join(home, "ps.txt"), PS_OUTPUT);
+  for (const [name, file] of [
+    ["sysctl", "swap.txt"],
+    ["top", "top.txt"],
+    ["ps", "ps.txt"],
+  ]) {
+    NodeFS.writeFileSync(
+      NodePath.join(bin, name!),
+      `#!/bin/sh\nexec /bin/cat '${NodePath.join(home, file!)}'\n`,
+      { mode: 0o755 },
+    );
+  }
   // Without `lms`, HOME has no ~/.lmstudio, so the agent never runs a real one.
   const lmsDir = NodePath.join(home, ".lmstudio", "bin");
   if (lms) {
     NodeFS.mkdirSync(lmsDir, { recursive: true });
     NodeFS.writeFileSync(NodePath.join(lmsDir, "lms"), FAKE_LMS, { mode: 0o755 });
     NodeFS.writeFileSync(NodePath.join(lmsDir, "mode.txt"), lms);
+    NodeFS.writeFileSync(NodePath.join(lmsDir, "loaded.txt"), loaded.join("\n"));
   }
   const child = NodeChildProcess.spawn(process.execPath, [AGENT], {
     env: {
       PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
       HOME: home,
       LOCAL_TOTAL_GIB: "64",
+      LOCAL_SWAP_POLL_MS: "5",
       ...env,
     },
     stdio: ["pipe", "pipe", "pipe"],
@@ -811,6 +911,11 @@ function startAgent(
       };
       notifications.push(update);
       for (const listener of listeners) listener(update);
+    } else if (message.method === "elicitation/create" && elicit) {
+      const next = elicit(message.params.message, setSwap);
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { action: "accept", content: { next } } })}\n`,
+      );
     } else if (pending.has(message.id)) {
       pending.get(message.id)!(message);
       pending.delete(message.id);
@@ -872,8 +977,15 @@ const thoughts = (notifications: ReadonlyArray<Notification>) =>
     .filter((update) => update.sessionUpdate === "agent_thought_chunk")
     .map((update) => update.text.trim());
 
-async function openSession(agent: ReturnType<typeof startAgent>, modelId: string) {
-  await agent.request("initialize", { protocolVersion: 1 });
+async function openSession(
+  agent: ReturnType<typeof startAgent>,
+  modelId: string,
+  { canAsk = false } = {},
+) {
+  await agent.request("initialize", {
+    protocolVersion: 1,
+    clientCapabilities: canAsk ? { elicitation: { form: {} } } : {},
+  });
   const { result } = await agent.request("session/new", { cwd: "/tmp", mcpServers: [] });
   await agent.request("session/set_model", { sessionId: result.sessionId, modelId });
   return result as { sessionId: string; models: { availableModels: Array<PickerModel> } };
@@ -1033,7 +1145,7 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it("plans with local Qwen, runs every step on Gemma, then checks with Qwen", async () => {
+  it("plans with local Qwen and keeps it loaded for the steps and the check", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url });
@@ -1048,12 +1160,7 @@ describe("local chat agent over stdio", () => {
         sessionId,
         prompt: [{ type: "text", text: "Write a word, then uppercase it" }],
       });
-      expect(model.requests.map((request) => request.model)).toEqual([
-        QWEN,
-        "gemma-4-e4b-it",
-        "gemma-4-e4b-it",
-        QWEN,
-      ]);
+      expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN, QWEN, QWEN]);
       expect(thoughts(agent.notifications)).toEqual([
         "Planning with Qwen (local)…",
         "Step 1/2: Write the word",
@@ -1096,33 +1203,40 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it.each([DEEP, "local-agent"])(
-    "runs a busy %s turn with tools on E4B and shows the notice as a chip",
-    async (mode) => {
-      const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
-      try {
-        await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
-        const { sessionId } = await openSession(agent, mode);
-        for (const text of ["ok do it", "continue"]) {
-          await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
-        }
-        expect(messageText(agent.notifications)).toBe("Done with toolsDone with tools");
-        expect(chips(agent.notifications)).toEqual([DEEP_BUSY, DEEP_BUSY]);
-        expect(model.requests.map((request) => request.model)).toEqual([
-          "gemma-4-e4b-it",
-          "gemma-4-e4b-it",
-        ]);
-      } finally {
-        await model.close();
+  it.each([
+    // The agent falls back by itself; Deep does only when the user picks E4B.
+    ["local-agent", `${DEEP_BUSY} · top: ${TOP_USERS}`],
+    [DEEP, "Ran on Gemma E4B, as you chose"],
+  ])("runs a busy %s turn with tools on E4B and shows the notice as a chip", async (mode, chip) => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent(
+        { LOCAL_MODEL_URL: model.url },
+        { freePercent: 10, elicit: () => "e4b" },
+      );
+      const { sessionId } = await openSession(agent, mode, { canAsk: true });
+      for (const text of ["ok do it", "continue"]) {
+        await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
       }
-    },
-  );
+      expect(messageText(agent.notifications)).toBe("Done with toolsDone with tools");
+      expect(chips(agent.notifications)).toEqual([chip, chip]);
+      expect(model.requests.map((request) => request.model)).toEqual([
+        "gemma-4-e4b-it",
+        "gemma-4-e4b-it",
+      ]);
+    } finally {
+      await model.close();
+    }
+  });
 
   it("keeps a busy image turn on E4B's vision chat", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
-      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
-      const { sessionId } = await openSession(agent, DEEP);
+      await using agent = startAgent(
+        { LOCAL_MODEL_URL: model.url },
+        { freePercent: 10, elicit: () => "e4b" },
+      );
+      const { sessionId } = await openSession(agent, DEEP, { canAsk: true });
       await agent.request("session/prompt", {
         sessionId,
         prompt: [
@@ -1132,7 +1246,7 @@ describe("local chat agent over stdio", () => {
       });
       expect(JSON.stringify(model.requests[0]!.messages)).toContain("data:image/png;base64,AAAA");
       expect(messageText(agent.notifications)).toBe("Hello there");
-      expect(chips(agent.notifications)).toEqual([DEEP_BUSY]);
+      expect(chips(agent.notifications)).toEqual(["Ran on Gemma E4B, as you chose"]);
     } finally {
       await model.close();
     }
@@ -1190,10 +1304,10 @@ describe("local chat agent over stdio", () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "too-big" });
-      const { sessionId } = await openSession(agent, DEEP);
+      const { sessionId } = await openSession(agent, AGENT_MODEL);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
       expect(messageText(agent.notifications)).toBe("Done with tools");
-      expect(chips(agent.notifications)).toEqual([DEEP_BUSY]);
+      expect(chips(agent.notifications)).toEqual([`${DEEP_BUSY} · top: ${TOP_USERS}`]);
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
         `load ${QWEN} --context-length 8192 --estimate-only`,
         "load gemma-4-e4b-it --context-length 16384 --ttl 600 -y",
@@ -1207,17 +1321,83 @@ describe("local chat agent over stdio", () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
       await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "refuse" });
-      const { sessionId } = await openSession(agent, DEEP);
+      const { sessionId } = await openSession(agent, AGENT_MODEL);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(chips(agent.notifications)).toEqual([DEEP_REFUSED]);
+      expect(chips(agent.notifications)).toEqual([`${DEEP_REFUSED} · top: ${TOP_USERS}`]);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
-      expect(chips(agent.notifications)).toEqual([DEEP_REFUSED, DEEP_BUSY]);
+      expect(chips(agent.notifications).at(-1)).toBe(`${DEEP_BUSY} · top: ${TOP_USERS}`);
       expect(messageText(agent.notifications)).toBe("Done with toolsDone with tools");
       expect(agent.lmsCalls().filter((call) => call.startsWith(`load ${QWEN}`))).toHaveLength(2);
       expect(model.requests.map((request) => request.model)).toEqual([
         "gemma-4-e4b-it",
         "gemma-4-e4b-it",
       ]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("swaps E4B out for Qwen only once E4B is idle, then sends small jobs to Qwen", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent(
+        { LOCAL_MODEL_URL: model.url },
+        { lms: "busy", loaded: ["gemma-4-e4b-it"] },
+      );
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      await agent.request("session/set_model", { sessionId, modelId: "gemma-basic" });
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(agent.lmsCalls().filter((call) => call !== "ps" && !call.startsWith("ls"))).toEqual([
+        "ps --json",
+        "ps --json",
+        "ps --json",
+        "unload gemma-4-e4b-it",
+        `load ${QWEN} --context-length 8192 --estimate-only`,
+        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
+      ]);
+      expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("says what holds the memory when Qwen can't fit, and retries it on one tap", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      const asked: Array<string> = [];
+      await using agent = startAgent(
+        { LOCAL_MODEL_URL: model.url },
+        {
+          lms: "fits",
+          swapPercent: 96,
+          elicit: (message, setSwap) => {
+            asked.push(message);
+            setSwap(40);
+            return "retry";
+          },
+        },
+      );
+      const { sessionId } = await openSession(agent, DEEP, { canAsk: true });
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(asked).toEqual([
+        `Deep (local) can't fit right now: swap is still 96% full with the other local model unloaded (limit 75%). Using the most memory: ${TOP_USERS}.`,
+      ]);
+      expect(model.requests.map((request) => request.model)).toEqual([QWEN]);
+      expect(chips(agent.notifications)).toEqual([]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("answers with the reason, not another model, when Qwen can't fit and it can't ask", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { swapPercent: 96 });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(messageText(agent.notifications)).toContain(`${TOP_USERS}. Send "try again"`);
+      expect(model.requests).toEqual([]);
     } finally {
       await model.close();
     }

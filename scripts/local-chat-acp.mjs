@@ -9,6 +9,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
+import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 
 const BASE = (process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1").replace(/\/+$/, "");
@@ -47,6 +48,14 @@ const FAST_TTL_SECONDS = 600;
 // vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
 const DEEP_MIN_FREE_PERCENT = 25;
 const DEEP_REFUSAL_BACKOFF_MS = 5 * 60000;
+const SWAP_MAX_PERCENT = 75;
+// One local chat model at a time across every process that calls LM Studio. This file says a swap is
+// under way, or that deep work was recent; apps/server/src/textGeneration/localGemma.ts reads it too.
+const LEASE = NodePath.join(NodeOS.homedir(), ".kotrai-local", "deep.json");
+const LEASE_BEAT_MS = 30000;
+const SWAP_STALE_MS = 90000;
+const SWAP_POLL_MS = Number(process.env.LOCAL_SWAP_POLL_MS) || 1000;
+const BUSY_WAIT_MS = 120000;
 
 const BASIC = "gemma-basic";
 export const ASSISTED = "gemma-assisted";
@@ -56,6 +65,7 @@ const CHECKER_UNAVAILABLE = "(Checker unavailable, this answer was not verified.
 // Shown as a small chip beside the answer, never as part of the reply.
 export const DEEP_BUSY = "Mac busy · ran on Gemma E4B";
 export const DEEP_REFUSED = "LM Studio refused Qwen · ran on Gemma E4B";
+const DEEP_DECLINED = "Ran on Gemma E4B, as you chose";
 const DEEP_MISSING = "Qwen not installed · ran on Gemma E4B";
 const IMAGE_DESCRIPTION_HEADER = "[Description of the attached image(s), written by Gemma]";
 
@@ -285,29 +295,79 @@ export function parseMemoryPressure(text) {
   return match ? Number(match[1]) : undefined;
 }
 
-/** GiB held by loaded models in `lms ps` output other than `keep` (they get unloaded first). */
-export function loadedGiBExcept(psOutput, keep) {
-  let total = 0;
-  for (const line of String(psOutput).split("\n")) {
-    const id = line.trim().split(/\s+/)[0];
-    const size = /\s(\d+(?:\.\d+)?)\s*GB\b/.exec(line);
-    if (!id || id === keep || !size || /embed/i.test(id)) continue;
-    total += (Number(size[1]) * 1e9) / 2 ** 30;
-  }
-  return total;
+/** Percent of swap in use from `sysctl -n vm.swapusage`, or undefined when unreadable. */
+export function parseSwapPercent(text) {
+  const match = /total = ([\d.]+)M\s+used = ([\d.]+)M/.exec(String(text));
+  return match && Number(match[1]) > 0 ? (Number(match[2]) / Number(match[1])) * 100 : undefined;
 }
+
+/** "swapping" while a swap runs, "deep" while deep work is recent, then "expired"; "none" otherwise. */
+export function leaseState(lease, now = Date.now()) {
+  if (typeof lease?.model !== "string") return "none";
+  if (lease.swappingAt !== undefined)
+    return now - lease.swappingAt < SWAP_STALE_MS ? "swapping" : "none";
+  return now - lease.usedAt < DEEP_TTL_SECONDS * 1000 ? "deep" : "expired";
+}
+
+function appName(command, hasDocker) {
+  if (
+    /com\.apple\.Virtualization|com\.docker\.(?:krun|virtualization|hyperkit)|qemu-system/.test(
+      command,
+    )
+  )
+    return hasDocker ? "Docker VM" : "Virtual machine";
+  if (/\/\.lmstudio\/|\/LM Studio\.app\//.test(command)) return "LM Studio";
+  if (/\/Python\.app\/|^\S*python[\d.]*(?:\s|$)/i.test(command)) return "Python job";
+  const app = /\/([^/]+?)\.app\//.exec(command)?.[1];
+  return app ? app.replace(/^Google /, "") : NodePath.basename(command.split(" ")[0]);
+}
+
+/** The apps holding the most memory, from `top -stats pid,mem` and `ps -axo pid=,command=`. */
+export function topMemoryUsers(topOutput, psOutput, limit = 3) {
+  const commands = new Map(
+    String(psOutput)
+      .split("\n")
+      .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
+      .filter(Boolean)
+      .map((match) => [match[1], match[2]]),
+  );
+  const hasDocker = /docker/i.test(psOutput);
+  const totals = new Map();
+  for (const line of String(topOutput).split("\n")) {
+    const match = /^\s*(\d+)\*?\s+(\d+(?:\.\d+)?)([KMG])/.exec(line);
+    const command = match && commands.get(match[1]);
+    if (!command) continue;
+    const gib = Number(match[2]) / { K: 2 ** 20, M: 2 ** 10, G: 1 }[match[3]];
+    const name = appName(command, hasDocker);
+    totals.set(name, (totals.get(name) ?? 0) + gib);
+  }
+  return [...totals]
+    .map(([name, gib]) => ({ name, gib }))
+    .filter((user) => user.gib >= 0.5)
+    .sort((a, b) => b.gib - a.gib)
+    .slice(0, limit);
+}
+
+export const formatMemoryUsers = (users) =>
+  users.map((user) => `${user.name} ${user.gib.toFixed(1)} GB`).join(", ");
+
+const withUsers = (notice, users) =>
+  users.length === 0 ? notice : `${notice} · top: ${formatMemoryUsers(users)}`;
+
+export const cantFitMessage = ({ reason, top }) =>
+  `Deep (local) can't fit right now: ${reason}.${top.length === 0 ? "" : ` Using the most memory: ${formatMemoryUsers(top)}.`}`;
 
 export const loadRefused = (text) => /insufficient system resources/i.test(String(text));
 
 /**
- * Whether deep may load. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms;
- * `freePercent` is undefined when memory_pressure can't be read. Unknown on both counts is allowed.
+ * Whether deep may load, judged with the other local model already unloaded, so its memory and swap
+ * count as free. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms.
  */
 export function judgeDeepFit({
   estimate,
   freePercent,
+  swapPercent,
   refusedAt,
-  reclaimGiB = 0,
   now = Date.now(),
   totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
 }) {
@@ -319,15 +379,19 @@ export function judgeDeepFit({
     if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
     if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
   }
+  if (swapPercent !== undefined && swapPercent > SWAP_MAX_PERCENT)
+    return {
+      ok: false,
+      reason: `swap is still ${Math.round(swapPercent)}% full with the other local model unloaded (limit ${SWAP_MAX_PERCENT}%)`,
+    };
   if (freePercent === undefined) return { ok: true, reason: "" };
   // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
   const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
-  // The other local model is unloaded before this one loads, so its memory counts as free.
-  const after = Math.round(freePercent + ((reclaimGiB - (needGiB ?? 0)) / totalGiB) * 100);
+  const after = Math.round(freePercent - ((needGiB ?? 0) / totalGiB) * 100);
   if (after < DEEP_MIN_FREE_PERCENT)
     return {
       ok: false,
-      reason: `memory would drop to ${after}% free (need ${DEEP_MIN_FREE_PERCENT}%); close apps or use the fast model`,
+      reason: `memory would drop to ${after}% free (need ${DEEP_MIN_FREE_PERCENT}%)`,
     };
   return { ok: true, reason: "" };
 }
@@ -582,47 +646,233 @@ export function otherChatModels(psOutput, keep) {
   return [...new Set(ids)].filter((id) => id !== keep && !/embed/i.test(id));
 }
 
-async function ensureModel(model, deep = false) {
-  const hasLms = NodeFS.existsSync(LMS);
-  if (hasLms) {
-    if ((await modelsUp(3000)) === undefined) {
-      await execFile(LMS, ["server", "start"], { timeout: 60000 });
-    }
-    const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
-    if (!ps.stdout.includes(model)) {
-      // Gemma and Qwen do not fit in 24 GB together, so only one local model stays loaded.
-      // Only the other chat model goes: `--all` would also drop the embeddings model.
-      for (const other of otherChatModels(ps.stdout, model)) {
-        await execFile(LMS, ["unload", other], { timeout: 60000 });
-      }
-      const args = [
-        "load",
-        model,
-        "--context-length",
-        String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
-        "--ttl",
-        String(deep ? DEEP_TTL_SECONDS : FAST_TTL_SECONDS),
-        "-y",
-      ];
-      const loaded = await execFile(LMS, args, {
-        timeout: deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS,
-      });
-      if (loadRefused(`${loaded.stdout}\n${loaded.stderr}`)) {
-        if (!deep)
-          throw new UserFacingError(`LM Studio refused to load ${model}: not enough memory.`);
-        deepRefusedAt = Date.now();
-        throw new DeepRefusedError(`LM Studio refused to load ${model}`);
-      }
-      if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
-    }
+const readLease = () => {
+  try {
+    return JSON.parse(NodeFS.readFileSync(LEASE, "utf8"));
+  } catch {
+    return undefined;
   }
-  if ((await modelsUp(5000)) === undefined) {
-    throw new UserFacingError(
-      hasLms
-        ? `LM Studio's server isn't answering at ${BASE}. Open LM Studio and start its server, then try again.`
-        : `No local model server at ${BASE}. Install LM Studio, load ${model}, and start its server on that port (or set LOCAL_MODEL_URL).`,
+};
+
+function writeLease(lease) {
+  NodeFS.mkdirSync(NodePath.dirname(LEASE), { recursive: true });
+  NodeFS.writeFileSync(`${LEASE}.${process.pid}`, JSON.stringify(lease));
+  NodeFS.renameSync(`${LEASE}.${process.pid}`, LEASE);
+}
+
+const clearLease = () => NodeFS.rmSync(LEASE, { force: true });
+
+/** Rewrites the lease's timestamp until stopped, so a long job or swap isn't mistaken for a dead one. */
+function keepLease(model, field) {
+  const write = () => writeLease({ model, [field]: Date.now() });
+  write();
+  const timer = setInterval(write, LEASE_BEAT_MS);
+  timer.unref?.();
+  return () => clearInterval(timer);
+}
+
+/** Runs deep work; every caller uses the deep model until it has been idle for its TTL. */
+export async function withDeepLease(model, job) {
+  const stop = keepLease(model, "usedAt");
+  try {
+    return await job();
+  } finally {
+    stop();
+    writeLease({ model, usedAt: Date.now() });
+  }
+}
+
+const pause = (signal) =>
+  NodeTimersPromises.setTimeout(SWAP_POLL_MS, undefined, { signal }).catch(() => {});
+
+async function waitOutSwap(signal) {
+  while (!signal?.aborted && leaseState(readLease()) === "swapping") await pause(signal);
+}
+
+const loadedModels = async () => (await execFile(LMS, ["ps"], { timeout: 30000 })).stdout;
+
+/** True when any of `ids` is mid-request in `lms ps --json` output. */
+function isBusy(psJson, ids) {
+  try {
+    return JSON.parse(psJson).some(
+      (entry) =>
+        ids.includes(entry.identifier ?? entry.modelKey) &&
+        ((entry.status ?? "idle") !== "idle" || entry.queued > 0),
     );
+  } catch {
+    return false;
   }
+}
+
+/** Unloads the other chat models once their current requests finish; false if they never did. */
+async function unloadOthers(ps, keep, signal) {
+  // Only chat models go: `--all` would also drop the embeddings model.
+  const others = otherChatModels(ps, keep);
+  if (others.length === 0) return true;
+  const until = Date.now() + BUSY_WAIT_MS;
+  while (isBusy((await execFile(LMS, ["ps", "--json"], { timeout: 30000 })).stdout, others)) {
+    if (signal?.aborted || Date.now() >= until) return false;
+    await pause(signal);
+  }
+  for (const other of others) await execFile(LMS, ["unload", other], { timeout: 60000 });
+  return true;
+}
+
+async function startServer() {
+  if ((await modelsUp(3000)) === undefined) {
+    await execFile(LMS, ["server", "start"], { timeout: 60000 });
+  }
+}
+
+async function loadModel(model, deep) {
+  const loaded = await execFile(
+    LMS,
+    [
+      "load",
+      model,
+      "--context-length",
+      String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
+      "--ttl",
+      String(deep ? DEEP_TTL_SECONDS : FAST_TTL_SECONDS),
+      "-y",
+    ],
+    { timeout: deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS },
+  );
+  if (loadRefused(`${loaded.stdout}\n${loaded.stderr}`)) {
+    if (!deep) throw new UserFacingError(`LM Studio refused to load ${model}: not enough memory.`);
+    deepRefusedAt = Date.now();
+    throw new DeepRefusedError(`LM Studio refused to load ${model}`);
+  }
+  if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
+}
+
+async function requireServer(model) {
+  if ((await modelsUp(5000)) !== undefined) return;
+  throw new UserFacingError(
+    NodeFS.existsSync(LMS)
+      ? `LM Studio's server isn't answering at ${BASE}. Open LM Studio and start its server, then try again.`
+      : `No local model server at ${BASE}. Install LM Studio, load ${model}, and start its server on that port (or set LOCAL_MODEL_URL).`,
+  );
+}
+
+async function memoryUsers() {
+  const [top, ps] = await Promise.all([
+    execFile("top", ["-l", "1", "-o", "mem", "-n", "40", "-stats", "pid,mem"], { timeout: 20000 }),
+    execFile("ps", ["-axo", "pid=,command="], { timeout: 10000 }),
+  ]);
+  return topMemoryUsers(top.stdout, ps.stdout);
+}
+
+async function measureDeepFit(deepId) {
+  const [estimate, pressure, swap] = await Promise.all([
+    NodeFS.existsSync(LMS)
+      ? execFile(
+          LMS,
+          ["load", deepId, "--context-length", String(DEEP_CONTEXT_LENGTH), "--estimate-only"],
+          { timeout: 30000 },
+        )
+      : undefined,
+    execFile("memory_pressure", [], { timeout: 10000 }),
+    execFile("sysctl", ["-n", "vm.swapusage"], { timeout: 10000 }),
+  ]);
+  return judgeDeepFit({
+    estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
+    freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
+    swapPercent: swap.ok ? parseSwapPercent(swap.stdout) : undefined,
+  });
+}
+
+/**
+ * Makes the deep model the loaded one: lets the other model finish, unloads it, then measures.
+ * LM Studio's estimate counts whatever is still loaded, so measuring first always said no.
+ * `retry` skips the pause after a refused load. Returns { ok } or { ok: false, reason, refused, top }.
+ */
+export async function swapToDeep(deepId, { signal, retry = false } = {}) {
+  const hasLms = NodeFS.existsSync(LMS);
+  await waitOutSwap(signal);
+  const ps = hasLms ? await loadedModels() : "";
+  if (ps.includes(deepId)) {
+    writeLease({ model: deepId, usedAt: Date.now() });
+    return { ok: true };
+  }
+  const cantFit = async (reason, refused = false) => ({
+    ok: false,
+    reason,
+    refused,
+    top: await memoryUsers(),
+  });
+  const backoff = judgeDeepFit({ refusedAt: retry ? undefined : deepRefusedAt });
+  if (!backoff.ok) return cantFit(backoff.reason);
+  const stop = keepLease(deepId, "swappingAt");
+  let loaded = false;
+  try {
+    if (hasLms) {
+      await startServer();
+      if (!(await unloadOthers(ps, deepId, signal)))
+        return await cantFit("the other local model stayed busy for 2 minutes");
+    }
+    const verdict = await measureDeepFit(deepId);
+    if (!verdict.ok) {
+      log(`deep model skipped: ${verdict.reason}`);
+      return await cantFit(verdict.reason);
+    }
+    if (hasLms) await loadModel(deepId, true);
+    loaded = true;
+    return { ok: true };
+  } catch (error) {
+    if (!(error instanceof DeepRefusedError)) throw error;
+    return await cantFit("LM Studio refused to load it: not enough memory", true);
+  } finally {
+    stop();
+    if (loaded) writeLease({ model: deepId, usedAt: Date.now() });
+    else clearLease();
+  }
+}
+
+/** True once deep work has been over for its TTL, so the next small job swaps back. */
+export const deepIdle = () => leaseState(readLease()) === "expired";
+
+/** The loaded deep model that small jobs should use for now, or undefined. */
+export async function sharedDeepModel({ image = false, signal } = {}) {
+  await waitOutSwap(signal);
+  const lease = readLease();
+  if (leaseState(lease) !== "deep") return undefined;
+  if (NodeFS.existsSync(LMS) && !(await loadedModels()).includes(lease.model)) return undefined;
+  if (image && !(await deepIsVision(lease.model))) return undefined;
+  return lease.model;
+}
+
+/**
+ * Loads `model` and returns the id to call. While deep work is recent that is the deep model, so the
+ * two never sit in memory together; `exact` swaps back for a caller that needs this very model.
+ * Checked before every request: LM Studio's just-in-time reload would use its own context length.
+ */
+export async function ensureModel(
+  model,
+  { deep = false, exact = false, image = false, signal } = {},
+) {
+  if (deep) {
+    const swap = await swapToDeep(model, { signal });
+    if (!swap.ok) throw new DeepRefusedError(swap.reason);
+  } else {
+    if (!exact) {
+      const shared = await sharedDeepModel({ image, signal });
+      if (shared !== undefined) return shared;
+    }
+    await waitOutSwap(signal);
+    if (NodeFS.existsSync(LMS)) {
+      await startServer();
+      const ps = await loadedModels();
+      if (!ps.includes(model)) {
+        if (!(await unloadOthers(ps, model, signal)))
+          throw new UserFacingError("The other local model is still busy. Try again in a minute.");
+        clearLease();
+        await loadModel(model, false);
+      }
+    }
+  }
+  await requireServer(model);
+  return model;
 }
 
 /** Streams one chat completion; calls onText per delta and returns the full text. */
@@ -745,37 +995,6 @@ async function findDeepModel(available) {
   }
   deepLookup = { at: Date.now(), id };
   return id;
-}
-
-/** True when the deep model is already loaded or LM Studio and macOS say it fits. */
-async function deepFits(deepId) {
-  const hasLms = NodeFS.existsSync(LMS);
-  let reclaimGiB = 0;
-  if (hasLms) {
-    const ps = await execFile(LMS, ["ps"], { timeout: 30000 });
-    if (ps.stdout.includes(deepId)) return true;
-    reclaimGiB = loadedGiBExcept(ps.stdout, deepId);
-  }
-  let verdict = judgeDeepFit({ refusedAt: deepRefusedAt });
-  if (verdict.ok) {
-    const [estimate, pressure] = await Promise.all([
-      hasLms
-        ? execFile(
-            LMS,
-            ["load", deepId, "--context-length", String(DEEP_CONTEXT_LENGTH), "--estimate-only"],
-            { timeout: 30000 },
-          )
-        : undefined,
-      execFile("memory_pressure", [], { timeout: 10000 }),
-    ]);
-    verdict = judgeDeepFit({
-      estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
-      freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
-      reclaimGiB,
-    });
-  }
-  if (!verdict.ok) log(`deep model skipped: ${verdict.reason}`);
-  return verdict.ok;
 }
 
 let visionLookup;
@@ -1406,10 +1625,12 @@ function runAgent() {
     process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
   const pending = new Map();
   let nextRequestId = 0;
-  const requestClient = (method, params) =>
+  let canAsk = false;
+  const requestClient = (method, params, signal) =>
     new Promise((resolve) => {
       const id = `local-agent-${(nextRequestId += 1)}`;
       pending.set(id, resolve);
+      signal?.addEventListener("abort", () => resolve(undefined), { once: true });
       send({ id, method, params });
     });
   const update = (sessionId, sessionUpdate, text) =>
@@ -1431,8 +1652,26 @@ function runAgent() {
     return { currentModelId: mode, availableModels: modelList(available, deepId) };
   };
 
-  const answerWith = async (sessionId, model, signal, history, deep = false, vision = false) => {
-    await ensureModel(model, deep);
+  const answerWith = async (sessionId, wanted, signal, turns, deep = false, vision = false) => {
+    const image = turns.some((entry) => (entry.images?.length ?? 0) > 0);
+    const model = await ensureModel(wanted, {
+      deep,
+      exact: wanted !== LOCAL_MODEL,
+      image,
+      signal,
+    });
+    let history = turns;
+    if (model !== wanted) {
+      // A small job while deep is loaded runs there, inside deep's smaller context.
+      deep = true;
+      vision = await deepIsVision(model);
+      history = vision
+        ? turns.map((entry) => ({
+            ...entry,
+            content: capText(entry.content, DEEP_LAST_TURN_CHARS),
+          }))
+        : toTextOnlyHistory(turns, "");
+    }
     const messages = deep
       ? buildChatMessages(vision ? DEEP_VISION_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT, history, {
           budget: DEEP_INPUT_TOKEN_BUDGET,
@@ -1472,21 +1711,68 @@ function runAgent() {
       return answerWith(sessionId, LOCAL_MODEL, signal, history);
     };
     if (deepId === undefined) return fallback(DEEP_MISSING);
-    if (!(await deepFits(deepId))) return fallback(DEEP_BUSY);
+    const next = await swapOrAsk(sessionId, deepId, signal);
+    if (next === "stop") return "";
+    if (next === "e4b") return fallback(DEEP_DECLINED);
     try {
-      if (turn.images.length > 0 && (await deepIsVision(deepId))) {
-        const lastTurnCapped = history.map((entry, index) =>
-          index === history.length - 1
-            ? { ...entry, content: capText(entry.content, DEEP_LAST_TURN_CHARS) }
-            : entry,
-        );
-        return await answerWith(sessionId, deepId, signal, lastTurnCapped, true, true);
-      }
-      return await answerDeepTextOnly(sessionId, deepId, signal, turn, history);
+      return await withDeepLease(deepId, async () => {
+        if (turn.images.length > 0 && (await deepIsVision(deepId))) {
+          const lastTurnCapped = history.map((entry, index) =>
+            index === history.length - 1
+              ? { ...entry, content: capText(entry.content, DEEP_LAST_TURN_CHARS) }
+              : entry,
+          );
+          return answerWith(sessionId, deepId, signal, lastTurnCapped, true, true);
+        }
+        return answerDeepTextOnly(sessionId, deepId, signal, turn, history);
+      });
     } catch (error) {
       if (error instanceof DeepRefusedError) return fallback(DEEP_REFUSED);
       throw error;
     }
+  };
+
+  /** Swaps to deep; when it can't fit, says why and lets the user retry. "deep", "e4b" or "stop". */
+  const swapOrAsk = async (sessionId, deepId, signal) => {
+    let swap = await swapToDeep(deepId, { signal });
+    while (!swap.ok && !signal.aborted) {
+      const message = cantFitMessage(swap);
+      if (!canAsk) {
+        update(sessionId, "agent_message_chunk", `${message} Send "try again" to retry.`);
+        return "stop";
+      }
+      const reply = await requestClient(
+        "elicitation/create",
+        {
+          sessionId,
+          mode: "form",
+          message,
+          requestedSchema: {
+            type: "object",
+            properties: {
+              next: {
+                type: "string",
+                title: "Deep can't fit",
+                oneOf: [
+                  { const: "retry", title: "Try again" },
+                  { const: "e4b", title: "Answer with Gemma E4B" },
+                ],
+              },
+            },
+            required: ["next"],
+          },
+        },
+        signal,
+      );
+      const next = reply?.action === "accept" ? reply.content?.next : undefined;
+      if (next === "e4b") return "e4b";
+      if (next !== "retry") {
+        update(sessionId, "agent_message_chunk", message);
+        return "stop";
+      }
+      swap = await swapToDeep(deepId, { signal, retry: true });
+    }
+    return swap.ok && !signal.aborted ? "deep" : "stop";
   };
 
   const answerDeepTextOnly = async (sessionId, deepId, signal, turn, history) => {
@@ -1497,7 +1783,7 @@ function runAgent() {
         "agent_thought_chunk",
         "Qwen reads text only, so Gemma is describing the image first.\n",
       );
-      await ensureModel(LOCAL_MODEL);
+      await ensureModel(LOCAL_MODEL, { exact: true, signal });
       description = (
         await streamCompletion({
           model: LOCAL_MODEL,
@@ -1520,38 +1806,41 @@ function runAgent() {
   };
 
   /** Local Qwen as planner/checker when it is installed, wanted and fits in memory. */
-  const localReasonerId = async (progress) => {
+  const localReasonerId = async (progress, signal) => {
     const choice = (process.env.ASSIST_REASONER ?? "auto").toLowerCase();
     if (process.env.ASSIST_REASONER_CMD || (choice !== "auto" && choice !== "local")) {
       return undefined;
     }
     const deepId = await findDeepModel();
     if (deepId === undefined) return undefined;
-    if (await deepFits(deepId)) return deepId;
-    progress("Mac too busy for Qwen, using the hosted planner.");
+    const swap = await swapToDeep(deepId, { signal });
+    if (swap.ok) return deepId;
+    progress(withUsers("Mac too busy for Qwen, using the hosted planner.", swap.top));
     return undefined;
   };
 
   const askLocal = async (deepId, prompt, signal, onText) => {
     let streamed = false;
     try {
-      await ensureModel(deepId, true);
-      const text = await streamCompletion({
-        model: deepId,
-        messages: [
-          { role: "system", content: REASONER_SYSTEM_PROMPT },
-          { role: "user", content: prompt },
-        ],
-        maxTokens: DEEP_MAX_TOKENS,
-        timeoutMs: DEEP_COMPLETION_TIMEOUT_MS,
-        signal,
-        onText:
-          onText &&
-          ((chunk) => {
-            streamed = true;
-            onText(chunk);
-          }),
-      });
+      await ensureModel(deepId, { deep: true, signal });
+      const text = await withDeepLease(deepId, () =>
+        streamCompletion({
+          model: deepId,
+          messages: [
+            { role: "system", content: REASONER_SYSTEM_PROMPT },
+            { role: "user", content: prompt },
+          ],
+          maxTokens: DEEP_MAX_TOKENS,
+          timeoutMs: DEEP_COMPLETION_TIMEOUT_MS,
+          signal,
+          onText:
+            onText &&
+            ((chunk) => {
+              streamed = true;
+              onText(chunk);
+            }),
+        }),
+      );
       const answer = stripThinking(text);
       return answer.length > 0 ? answer : undefined;
     } catch (error) {
@@ -1565,7 +1854,7 @@ function runAgent() {
     const progress = (line) => update(sessionId, "agent_thought_chunk", `${line}\n`);
     const history = [...session.history, { role: "user", ...turn }];
     // Swapping Gemma and Qwen costs 10-20 s each way, so Qwen plans, Gemma runs every step, Qwen checks.
-    let deepId = await localReasonerId(progress);
+    let deepId = await localReasonerId(progress, signal);
     progress(deepId ? "Planning with Qwen (local)…" : "Planning…");
     const planPrompt = buildPlanPrompt({
       request: turn.content,
@@ -1588,14 +1877,14 @@ function runAgent() {
       progress("Simple enough for Gemma alone.");
       return answerBasic(sessionId, session, signal, history);
     }
-    await ensureModel(LOCAL_MODEL);
+    const stepModel = await ensureModel(LOCAL_MODEL, { image: turn.images.length > 0, signal });
     const outputs = new Map();
     for (const [index, step] of plan.steps.entries()) {
       progress(
         `Step ${index + 1}/${plan.steps.length}: ${step.instruction.replace(/\s+/g, " ").slice(0, 80)}`,
       );
       const output = await streamCompletion({
-        model: LOCAL_MODEL,
+        model: stepModel,
         messages: buildStepMessages({ step, outputs, request: turn.content, images: turn.images }),
         maxTokens: STEP_MAX_TOKENS,
         signal,
@@ -1649,22 +1938,17 @@ function runAgent() {
   /** The local agent on the fast model, for when the deep one can't load. */
   const answerOnE4B = async (sessionId, session, signal, turn, notice) => {
     showNotice(sessionId, notice);
-    await ensureModel(LOCAL_MODEL);
-    return runTools(sessionId, session, signal, turn, LOCAL_MODEL, false);
+    const model = await ensureModel(LOCAL_MODEL, { signal });
+    return runTools(sessionId, session, signal, turn, model, model !== LOCAL_MODEL);
   };
 
   const answerAgent = async (sessionId, session, signal, turn) => {
     const deepId = await findDeepModel();
     const fallback = (notice) => answerOnE4B(sessionId, session, signal, turn, notice);
     if (deepId === undefined) return fallback(DEEP_MISSING);
-    if (!(await deepFits(deepId))) return fallback(DEEP_BUSY);
-    try {
-      await ensureModel(deepId, true);
-    } catch (error) {
-      if (error instanceof DeepRefusedError) return fallback(DEEP_REFUSED);
-      throw error;
-    }
-    return runTools(sessionId, session, signal, turn, deepId, true);
+    const swap = await swapToDeep(deepId, { signal });
+    if (!swap.ok) return fallback(withUsers(swap.refused ? DEEP_REFUSED : DEEP_BUSY, swap.top));
+    return withDeepLease(deepId, () => runTools(sessionId, session, signal, turn, deepId, true));
   };
 
   const runTools = async (sessionId, session, signal, turn, model, deep) => {
@@ -1690,8 +1974,8 @@ function runAgent() {
       complete: (messages) =>
         completeAgentStep(model, messages, signal, maxTokens).catch(async (error) => {
           if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
-          await ensureModel(model, deep);
-          return completeAgentStep(model, messages, signal, maxTokens);
+          const again = await ensureModel(model, { deep, signal });
+          return completeAgentStep(again, messages, signal, maxTokens);
         }),
       onToolCall: (id, tool, args) =>
         send({
@@ -1778,6 +2062,7 @@ function runAgent() {
     const params = message.params ?? {};
     switch (message.method) {
       case "initialize":
+        canAsk = params.clientCapabilities?.elicitation?.form !== undefined;
         return {
           protocolVersion: 1,
           agentCapabilities: {
