@@ -1633,6 +1633,25 @@ function isAllowedCommand(command, workspace, runnable = new Set()) {
   });
 }
 
+// A marker keeps anything the login profile prints out of the command that gets run.
+const RTK_MARK = "__kotrai_rtk__";
+const RTK_REWRITE = `command -v rtk >/dev/null 2>&1 || exit 1\necho ${RTK_MARK}\nrtk rewrite "$1"`;
+
+/**
+ * `command` as rtk would run it, for shorter output; unchanged when rtk isn't on the shell's PATH
+ * or has nothing for it. `rtk rewrite` exits 0 or 3 with a rewrite (3 means "ask first", and the
+ * agent's own approval has already run), 1 with none and 2 for a command it denies.
+ */
+async function throughRtk(shell, command, cwd) {
+  const result = await execFile(shell, ["-lc", RTK_REWRITE, "rtk", command], {
+    cwd,
+    timeout: 10000,
+  });
+  if (!result.ok && result.error?.code !== 3) return command;
+  const rewritten = result.stdout.split(`${RTK_MARK}\n`)[1]?.trim();
+  return rewritten || command;
+}
+
 /** A saved full tool output, the one thing readable outside the folder. */
 const savedOutput = (path) =>
   NodePath.isAbsolute(String(path ?? "")) ? resolveInside(outputDir(), path) : undefined;
@@ -1682,7 +1701,9 @@ export async function runAgentTool(
       return `Error: no Keychain item "${SECRET_SERVICE_PREFIX}${secrets.missing}". The user can add it with: security add-generic-password -s ${SECRET_SERVICE_PREFIX}${secrets.missing} -a kotrai -w`;
     // A login shell, so Homebrew and the user's PATH are there as in their own terminal.
     const shell = NodeFS.existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/sh";
-    const result = await execFile(shell, ["-lc", secrets.filled], {
+    // rtk keeps a history of what it runs, so a command holding a secret stays away from it.
+    const line = usesSecrets ? secrets.filled : await throughRtk(shell, command, cwd);
+    const result = await execFile(shell, ["-lc", line], {
       cwd,
       timeout: AGENT_COMMAND_TIMEOUT_MS,
     });

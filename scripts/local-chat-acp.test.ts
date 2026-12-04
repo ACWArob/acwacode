@@ -533,6 +533,58 @@ describe("local agent", () => {
   });
 });
 
+describe("rtk", () => {
+  // Rewrites git commands, as the real one does with exit 3, and has nothing for the rest.
+  const FAKE_RTK = `#!/bin/sh
+if [ "$1" = rewrite ]; then
+  case "$2" in git*) echo "rtk $2"; exit 3 ;; *) exit 1 ;; esac
+fi
+echo "short: $*"
+exit 7
+`;
+
+  it.each([
+    [
+      "through rtk when it has a shorter form, keeping the exit code",
+      true,
+      "git status",
+      "exit 7\nshort: git status\n",
+    ],
+    ["as written when rtk has nothing for it", true, "echo raw", "exit 0\nraw\n"],
+    [
+      "as written, secret and all, when it holds one",
+      true,
+      "echo git {{secret:k}}",
+      "exit 0\ngit [secret]\n",
+    ],
+    ["as written when rtk isn't installed", false, "echo git", "exit 0\ngit\n"],
+  ])("runs a command %s", async (_name, installed, command, output) => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-rtk-"));
+    try {
+      NodeFS.writeFileSync(NodePath.join(home, "rtk"), FAKE_RTK, { mode: 0o755 });
+      // The command runs in a login shell, so the fake goes on PATH from its profile.
+      for (const profile of [".profile", ".zprofile"])
+        NodeFS.writeFileSync(
+          NodePath.join(home, profile),
+          `echo profile noise\n${installed ? `export PATH="${home}:$PATH"` : ""}\n`,
+        );
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("ZDOTDIR", home);
+      const shown = await runAgentTool(
+        home,
+        "run",
+        { command },
+        async () => true,
+        async () => "hunter2",
+      );
+      expect(shown.replace("profile noise\n", "")).toBe(output);
+    } finally {
+      vi.unstubAllEnvs();
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("repo map", () => {
   it("outlines code with the most used file first, inside its cap and the folder", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-map-"));
