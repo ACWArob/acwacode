@@ -208,10 +208,13 @@ run on fast, and the answer says so. Agents send reading, summarizing and extrac
 helper first and check its answers, so Claude and Codex don't pay to read long logs, files and pages.
 
 1. Install [LM Studio](https://lmstudio.ai) and download the models: a small vision model such as
-   `mlx-community/gemma-4-e4b-it-4bit` (about 5 GB) for fast, and optionally Qwen 3.8 27B for deep.
-   A model loads when a job arrives and unloads after 10 idle minutes.
-2. Copy [`kotrai-local-mcp.mjs`](./agent-setup/kotrai-local-mcp.mjs) somewhere stable and
-   register it: `claude mcp add -s user local-gemma -- node /path/to/kotrai-local-mcp.mjs`, and
+   `mlx-community/gemma-4-e4b-it-4bit` (about 5 GB) for fast, and optionally Gemma 4 12B or Qwen
+   3.8 27B for deep. A model loads when a job arrives. Fast unloads after 10 idle minutes and deep
+   after 5; a switch waits for the current request to finish.
+2. Copy [`kotrai-local-mcp.mjs`](./agent-setup/kotrai-local-mcp.mjs),
+   [`local-chat-acp.mjs`](../../scripts/local-chat-acp.mjs) and
+   [`local-repo-map.mjs`](../../scripts/local-repo-map.mjs) into one stable folder, and register
+   the first: `claude mcp add -s user local-gemma -- node /path/to/kotrai-local-mcp.mjs`, and
    for Codex add an `[mcp_servers.local-gemma]` entry with `tool_timeout_sec = 300`.
 3. Add the "Local helper" rules from [CLAUDE-full-force.md](./agent-setup/CLAUDE-full-force.md)
    to your agents' instruction files.
@@ -227,9 +230,11 @@ LM Studio's server isn't on port 1111.
 You can also pick a local model in the model picker and chat with it directly. It runs on your
 Mac and has no tools: it can't read your project, run commands or browse. Fast reads screenshots
 and attached text files; deep reads text only. The server starts and the model loads when you send
-the first message, with a 16k context, and the conversation is trimmed to fit.
+the first message, with up to 32k of context (less when memory is short), and older turns are
+summarized when the conversation outgrows it.
 
-1. Copy [`local-chat-acp.mjs`](../../scripts/local-chat-acp.mjs) somewhere stable.
+1. Copy [`local-chat-acp.mjs`](../../scripts/local-chat-acp.mjs) and
+   [`local-repo-map.mjs`](../../scripts/local-repo-map.mjs) into one stable folder.
 2. In **Settings → Providers → Add provider**, select **Show more**, then **Local ACP command**.
 3. Enter the full path to `node` (`which node`) as the executable, the script's path as the only
    argument, and a name such as "Local chat". Add `LOCAL_MODEL_URL` or `LOCAL_MODEL` under
@@ -239,7 +244,8 @@ Pick **Local agent (tools)** in its model menu to have the deep local model work
 folder. It reads, searches and writes files there, moves files, runs git (including pull and push)
 and the project's test and build scripts without asking. It asks before anything else: deleting
 files, installing packages, force-pushing, running its own scripts, or touching paths outside the
-folder. It handles short, concrete jobs best; leave long multi-step work to a bigger agent.
+folder. It handles short, concrete jobs best; leave long multi-step work to a bigger agent. With
+[rtk](https://github.com/rtk-ai/rtk) installed, its commands run through it to save context.
 
 To let it use a password or token without seeing it, save it in your Keychain with a `kotrai-`
 name, for example `security add-generic-password -s kotrai-github -a kotrai -w`, and tell it to
@@ -265,8 +271,8 @@ The picker then offers:
   installed (daily limits, and it may keep what you send), otherwise a little Claude Haiku through
   `claude`. With neither, it answers with Gemma alone and says so. Set `ASSIST_REASONER` to
   `opencode` or `claude` to use only one, and `ASSIST_OPENCODE_MODEL` to pick the OpenCode model.
-- **Qwen 3.8 (deep, local)** appears only when Qwen is installed. When the Mac is too busy for it,
-  Gemma E4B takes the turn with the local agent's tools.
+- **Deep (local)** appears only when a deep model is installed. When it can't fit in memory, the
+  chat says what is using it and offers to try again or answer with Gemma E4B.
 
 Other models loaded in LM Studio also appear, as basic chat.
 

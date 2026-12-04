@@ -10,6 +10,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+// One swap routine for both local helpers; install the two files side by side.
+import {
+  cantFitMessage,
+  deepIdle,
+  ensureModel,
+  sharedDeepModel,
+  swapToDeep,
+  withDeepLease,
+} from "./local-chat-acp.mjs";
 
 const BASE = process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1";
 const LMS = `${NodeOS.homedir()}/.lmstudio/bin/lms`;
@@ -24,9 +33,6 @@ const MODELS = {
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
 const DEEP_PATTERNS = [/gemma-4-12b/i, /qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
-// vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
-const MIN_FREE_PERCENT = 25;
-const REFUSAL_BACKOFF_MS = 5 * 60000;
 const VISION_TTL_MS = 60000;
 // Small, mechanical jobs where Gemma's speed wins and deep reasoning adds nothing.
 const QUICK_KINDS = new Set(["extract", "classify", "summarize"]);
@@ -139,72 +145,6 @@ const run = (cmd, args, timeout = 120000) =>
     ),
   );
 
-const runFull = (cmd, args, timeout = 120000) =>
-  new Promise((ok) =>
-    NodeChildProcess.execFile(cmd, args, { timeout }, (err, stdout, stderr) =>
-      ok({ ok: !err, output: `${stdout ?? ""}\n${stderr ?? ""}` }),
-    ),
-  );
-
-/** `lms load <id> --estimate-only`: "Estimated Total Memory: 20.97 GiB", plus "will fail to load" when refused. */
-export function parseLoadEstimate(out) {
-  const total = /Estimated Total Memory:\s*([\d.]+)\s*GiB/i.exec(out)?.[1];
-  return {
-    fits: !/will fail to load/i.test(out),
-    totalGiB: total === undefined ? undefined : Number(total),
-  };
-}
-
-/** Free percentage from `memory_pressure`, or undefined when the line is missing. */
-export function parseMemoryPressure(out) {
-  const match = /System-wide memory free percentage:\s*(\d+)%/.exec(out);
-  return match ? Number(match[1]) : undefined;
-}
-
-/** GiB held by loaded models in `lms ps` output other than `keep` (they get unloaded first). */
-export function loadedGiBExcept(psOutput, keep) {
-  let total = 0;
-  for (const line of String(psOutput).split("\n")) {
-    const id = line.trim().split(/\s+/)[0];
-    const size = /\s(\d+(?:\.\d+)?)\s*GB\b/.exec(line);
-    if (!id || id === keep || !size || /embed/i.test(id)) continue;
-    total += (Number(size[1]) * 1e9) / 2 ** 30;
-  }
-  return total;
-}
-
-export const loadRefused = (out) => /insufficient system resources/i.test(out);
-
-/** estimate: { ok, output } of the estimate run; freePercent: undefined when memory_pressure was unreadable. */
-export function judgeDeepFit({
-  estimate,
-  freePercent,
-  refusedAt,
-  reclaimGiB = 0,
-  now = Date.now(),
-  totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
-}) {
-  if (refusedAt !== undefined && now - refusedAt < REFUSAL_BACKOFF_MS)
-    return { ok: false, reason: "LM Studio refused to load it in the last 5 min" };
-  if (estimate) {
-    const { fits, totalGiB } = parseLoadEstimate(estimate.output);
-    const need = totalGiB === undefined ? "" : ` (needs ~${totalGiB} GiB)`;
-    if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
-    if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
-  }
-  if (freePercent === undefined) return { ok: true, reason: "" };
-  // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
-  const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
-  // The other local model is unloaded before this one loads, so its memory counts as free.
-  const after = Math.round(freePercent + ((reclaimGiB - (needGiB ?? 0)) / totalGiB) * 100);
-  if (after < MIN_FREE_PERCENT)
-    return {
-      ok: false,
-      reason: `memory would drop to ${after}% free (need ${MIN_FREE_PERCENT}%); close apps or use the fast model`,
-    };
-  return { ok: true, reason: "" };
-}
-
 /** True when LM Studio's /api/v0/models lists `id` with type "vlm" (accepts images). */
 export const isVisionModel = (listing, id) =>
   (listing?.data ?? []).some((entry) => entry?.id === id && entry?.type === "vlm");
@@ -271,7 +211,6 @@ async function findDeepId() {
   return deepIdCache;
 }
 
-let deepRefusedAt; // when LM Studio last refused a real deep load for lack of memory
 let visionCache = null; // { id, at, vision }
 
 async function deepIsVision(deepId) {
@@ -287,54 +226,12 @@ async function deepIsVision(deepId) {
   return vision;
 }
 
-async function checkDeepFit(deepId) {
-  const refused = judgeDeepFit({ refusedAt: deepRefusedAt });
-  if (!refused.ok) return refused;
-  const [estimate, pressure, ps] = await Promise.all([
-    runFull(
-      LMS,
-      ["load", deepId, "--context-length", String(MODELS.deep.context), "--estimate-only"],
-      30000,
-    ),
-    runFull("memory_pressure", [], 10000),
-    run(LMS, ["ps"]),
-  ]);
-  return judgeDeepFit({
-    estimate,
-    freePercent: pressure.ok ? parseMemoryPressure(pressure.output) : undefined,
-    reclaimGiB: loadedGiBExcept(ps, deepId),
-  });
-}
-
-class LoadRefusedError extends Error {}
-
 async function ensureServer() {
   const up = await fetch(`${BASE}/models`).then(
     (r) => r.ok,
     () => false,
   );
   if (!up) await run(LMS, ["server", "start"]);
-}
-
-// Never both loaded: the other model is unloaded before this one loads.
-async function ensureModel(target, other) {
-  const ps = await run(LMS, ["ps"]);
-  if (ps.includes(target.id)) return;
-  if (other && ps.includes(other)) await run(LMS, ["unload", other]);
-  const loaded = await runFull(
-    LMS,
-    [
-      "load",
-      target.id,
-      "--context-length",
-      String(target.context),
-      "--ttl",
-      String(target.ttl),
-      "-y",
-    ],
-    300000,
-  );
-  if (loadRefused(loaded.output)) throw new LoadRefusedError("insufficient system resources");
 }
 
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
@@ -415,44 +312,61 @@ async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
   );
 }
 
-// Picks the model, loads it (unloading the other), and runs the job. A failed deep run retries on fast.
+// Picks the model, swaps to it if needed, and runs the job. A failed deep run retries on fast.
 async function routeAndAsk(args, job) {
   const text = args.image ? "" : await readFiles(args.files ?? []);
   await ensureServer();
   const deepId = await findDeepId();
-  const ps = await run(LMS, ["ps"]);
   const wantsImage = Boolean(args.image) || args.kind === "vision";
-  const facts = {
-    kind: args.kind,
-    image: args.image,
-    model: args.model,
-    inputChars: text.length,
-    deepId,
-    deepLoaded: Boolean(deepId) && ps.includes(deepId),
-    deepVision: Boolean(deepId) && wantsImage && (await deepIsVision(deepId)),
-  };
-  let choice = chooseModel(facts);
-  if (choice.check) choice = chooseModel({ ...facts, fit: await checkDeepFit(deepId) });
+  // While deep work is recent even small jobs stay there: the two models are never both loaded.
+  const shared = deepId ? await sharedDeepModel({ image: wantsImage }) : undefined;
+  const loaded = Boolean(deepId) && (await run(LMS, ["ps"])).includes(deepId);
+  const small = QUICK_KINDS.has(args.kind) && text.length <= QUICK_MAX_CHARS;
+  const wantsDeep = args.model === "deep" || (args.model !== "fast" && !small);
+  let choice = shared
+    ? { key: "deep", note: "" }
+    : chooseModel({
+        kind: args.kind,
+        image: args.image,
+        model: args.model,
+        inputChars: text.length,
+        deepId,
+        deepLoaded: loaded && !deepIdle(),
+        deepVision: Boolean(deepId) && wantsImage && (await deepIsVision(deepId)),
+      });
+  if (choice.key === "deep" && !shared) {
+    const swap = await swapToDeep(deepId, { retry: args.model === "deep" });
+    if (!swap.ok) {
+      // Asked for by name: say why and let the caller try again, instead of quietly using another.
+      if (args.model === "deep") {
+        job.model = "deep";
+        job.modelId = deepId;
+        job.note = "deep could not load, nothing ran";
+        return `${cantFitMessage(swap)} Call local_ask again with model "deep" to try again, or "fast".`;
+      }
+      choice = { key: "fast", note: `deep skipped: ${cantFitMessage(swap)}` };
+    }
+  }
   const fast = { ...MODELS.fast, key: "fast", id: FAST_ID };
+  const deep = { ...MODELS.deep, key: "deep", id: deepId };
   job.note = choice.note;
+  let failed = false;
   if (choice.key === "deep") {
-    const deep = { ...MODELS.deep, key: "deep", id: deepId };
     job.model = "deep";
     job.modelId = deepId;
     try {
-      await ensureModel(deep, FAST_ID);
-      return await localAsk(deep, args, text);
+      const ask = () => localAsk(deep, args, text);
+      return await (wantsDeep ? withDeepLease(deepId, ask) : ask());
     } catch (err) {
-      if (err instanceof LoadRefusedError) {
-        deepRefusedAt = Date.now();
-        job.note = "LM Studio refused deep (insufficient system resources), ran on fast";
-      } else job.note = `deep failed (${err.message}), ran on fast`;
+      failed = true;
+      job.note = `deep failed (${err.message}), ran on fast`;
     }
   }
-  job.model = "fast";
-  job.modelId = FAST_ID;
-  await ensureModel(fast, deepId);
-  return localAsk(fast, args, text);
+  const id = await ensureModel(FAST_ID, { exact: failed, image: wantsImage });
+  const cfg = id === FAST_ID ? fast : deep;
+  job.model = cfg.key;
+  job.modelId = id;
+  return localAsk(cfg, args, text);
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
