@@ -12,6 +12,7 @@ import { useComposerDraftStore } from "~/composerDraftStore";
 import { useFolderTerminalStore } from "~/folderTerminalStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import "~/index.css";
 import {
   answerRpc,
   ENVIRONMENT_ID,
