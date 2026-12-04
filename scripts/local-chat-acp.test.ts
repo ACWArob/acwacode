@@ -707,7 +707,10 @@ const DEFAULT_MODELS = ["gemma-4-e4b-it", "nomic-embed", "qwen3-4b"];
 
 async function startFakeModel(
   models = DEFAULT_MODELS,
-  { vision = [] as ReadonlyArray<string> } = {},
+  {
+    vision = [] as ReadonlyArray<string>,
+    loadedContext = {} as Readonly<Record<string, number>>,
+  } = {},
 ): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   const server = NodeHttp.createServer((req, res) => {
@@ -716,6 +719,17 @@ async function startFakeModel(
       res.end(
         JSON.stringify({
           data: models.map((id) => ({ id, type: vision.includes(id) ? "vlm" : "llm" })),
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && req.url === "/api/v1/models") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({
+          models: Object.entries(loadedContext).map(([id, context]) => ({
+            loaded_instances: [{ id, config: { context_length: context } }],
+          })),
         }),
       );
       return;
@@ -824,13 +838,28 @@ if (args[0] === "ps" && args[1] === "--json") {
 } else if (args[0] === "ps") process.stdout.write(loaded.join("\\n"));
 if (args[0] === "unload") save(loaded.filter((id) => id !== args[1]));
 if (args[0] === "load" && args.includes("--estimate-only")) {
-  process.stdout.write(${JSON.stringify(estimateOutput(14.52, true))}.replace("may be loaded", mode === "too-big" ? "will fail to load" : "may be loaded"));
+  process.stdout.write(${JSON.stringify(estimateOutput(14.52, true))}.replace("may be loaded", mode === "too-big" || (mode === "tight" && args.includes("32768")) ? "will fail to load" : "may be loaded"));
 } else if (args[0] === "load") {
   if (mode === "refuse" && /qwen/i.test(args[1])) {
     process.stderr.write("Error: Model loading was stopped due to insufficient system resources.");
     process.exit(1);
   }
   save([...loaded, args[1]]);
+}
+`;
+
+// A fake SDK beside the fake `lms`: logs the load it was asked for, or rejects a setting.
+const fakeSdk = (lmsDir: string, rejects: boolean) => `
+import * as fs from "node:fs";
+export class LMStudioClient {
+  llm = {
+    load: async (model, { ttl, config }) => {
+      fs.appendFileSync(${JSON.stringify(NodePath.join(lmsDir, "calls.log"))}, "sdk " + model + " " + ttl + " " + JSON.stringify(config) + "\\n");
+      if (${rejects}) throw new Error("Unrecognized key(s) in object: 'maxParallelPredictions'");
+      fs.appendFileSync(${JSON.stringify(NodePath.join(lmsDir, "loaded.txt"))}, "\\n" + model);
+    },
+  };
+  async [Symbol.asyncDispose]() {}
 }
 `;
 
@@ -841,11 +870,13 @@ function startAgent(
     swapPercent = 10,
     lms,
     loaded = [],
+    sdk,
     elicit,
   }: {
     freePercent?: number;
     swapPercent?: number;
-    lms?: "fits" | "too-big" | "refuse" | "busy";
+    lms?: "fits" | "too-big" | "tight" | "refuse" | "busy";
+    sdk?: "takes" | "rejects";
     loaded?: ReadonlyArray<string>;
     /** Answers the agent's questions; without it the client says it can't be asked. */
     elicit?: (message: string, setSwap: (percent: number) => void) => string;
@@ -887,12 +918,15 @@ function startAgent(
     NodeFS.writeFileSync(NodePath.join(lmsDir, "mode.txt"), lms);
     NodeFS.writeFileSync(NodePath.join(lmsDir, "loaded.txt"), loaded.join("\n"));
   }
+  const sdkPath = NodePath.join(home, "sdk.mjs");
+  if (sdk) NodeFS.writeFileSync(sdkPath, fakeSdk(lmsDir, sdk === "rejects"));
   const child = NodeChildProcess.spawn(process.execPath, [AGENT], {
     env: {
       PATH: `${bin}${NodePath.delimiter}${process.env.PATH ?? ""}`,
       HOME: home,
       LOCAL_TOTAL_GIB: "64",
       LOCAL_SWAP_POLL_MS: "5",
+      ...(sdk ? { LOCAL_LMSTUDIO_SDK: sdkPath } : {}),
       ...env,
     },
     stdio: ["pipe", "pipe", "pipe"],
@@ -1285,7 +1319,7 @@ describe("local chat agent over stdio", () => {
         prompt: [{ type: "text", text: "THINKLONG puzzle" }],
       });
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
-        `load ${QWEN} --context-length 8192 --estimate-only`,
+        `load ${QWEN} --context-length 32768 --parallel 1 --estimate-only`,
         `load ${QWEN} --context-length 8192 --ttl 300 -y`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
@@ -1309,7 +1343,11 @@ describe("local chat agent over stdio", () => {
       expect(messageText(agent.notifications)).toBe("Done with tools");
       expect(chips(agent.notifications)).toEqual([`${DEEP_BUSY} · top: ${TOP_USERS}`]);
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
-        `load ${QWEN} --context-length 8192 --estimate-only`,
+        ...[32768, 24576, 16384].map(
+          (context) => `load ${QWEN} --context-length ${context} --parallel 1 --estimate-only`,
+        ),
+        "load gemma-4-e4b-it --context-length 32768 --parallel 1 --estimate-only",
+        "load gemma-4-e4b-it --context-length 16384 --parallel 1 --estimate-only",
         "load gemma-4-e4b-it --context-length 16384 --ttl 600 -y",
       ]);
     } finally {
@@ -1353,10 +1391,63 @@ describe("local chat agent over stdio", () => {
         "ps --json",
         "ps --json",
         "unload gemma-4-e4b-it",
-        `load ${QWEN} --context-length 8192 --estimate-only`,
+        `load ${QWEN} --context-length 32768 --parallel 1 --estimate-only`,
         `load ${QWEN} --context-length 8192 --ttl 300 -y`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
+    } finally {
+      await model.close();
+    }
+  });
+
+  const settings = (context: number) =>
+    `{"contextLength":${context},"flashAttention":true,"llamaKCacheQuantizationType":"q8_0","llamaVCacheQuantizationType":"q8_0","maxParallelPredictions":1}`;
+  const estimate = (context: number) =>
+    `load ${QWEN} --context-length ${context} --parallel 1 --estimate-only`;
+
+  it.each([
+    [
+      "through the SDK, at the largest context that fits",
+      "takes",
+      [estimate(32768), estimate(24576), `sdk ${QWEN} 300 ${settings(24576)}`],
+    ],
+    [
+      "the old way when the SDK rejects a setting",
+      "rejects",
+      [
+        estimate(32768),
+        estimate(24576),
+        `sdk ${QWEN} 300 ${settings(24576)}`,
+        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
+      ],
+    ],
+  ] as const)("loads the deep model %s", async (_name, sdk, loads) => {
+    const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
+    try {
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { lms: "tight", sdk });
+      const { sessionId } = await openSession(agent, DEEP);
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(agent.lmsCalls().filter((call) => /^(load|sdk) /.test(call))).toEqual(loads);
+    } finally {
+      await model.close();
+    }
+  });
+
+  it("reloads a model that LM Studio loaded with too little context", async () => {
+    const model = await startFakeModel(["gemma-4-e4b-it"], {
+      loadedContext: { "gemma-4-e4b-it": 8192 },
+    });
+    try {
+      await using agent = startAgent(
+        { LOCAL_MODEL_URL: model.url },
+        { lms: "fits", sdk: "takes", loaded: ["gemma-4-e4b-it"] },
+      );
+      const { sessionId } = await openSession(agent, "gemma-basic");
+      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      expect(agent.lmsCalls().filter((call) => /^(unload|sdk) /.test(call))).toEqual([
+        "unload gemma-4-e4b-it",
+        `sdk gemma-4-e4b-it 600 ${settings(32768)}`,
+      ]);
     } finally {
       await model.close();
     }

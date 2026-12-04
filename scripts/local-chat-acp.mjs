@@ -34,6 +34,21 @@ const DESCRIBE_MAX_TOKENS = 700;
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
 const DEEP_MODEL_PATTERNS = [/gemma-4-12b/i, /qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 const DEEP_CONTEXT_LENGTH = 8192;
+// Context lengths for the SDK load, largest first; the memory guard picks. The `lms load` fallback
+// has no KV cache flags, so it keeps the two smaller lengths above.
+const FAST_CONTEXTS = [32768, 16384];
+const DEEP_CONTEXTS = [32768, 24576, 16384];
+// LM Studio's REST load rejects the KV cache fields; the SDK it ships with its plugins takes them.
+const SDK_PATHS = process.env.LOCAL_LMSTUDIO_SDK
+  ? [process.env.LOCAL_LMSTUDIO_SDK]
+  : ["rag-v1", "js-code-sandbox"].map((plugin) =>
+      NodePath.join(
+        NodeOS.homedir(),
+        ".lmstudio/extensions/plugins/lmstudio",
+        plugin,
+        "node_modules/@lmstudio/sdk/dist/index.mjs",
+      ),
+    );
 // Input + output must stay under the 8k context; token estimates are rough (chars / 4).
 const DEEP_INPUT_TOKEN_BUDGET = 4500;
 const DEEP_LAST_TURN_CHARS = 14000;
@@ -724,7 +739,57 @@ async function startServer() {
   }
 }
 
-async function loadModel(model, deep) {
+/** The load settings only the SDK can set all of. */
+export const loadConfig = (contextLength) => ({
+  contextLength,
+  flashAttention: true,
+  llamaKCacheQuantizationType: "q8_0",
+  llamaVCacheQuantizationType: "q8_0",
+  maxParallelPredictions: 1,
+});
+
+/** False when the SDK is missing or turns the load down for anything but memory. */
+async function sdkLoad(model, { context, ttl, timeoutMs }) {
+  const path = SDK_PATHS.find((candidate) => NodeFS.existsSync(candidate));
+  if (path === undefined) return false;
+  let client;
+  try {
+    const { LMStudioClient } = await import(NodeURL.pathToFileURL(path).href);
+    // stdout carries the agent protocol, so the SDK must not log there.
+    client = new LMStudioClient({
+      baseUrl: ROOT.replace(/^http/, "ws"),
+      logger: { info: log, warn: log, error: log, debug: () => {} },
+    });
+    await client.llm.load(model, {
+      identifier: model,
+      ttl,
+      config: loadConfig(context),
+      signal: AbortSignal.timeout(timeoutMs),
+      verbose: false,
+    });
+    return true;
+  } catch (error) {
+    if (loadRefused(error?.message)) throw error;
+    log(`SDK load failed, using lms load: ${String(error?.message).slice(0, 300)}`);
+    return false;
+  } finally {
+    await client?.[Symbol.asyncDispose]?.().catch(() => {});
+  }
+}
+
+async function loadModel(model, deep, context) {
+  const ttl = deep ? DEEP_TTL_SECONDS : FAST_TTL_SECONDS;
+  const timeoutMs = deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS;
+  const refused = () => {
+    if (!deep) throw new UserFacingError(`LM Studio refused to load ${model}: not enough memory.`);
+    deepRefusedAt = Date.now();
+    throw new DeepRefusedError(`LM Studio refused to load ${model}`);
+  };
+  try {
+    if (await sdkLoad(model, { context, ttl, timeoutMs })) return;
+  } catch {
+    refused();
+  }
   const loaded = await execFile(
     LMS,
     [
@@ -733,18 +798,28 @@ async function loadModel(model, deep) {
       "--context-length",
       String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
       "--ttl",
-      String(deep ? DEEP_TTL_SECONDS : FAST_TTL_SECONDS),
+      String(ttl),
       "-y",
     ],
-    { timeout: deep ? DEEP_LOAD_TIMEOUT_MS : LOAD_TIMEOUT_MS },
+    { timeout: timeoutMs },
   );
-  if (loadRefused(`${loaded.stdout}\n${loaded.stderr}`)) {
-    if (!deep) throw new UserFacingError(`LM Studio refused to load ${model}: not enough memory.`);
-    deepRefusedAt = Date.now();
-    throw new DeepRefusedError(`LM Studio refused to load ${model}`);
-  }
+  if (loadRefused(`${loaded.stdout}\n${loaded.stderr}`)) refused();
   if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
 }
+
+/** The context `model` is loaded with, from LM Studio's `/api/v1/models`; undefined when unknown. */
+export function loadedContext(listing, model) {
+  const instances = (listing?.models ?? []).flatMap((entry) => entry?.loaded_instances ?? []);
+  return instances.find((instance) => String(instance?.id).includes(model))?.config?.context_length;
+}
+
+const fetchLoadedContext = (model) =>
+  fetch(`${ROOT}/api/v1/models`, { signal: AbortSignal.timeout(5000) })
+    .then((response) => (response.ok ? response.json() : undefined))
+    .then(
+      (listing) => loadedContext(listing, model),
+      () => undefined,
+    );
 
 async function requireServer(model) {
   if ((await modelsUp(5000)) !== undefined) return;
@@ -763,23 +838,37 @@ async function memoryUsers() {
   return topMemoryUsers(top.stdout, ps.stdout);
 }
 
-async function measureDeepFit(deepId) {
-  const [estimate, pressure, swap] = await Promise.all([
-    NodeFS.existsSync(LMS)
-      ? execFile(
-          LMS,
-          ["load", deepId, "--context-length", String(DEEP_CONTEXT_LENGTH), "--estimate-only"],
-          { timeout: 30000 },
-        )
-      : undefined,
+/** The memory guard's verdict for the first of `contexts` that fits, with that `context`. */
+async function measureFit(model, contexts) {
+  const [pressure, swap] = await Promise.all([
     execFile("memory_pressure", [], { timeout: 10000 }),
     execFile("sysctl", ["-n", "vm.swapusage"], { timeout: 10000 }),
   ]);
-  return judgeDeepFit({
-    estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
-    freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
-    swapPercent: swap.ok ? parseSwapPercent(swap.stdout) : undefined,
-  });
+  let verdict;
+  for (const context of contexts) {
+    const estimate = NodeFS.existsSync(LMS)
+      ? await execFile(
+          LMS,
+          [
+            "load",
+            model,
+            "--context-length",
+            String(context),
+            "--parallel",
+            "1",
+            "--estimate-only",
+          ],
+          { timeout: 30000 },
+        )
+      : undefined;
+    verdict = judgeDeepFit({
+      estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
+      freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
+      swapPercent: swap.ok ? parseSwapPercent(swap.stdout) : undefined,
+    });
+    if (verdict.ok) return { ...verdict, context };
+  }
+  return verdict;
 }
 
 /**
@@ -811,12 +900,12 @@ export async function swapToDeep(deepId, { signal, retry = false } = {}) {
       if (!(await unloadOthers(ps, deepId, signal)))
         return await cantFit("the other local model stayed busy for 2 minutes");
     }
-    const verdict = await measureDeepFit(deepId);
+    const verdict = await measureFit(deepId, DEEP_CONTEXTS);
     if (!verdict.ok) {
       log(`deep model skipped: ${verdict.reason}`);
       return await cantFit(verdict.reason);
     }
-    if (hasLms) await loadModel(deepId, true);
+    if (hasLms) await loadModel(deepId, true, verdict.context);
     loaded = true;
     return { ok: true };
   } catch (error) {
@@ -863,11 +952,18 @@ export async function ensureModel(
     if (NodeFS.existsSync(LMS)) {
       await startServer();
       const ps = await loadedModels();
-      if (!ps.includes(model)) {
-        if (!(await unloadOthers(ps, model, signal)))
+      const present = ps.includes(model);
+      // LM Studio's just-in-time load can leave it with less context than any load here would.
+      const short = present && (await fetchLoadedContext(model)) < CONTEXT_LENGTH;
+      if (!present || short) {
+        if (await unloadOthers(ps, short ? undefined : model, signal)) {
+          clearLease();
+          // The smallest length is what loads when even that fails the guard, as before.
+          const fit = await measureFit(model, FAST_CONTEXTS);
+          await loadModel(model, false, fit.context ?? FAST_CONTEXTS.at(-1));
+        } else if (!present) {
           throw new UserFacingError("The other local model is still busy. Try again in a minute.");
-        clearLease();
-        await loadModel(model, false);
+        }
       }
     }
   }
