@@ -11,7 +11,11 @@ import {
 } from "./devinAcp.ts";
 import { extractDroidElicitationForm } from "./droidAcp.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
-import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
+import {
+  extractOpenCodeElicitationForm,
+  isOpenCodeAgent,
+  readOpenCodeConfigModels,
+} from "./opencodeAcp.ts";
 import {
   copilotClientCapabilitiesMeta,
   extractCopilotSubagentUpdate,
@@ -194,13 +198,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   const isOmp =
     options.settings.source === "local" &&
     /^omp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? "");
-  const isOpenCode =
-    registryAgentId === "opencode" ||
-    registryAgentId === "opencode-v2" ||
-    (options.settings.source === "local" &&
-      /^opencode(?:-v2)?(\.exe|\.cmd)?$/i.test(
-        options.settings.commandPath.split(/[\\/]/).pop() ?? "",
-      ));
+  const isOpenCode = isOpenCodeAgent(options.settings);
   // Local installs launch the `copilot` binary directly with no registry id.
   const isCopilot =
     registryAgentId === "github-copilot-cli" ||
@@ -319,9 +317,18 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
               }
             : {}),
           onSessionConfigurationUpdate: (configOptions, modeState, modelState) =>
-            runtimeCoordinator.publishLiveConfiguration(
-              options.instanceId,
-              normalizeAcpRegistryLiveConfiguration(configOptions, modeState, modelState),
+            (isOpenCode ? readOpenCodeConfigModels(options.environment) : Effect.succeed([])).pipe(
+              Effect.flatMap((pinnedModelIds) =>
+                runtimeCoordinator.publishLiveConfiguration(
+                  options.instanceId,
+                  normalizeAcpRegistryLiveConfiguration(
+                    configOptions,
+                    modeState,
+                    modelState,
+                    pinnedModelIds,
+                  ),
+                ),
+              ),
             ),
           onUrlElicitation: ({ elicitationId, url, message }) => {
             const normalizedUrl = normalizeAcpRegistryWebUrl(url);

@@ -35,6 +35,7 @@ import {
   flattenSelectChoices,
 } from "@t3tools/provider-acp/server/sessionConfig";
 import * as AcpRegistryRuntimeCoordinator from "./AcpRegistryRuntimeCoordinator.ts";
+import { isOpenCodeAgent, readOpenCodeConfigModels } from "./opencodeAcp.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 
 const MAX_AUTH_METHODS = 32;
@@ -109,10 +110,15 @@ function normalizedModel(id: string, candidate: AcpRegistryProbeModel): AcpRegis
 function normalizeModels(
   candidates: ReadonlyArray<AcpRegistryProbeModel>,
   currentModelId: string | null,
+  pinnedModelIds: ReadonlyArray<string>,
 ): ReadonlyArray<AcpRegistryProbeModel> {
   const seen = new Set<string>();
   const models: Array<AcpRegistryProbeModel> = [];
-  for (const candidate of candidates) {
+  // Pinned models lead, so the cap never drops them.
+  const pinned = pinnedModelIds.flatMap((id) =>
+    candidates.filter((candidate) => candidate.id === id),
+  );
+  for (const candidate of [...pinned, ...candidates]) {
     if (models.length === MAX_MODELS) break;
     const id = boundedOpaqueValue(candidate.id, MAX_ID_LENGTH);
     if (id === undefined || seen.has(id)) continue;
@@ -214,6 +220,7 @@ export function normalizeAcpRegistryLiveConfiguration(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
   modeState?: Parameters<typeof acpProviderOptionDescriptors>[0]["modeState"],
   modelState?: EffectAcpSchema.SessionModelState | null,
+  pinnedModelIds: ReadonlyArray<string> = [],
 ): AcpRegistryLiveConfiguration {
   const modelOption = findModelConfigOption(configOptions);
   const currentModelId =
@@ -235,7 +242,7 @@ export function normalizeAcpRegistryLiveConfiguration(
       ? null
       : (boundedOpaqueValue(currentModelId, MAX_ID_LENGTH) ?? null);
   const effortOption = configOptions.find((option) => option.category === "thought_level");
-  const models = normalizeModels(candidates, boundedCurrentModelId).map((model) => {
+  const models = normalizeModels(candidates, boundedCurrentModelId, pinnedModelIds).map((model) => {
     const reasoningEffort = advertisedReasoningEffort(
       effortOption,
       modelState?.availableModels.find((info) => info.modelId === model.id)?._meta,
@@ -404,6 +411,9 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const random = yield* SecureRandom.SecureRandom;
     const pty = yield* Effect.serviceOption(PtyAdapter.PtyAdapter);
+    const pinnedModelIds = isOpenCodeAgent(input.settings)
+      ? yield* readOpenCodeConfigModels(input.environment)
+      : [];
 
     const result = yield* Effect.gen(function* () {
       // Resolution may install packages; bound it by the probe deadline.
@@ -545,6 +555,7 @@ export const probeAcpRegistryConfiguration = Effect.fn("AcpRegistryProbe.probeCo
         (yield* Ref.get(configOptionsRef)) ?? (yield* runtime.getConfigOptions),
         (yield* runtime.getModeState) ?? parseSessionModeState(started.sessionSetupResult),
         started.sessionSetupResult.models,
+        pinnedModelIds,
       );
 
       return {

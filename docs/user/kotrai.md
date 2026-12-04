@@ -191,6 +191,9 @@ To use more open models (DeepSeek, Kimi, Qwen, GLM, MiniMax) with one paid key:
    run `opencode auth login` in a server terminal and choose OpenRouter.
 4. Pick an OpenCode model from the `@` menu.
 
+Models named in your `~/.config/opencode/opencode.json` sit at the top of OpenCode's model list,
+Nemotron and DeepSeek first.
+
 OpenRouter bills these models to your OpenRouter account, not to a subscription.
 
 ## Local models

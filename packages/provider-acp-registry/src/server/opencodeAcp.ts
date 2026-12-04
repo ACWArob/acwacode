@@ -1,7 +1,76 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Reads the user's small config file without adding a service to every caller.
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@t3tools/contracts";
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import { fromLenientJson } from "@t3tools/shared/schemaJson";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+
+import type { AcpRegistrySettings } from "../settings.ts";
+
+export function isOpenCodeAgent(settings: AcpRegistrySettings): boolean {
+  return settings.source === "local"
+    ? /^opencode(?:-v2)?(\.exe|\.cmd)?$/i.test(settings.commandPath.split(/[\\/]/).pop() ?? "")
+    : settings.agentId === "opencode" || settings.agentId === "opencode-v2";
+}
+
+const decodeConfig = Schema.decodeUnknownOption(
+  fromLenientJson(
+    Schema.Struct({
+      model: Schema.optional(Schema.String),
+      small_model: Schema.optional(Schema.String),
+      provider: Schema.optional(
+        Schema.Record(
+          Schema.String,
+          Schema.Struct({
+            models: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+          }),
+        ),
+      ),
+    }),
+  ),
+);
+
+const PINNED_FIRST = [/nemotron/i, /deepseek/i];
+const pinRank = (id: string) => {
+  const rank = PINNED_FIRST.findIndex((pattern) => pattern.test(id));
+  return rank < 0 ? PINNED_FIRST.length : rank;
+};
+
+/**
+ * Every model the user's OpenCode config files name, Nemotron then DeepSeek first. OpenCode
+ * advertises hundreds of models, so these go to the top of the picker.
+ */
+export const readOpenCodeConfigModels = Effect.fn("AcpRegistryDriver.readOpenCodeConfigModels")(
+  function* (environment: NodeJS.ProcessEnv) {
+    const configHome =
+      environment.XDG_CONFIG_HOME || NodePath.join(environment.HOME || NodeOS.homedir(), ".config");
+    const files = [
+      environment.OPENCODE_CONFIG,
+      NodePath.join(configHome, "opencode", "opencode.json"),
+      NodePath.join(configHome, "opencode", "opencode.jsonc"),
+    ].filter((file) => file !== undefined && file !== "");
+    const texts = yield* Effect.promise(() =>
+      Promise.all(files.map((file) => NodeFSP.readFile(file!, "utf8").catch(() => undefined))),
+    );
+    const models = texts.flatMap((text) => {
+      if (text === undefined) return [];
+      const config = Option.getOrUndefined(decodeConfig(text));
+      if (config === undefined) return [];
+      return [
+        ...Object.entries(config.provider ?? {}).flatMap(([provider, { models }]) =>
+          Object.keys(models ?? {}).map((model) => `${provider}/${model}`),
+        ),
+        ...[config.model, config.small_model].filter((model) => model !== undefined),
+      ];
+    });
+    return [...new Set(models)].sort((a, b) => pinRank(a) - pinRank(b));
+  },
+);
 
 const isForm = Schema.is(
   Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) }),
