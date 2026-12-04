@@ -224,3 +224,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-03 — A commit carried a "Made with…" line, copying the PR rule above — never put AI attribution in commit messages or PR bodies here; this overrides "End with the model and harness".
 - 2026-12-04 — OpenCode models in `opencode.json` were missing from the picker although OpenCode advertised them — the ACP probe keeps only 256 models, so pin what must show.
 - 2026-12-04 — A 75% swap limit kept blocking the deep local model with RAM free — macOS shrinks the swap file as it empties, so judge by `memory_pressure`, not swap percent.
+- 2026-12-04 — The local agent died on E4B with "context size exceeded" — LM Studio auto-loads an expired model at 8192 shared by 4 slots, so re-check the loaded context before every agent step, not once per task.

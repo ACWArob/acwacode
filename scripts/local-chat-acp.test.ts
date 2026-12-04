@@ -46,6 +46,7 @@ interface AgentRun {
   ) => Promise<string>;
   readonly approve: (id: string, tool: string, args: Record<string, unknown>) => Promise<boolean>;
   readonly onToolResult?: (id: string, ok: boolean, output: string) => void;
+  readonly context?: () => Promise<number>;
 }
 interface LocalChatModule {
   readonly AGENT: string;
@@ -54,6 +55,7 @@ interface LocalChatModule {
     messages: ReadonlyArray<{ role: string; content: string }>,
     budget: number,
     pinned?: number,
+    options?: { readonly recent?: number; readonly note?: string },
   ) => Array<{ role: string; content: string }>;
   readonly estimateRequestTokens: (
     messages: ReadonlyArray<{ role: string; content: string }>,
@@ -669,6 +671,87 @@ describe("token budget", () => {
     expect(estimateRequestTokens(fitted)).toBeLessThanOrEqual(1000);
   });
 
+  it("cuts a long task before a shorter new result", () => {
+    const long = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "t ".repeat(8000) },
+      ...exchange("new", 2000),
+    ];
+    const fitted = fitMessages(long, 3000, 2, { recent: 3 });
+    expect(fitted.at(-1)).toEqual(long.at(-1));
+    expect(estimateRequestTokens(fitted)).toBeLessThanOrEqual(3000);
+  });
+
+  it("still shrinks a text whose saved-output marker is longer than what a cut would save", () => {
+    const marker = `[... 2 lines cut, full output at ${"p".repeat(290)} ...]`;
+    const long = [...request.slice(0, 2), { role: "assistant", content: "call" }];
+    long.push({ role: "user", content: `${marker}${"x".repeat(320)}` });
+    expect(fitMessages(long, 20, 2).at(-1)!.content.length).toBeLessThanOrEqual(600);
+  });
+
+  it("reports what happened when the model can't be readied again part way", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    let steps = 0;
+    const answer = await runLocalAgent({
+      cwd: dir,
+      task: "tidy up",
+      context: async () => {
+        if (steps > 0) throw new Error("memory would drop to 9% free (need 25%)");
+        return 32768;
+      },
+      complete: async () => {
+        steps += 1;
+        return '{"tool":"write_file","args":{"path":"a.txt","content":"hi"}}';
+      },
+      approve: async () => true,
+    });
+    expect(answer).toBe(
+      'Stopped part way, after 1 step: memory would drop to 9% free (need 25%). Files in play: a.txt (written). Send "continue" to carry on.',
+    );
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps the last few steps and the files in play, cutting results before dropping them", () => {
+    const saved = `head\n${"x\n".repeat(1500)}[... 9 lines cut, full output at /tmp/out.txt ...]\n${"y\n".repeat(1500)}`;
+    const long = [
+      ...request.slice(0, 2),
+      ...exchange("old", 6000),
+      ...exchange("one", 400),
+      { role: "assistant", content: "call two" },
+      { role: "user", content: saved },
+      ...exchange("three", 400),
+    ];
+    const fitted = fitMessages(long, 900, 2, { recent: 3, note: "Files in play: a.js" });
+    expect(fitted).toHaveLength(8);
+    expect(fitted[1]!.content).toMatch(/^Task: tidy up\n.*call old.*Files in play: a\.js$/s);
+    expect(fitted[5]!.content).toContain("lines cut, full output at /tmp/out.txt");
+    expect(fitted.at(-1)).toEqual(long.at(-1));
+    expect(estimateRequestTokens(fitted)).toBeLessThanOrEqual(900);
+  });
+
+  it("measures the context before every step and names the files it folded away", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    NodeFS.writeFileSync(NodePath.join(dir, "notes.txt"), "line\n".repeat(150));
+    const sent: Array<ReadonlyArray<{ role: string; content: string }>> = [];
+    await runLocalAgent({
+      cwd: dir,
+      task: "tidy up",
+      // LM Studio holds a much shorter copy by the fifth step.
+      context: async () => (sent.length < 4 ? 32768 : 2048),
+      complete: async (messages) => {
+        sent.push([...messages]);
+        return sent.length < 5
+          ? `{"tool":"read_file","args":{"path":"notes.txt","start_line":${sent.length}}}`
+          : '{"tool":"final","args":{"text":"done"}}';
+      },
+      approve: async () => true,
+    });
+    expect(sent[3]).toHaveLength(8);
+    expect(estimateRequestTokens(sent[4]!)).toBeLessThanOrEqual(1433);
+    expect(sent[4]![1]!.content).toContain("Files in play: notes.txt (read)");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
   it.each([
     ["once, with a smaller request", 1, "done"],
     ["only once", 2, "Context size has been exceeded."],
@@ -705,7 +788,7 @@ describe("token budget", () => {
       const shown = await tool("read_file", { path: "long.txt" });
       expect(shown).toContain("1: row 0 ");
       expect(shown).toContain("190: row 189 ");
-      const file = /\d+ lines cut, full at (\S+) \.\.\./.exec(shown)![1]!;
+      const file = /\d+ lines cut, full output at (\S+) \.\.\./.exec(shown)![1]!;
       expect(await tool("search", { pattern: "row 95 ", path: file })).toContain("row 95 ");
       expect(await tool("read_file", { path: file, start_line: 96 })).toContain("row 95 ");
       expect(await tool("list_dir", { path: saved })).toContain("outside the folder");
@@ -879,10 +962,7 @@ const DEFAULT_MODELS = ["gemma-4-e4b-it", "nomic-embed", "qwen3-4b"];
 
 async function startFakeModel(
   models = DEFAULT_MODELS,
-  {
-    vision = [] as ReadonlyArray<string>,
-    loadedContext = {} as Readonly<Record<string, number>>,
-  } = {},
+  { vision = [] as ReadonlyArray<string>, loadedContext = {} as Record<string, number> } = {},
 ): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   const server = NodeHttp.createServer((req, res) => {
@@ -931,7 +1011,14 @@ async function startFakeModel(
       }
       // A tool step is one unstreamed JSON reply.
       if (request.response_format?.json_schema?.name === "agent_step") {
-        const content = JSON.stringify({ tool: "final", args: { text: "Done with tools" } });
+        // SHRINK: LM Studio swaps in a short copy of the model while the first step's tool runs.
+        const shrink = requests.length === 1 && last.includes("SHRINK");
+        if (shrink) loadedContext[request.model] = 8192;
+        const content = JSON.stringify(
+          shrink
+            ? { tool: "list_dir", args: { path: "." } }
+            : { tool: "final", args: { text: "Done with tools" } },
+        );
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ choices: [{ message: { content } }] }));
         return;
@@ -1503,7 +1590,7 @@ describe("local chat agent over stdio", () => {
       });
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
         `load ${QWEN} --context-length 32768 --parallel 1 --estimate-only`,
-        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
+        `load ${QWEN} --context-length 32768 --parallel 1 --ttl 300 -y`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
       expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("/no_think");
@@ -1531,7 +1618,7 @@ describe("local chat agent over stdio", () => {
         ),
         "load gemma-4-e4b-it --context-length 32768 --parallel 1 --estimate-only",
         "load gemma-4-e4b-it --context-length 16384 --parallel 1 --estimate-only",
-        "load gemma-4-e4b-it --context-length 16384 --ttl 600 -y",
+        "load gemma-4-e4b-it --context-length 16384 --parallel 1 --ttl 600 -y",
       ]);
     } finally {
       await model.close();
@@ -1575,7 +1662,7 @@ describe("local chat agent over stdio", () => {
         "ps --json",
         "unload gemma-4-e4b-it",
         `load ${QWEN} --context-length 32768 --parallel 1 --estimate-only`,
-        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
+        `load ${QWEN} --context-length 32768 --parallel 1 --ttl 300 -y`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
     } finally {
@@ -1601,7 +1688,7 @@ describe("local chat agent over stdio", () => {
         estimate(32768),
         estimate(24576),
         `sdk ${QWEN} 300 ${settings(24576)}`,
-        `load ${QWEN} --context-length 8192 --ttl 300 -y`,
+        `load ${QWEN} --context-length 24576 --parallel 1 --ttl 300 -y`,
       ],
     ],
   ] as const)("loads the deep model %s", async (_name, sdk, loads) => {
@@ -1616,21 +1703,56 @@ describe("local chat agent over stdio", () => {
     }
   });
 
-  it("reloads a model that LM Studio loaded with too little context", async () => {
-    const model = await startFakeModel(["gemma-4-e4b-it"], {
-      loadedContext: { "gemma-4-e4b-it": 8192 },
-    });
+  it.each([
+    ["E4B", "gemma-4-e4b-it", "gemma-basic", 600],
+    ["the deep model", QWEN, DEEP, 300],
+  ])(
+    "reloads %s when LM Studio loaded it with too little context",
+    async (_name, id, mode, ttl) => {
+      const model = await startFakeModel(["gemma-4-e4b-it", QWEN], {
+        loadedContext: { [id]: 8192 },
+      });
+      try {
+        await using agent = startAgent(
+          { LOCAL_MODEL_URL: model.url },
+          { lms: "fits", sdk: "takes", loaded: [id] },
+        );
+        const { sessionId } = await openSession(agent, mode);
+        await agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "Hi" }],
+        });
+        // The fake keeps reporting the short copy, so only the first reload is checked.
+        expect(
+          agent
+            .lmsCalls()
+            .filter((call) => /^(unload|sdk) /.test(call))
+            .slice(0, 2),
+        ).toEqual([`unload ${id}`, `sdk ${id} ${ttl} ${settings(32768)}`]);
+      } finally {
+        await model.close();
+      }
+    },
+  );
+
+  it("reloads E4B before the next tool step when it was swapped for a short copy", async () => {
+    const loadedContext = { "gemma-4-e4b-it": 32768 };
+    const model = await startFakeModel(["gemma-4-e4b-it"], { loadedContext });
     try {
       await using agent = startAgent(
         { LOCAL_MODEL_URL: model.url },
         { lms: "fits", sdk: "takes", loaded: ["gemma-4-e4b-it"] },
       );
-      const { sessionId } = await openSession(agent, "gemma-basic");
-      await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
+      const { sessionId } = await openSession(agent, AGENT_MODEL);
+      await agent.request("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "SHRINK" }],
+      });
       expect(agent.lmsCalls().filter((call) => /^(unload|sdk) /.test(call))).toEqual([
         "unload gemma-4-e4b-it",
         `sdk gemma-4-e4b-it 600 ${settings(32768)}`,
       ]);
+      expect(messageText(agent.notifications)).toContain("Done with tools");
     } finally {
       await model.close();
     }

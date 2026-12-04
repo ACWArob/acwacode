@@ -36,8 +36,7 @@ const DESCRIBE_MAX_TOKENS = 700;
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
 const DEEP_MODEL_PATTERNS = [/gemma-4-12b/i, /qwen3\.5.*9b/i, /qwen3\.8.*27b/i];
 const DEEP_CONTEXT_LENGTH = 8192;
-// Context lengths for the SDK load, largest first; the memory guard picks. The `lms load` fallback
-// has no KV cache flags, so it keeps the two smaller lengths above.
+// Context lengths to load with, largest first; the memory guard picks.
 const FAST_CONTEXTS = [32768, 16384];
 const DEEP_CONTEXTS = [32768, 24576, 16384];
 // LM Studio's REST load rejects the KV cache fields; the SDK it ships with its plugins takes them.
@@ -204,6 +203,7 @@ export function promptToUserTurn(blocks, readText) {
 const FOLD_AT = 0.7;
 const REPLY_MARGIN_TOKENS = 256;
 const SHRINK_FLOOR_CHARS = 600;
+const SAVED_AT = /lines? cut, full output at ([^\n]{1,300}?) \.\.\.\]/;
 const FOLD_HEADER = "Earlier in this chat, folded to save context:";
 const outputDir = () =>
   process.env.LOCAL_OUTPUT_DIR ?? NodePath.join(NodeOS.homedir(), ".kotrai-local", "outputs");
@@ -245,7 +245,7 @@ export function cutMiddle(text, cap, fullAt) {
   const head = before > headEnd / 2 ? before : headEnd;
   const tail = after >= 0 && after - tailStart < (cap - headEnd) / 2 ? after + 1 : tailStart;
   const lines = text.slice(head, tail).split("\n").filter(Boolean).length || 1;
-  const full = fullAt ? `, full at ${fullAt}` : "";
+  const full = fullAt ? `, full output at ${fullAt}` : "";
   return `${text.slice(0, head)}\n[... ${lines} ${lines === 1 ? "line" : "lines"} cut${full} ...]\n${text.slice(tail)}`;
 }
 
@@ -269,11 +269,34 @@ const withText = (message, text) => ({
       : message.content.map((part) => (part.type === "text" ? { ...part, text } : part)),
 });
 
+/** Cuts the middle out of the longest text in `list[from, to)` while `over()` says it's too big. */
+function cutLongest(list, from, to, over) {
+  while (over()) {
+    let longest = -1;
+    for (let index = from; index < to; index += 1) {
+      if (list[index].role === "system") continue;
+      const length = textOf(list[index].content).length;
+      if (length > SHRINK_FLOOR_CHARS && length > textOf(list[longest]?.content ?? "").length)
+        longest = index;
+    }
+    if (longest < 0) return;
+    const text = textOf(list[longest].content);
+    const cap = Math.max(SHRINK_FLOOR_CHARS / 2, Math.floor(text.length / 2));
+    // A second cut keeps where the whole output was saved, unless naming it would stop the shrinking.
+    const kept = cutMiddle(text, cap, SAVED_AT.exec(text)?.[1]);
+    list[longest] = withText(
+      list[longest],
+      kept.length < text.length ? kept : cutMiddle(text, cap),
+    );
+  }
+}
+
 /**
- * `messages` brought under `budget` tokens. The first `pinned` messages and the newest exchange stay;
- * older ones become a summary on the last pinned message, then the longest texts lose their middle.
+ * `messages` brought under `budget` tokens. The first `pinned` messages stay and older ones become a
+ * summary, with `note`, on the last of them. The newest `recent` exchanges have their long texts cut
+ * before any but the newest is folded too; then the longest text goes first, pinned or not.
  */
-export function fitMessages(messages, budget, pinned = 1) {
+export function fitMessages(messages, budget, pinned = 1, { recent = 1, note = "" } = {}) {
   if (estimateRequestTokens(messages) <= budget) return messages;
   const head = messages.slice(0, pinned);
   const rest = messages.slice(pinned);
@@ -284,29 +307,23 @@ export function fitMessages(messages, budget, pinned = 1) {
   const assemble = () => {
     if (folded.length === 0) return [...head, ...rest];
     const last = head.at(-1);
-    const summary = `${FOLD_HEADER}\n${digest(folded, Math.max(400, budget * 4 * 0.15))}`;
+    const summary = [FOLD_HEADER, digest(folded, Math.max(400, budget * 4 * 0.15)), note]
+      .filter(Boolean)
+      .join("\n");
     return [...head.slice(0, -1), withText(last, `${textOf(last.content)}\n\n${summary}`), ...rest];
   };
-  while (rest.length > keep && estimateRequestTokens(assemble()) > budget) {
-    folded.push(rest.shift());
-    while (rest.length > keep && rest[0].role !== opener) folded.push(rest.shift());
-  }
-  const fitted = assemble();
-  while (estimateRequestTokens(fitted) > budget) {
-    let longest = -1;
-    for (let index = 0; index < fitted.length; index += 1) {
-      if (fitted[index].role === "system") continue;
-      const length = textOf(fitted[index].content).length;
-      if (length > SHRINK_FLOOR_CHARS && length > textOf(fitted[longest]?.content ?? "").length)
-        longest = index;
+  const over = () => estimateRequestTokens(assemble()) > budget;
+  const foldDownTo = (size) => {
+    while (rest.length > size && over()) {
+      folded.push(rest.shift());
+      while (rest.length > size && rest[0].role !== opener) folded.push(rest.shift());
     }
-    if (longest < 0) break;
-    const text = textOf(fitted[longest].content);
-    fitted[longest] = withText(
-      fitted[longest],
-      cutMiddle(text, Math.max(SHRINK_FLOOR_CHARS / 2, Math.floor(text.length / 2))),
-    );
-  }
+  };
+  foldDownTo(keep + 2 * (recent - 1));
+  if (recent > 1) cutLongest(rest, 0, rest.length - keep, over);
+  foldDownTo(keep);
+  const fitted = assemble();
+  cutLongest(fitted, 0, fitted.length, () => estimateRequestTokens(fitted) > budget);
   return fitted;
 }
 
@@ -970,7 +987,9 @@ async function loadModel(model, deep, context) {
       "load",
       model,
       "--context-length",
-      String(deep ? DEEP_CONTEXT_LENGTH : CONTEXT_LENGTH),
+      String(context),
+      "--parallel",
+      "1",
       "--ttl",
       String(ttl),
       "-y",
@@ -1051,11 +1070,11 @@ export async function swapToDeep(deepId, { signal, retry = false } = {}) {
   await waitOutSwap(signal);
   signal?.throwIfAborted();
   const alreadyLoaded = async () => {
-    const ps = hasLms ? await loadedModels() : "";
-    if (ps.includes(deepId)) touchLease(deepId);
-    return { ps, loaded: ps.includes(deepId) };
+    const state = hasLms ? await loadedWell(deepId) : { ps: "", present: false, ok: false };
+    if (state.ok) touchLease(deepId);
+    return state;
   };
-  if ((await alreadyLoaded()).loaded) return { ok: true };
+  if ((await alreadyLoaded()).ok) return { ok: true };
   const cantFit = async (reason, refused = false) => ({
     ok: false,
     reason,
@@ -1066,16 +1085,21 @@ export async function swapToDeep(deepId, { signal, retry = false } = {}) {
   if (!backoff.ok) return cantFit(backoff.reason);
   return withSwapLock(signal, async () => {
     // Another process may have loaded it while this one waited for the lock.
-    const { ps, loaded: there } = await alreadyLoaded();
-    if (there) return { ok: true };
+    const { ps, present, ok } = await alreadyLoaded();
+    if (ok) return { ok: true };
     const stop = keepLease(deepId, "swappingAt");
     let loaded = false;
     try {
       if (hasLms) {
         await startServer();
-        const drained = await unloadOthers(ps, deepId, signal);
+        // A copy loaded with too little context goes too.
+        const drained = await unloadOthers(ps, present ? undefined : deepId, signal);
         signal?.throwIfAborted();
-        if (!drained) return await cantFit("the other local model stayed busy for 2 minutes");
+        if (!drained) {
+          if (!present) return await cantFit("the other local model stayed busy for 2 minutes");
+          loaded = true;
+          return { ok: true };
+        }
       }
       const verdict = await measureFit(deepId, DEEP_CONTEXTS);
       signal?.throwIfAborted();
@@ -1483,6 +1507,9 @@ const AGENT_REPLY_TOKENS = 1200;
 const FAST_AGENT_REPLY_TOKENS = 2000;
 const FAST_AGENT_TASK_CHARS = 8000;
 const AGENT_OUTPUT_CAP = 6000;
+// What folding tries to leave in place: the newest steps and the last files touched.
+const AGENT_RECENT_STEPS = 3;
+const AGENT_FILES_LISTED = 12;
 const AGENT_COMMAND_TIMEOUT_MS = 60000;
 const AGENT_TOOLS = ["repo_map", "list_dir", "read_file", "search", "run", "write_file", "final"];
 const AGENT_SYSTEM_PROMPT = `You are a local agent working in the user's folder on their Mac.
@@ -1877,6 +1904,7 @@ export async function runLocalAgent({
   onToolResult,
   signal,
   cautious = false,
+  // The loaded context, or a function that readies the model before a step and returns it.
   context = CONTEXT_LENGTH,
   replyTokens = AGENT_REPLY_TOKENS,
 }) {
@@ -1888,16 +1916,53 @@ export async function runLocalAgent({
   const written = new Set();
   let unreadable = 0;
   let mapped = false;
-  let budget = inputBudget(context, replyTokens);
-  const ask = async () => {
-    const sent = fitMessages(messages, budget, 2);
+  const files = new Map();
+  const inPlay = () => {
+    const listed = [...files].slice(-AGENT_FILES_LISTED).map(([path, how]) => `${path} (${how})`);
+    return listed.length ? `Files in play: ${listed.join(", ")}` : "";
+  };
+  let ceiling = Number.POSITIVE_INFINITY;
+  let replies = 0;
+  let unready;
+  const readied = async () => {
+    if (typeof context !== "function") return context;
+    try {
+      return await context();
+    } catch (error) {
+      unready = error;
+      throw error;
+    }
+  };
+  const fit = async () =>
+    fitMessages(messages, Math.min(ceiling, inputBudget(await readied(), replyTokens)), 2, {
+      recent: AGENT_RECENT_STEPS,
+      note: inPlay(),
+    });
+  const send = async () => {
+    const sent = await fit();
     try {
       return await complete(sent);
     } catch (error) {
       if (!isContextExceeded(error?.message)) throw error;
       // The estimate ran low, so the rest of the turn stays under the smaller budget too.
-      budget = harderBudget(sent);
-      return complete(fitMessages(messages, budget, 2));
+      ceiling = harderBudget(sent);
+      return complete(await fit());
+    }
+  };
+  const ask = async () => {
+    try {
+      const reply = await send();
+      replies += 1;
+      return reply;
+    } catch (error) {
+      // Before the first reply nothing is lost, so the failure speaks for itself.
+      if (replies === 0 || signal?.aborted || error !== unready) throw error;
+      const text = [
+        `Stopped part way, after ${replies} ${replies === 1 ? "step" : "steps"}: ${error.message.replace(/\.$/, "")}.`,
+        inPlay() && `${inPlay()}.`,
+        'Send "continue" to carry on.',
+      ];
+      return JSON.stringify({ tool: "final", args: { text: text.filter(Boolean).join(" ") } });
     }
   };
   for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
@@ -1940,11 +2005,15 @@ export async function runLocalAgent({
         written,
         cautious,
       );
-      onToolResult?.(
-        id,
-        !output.startsWith("Error") && !output.startsWith("The user declined"),
-        output,
-      );
+      const ran = !output.startsWith("Error") && !output.startsWith("The user declined");
+      const how = { read_file: "read", write_file: "written" }[parsed.tool];
+      if (ran && how) {
+        const path = String(parsed.args.path);
+        const was = files.get(path);
+        files.delete(path);
+        files.set(path, was === "written" ? was : how);
+      }
+      onToolResult?.(id, ran, output);
       if (earlier)
         output = `You already made this exact call; use its result or do something else.\n${output}`;
     }
@@ -2348,8 +2417,13 @@ function runAgent() {
     });
     const content = deep ? turn.content : capText(turn.content, FAST_AGENT_TASK_CHARS);
     const maxTokens = deep ? AGENT_REPLY_TOKENS : FAST_AGENT_REPLY_TOKENS;
+    let current = model;
     const text = await runLocalAgent({
-      context: await contextOf(model),
+      // Between steps LM Studio can unload the model and reload it with a much shorter context.
+      context: async () => {
+        if (NodeFS.existsSync(LMS)) current = await ensureModel(model, { deep, signal });
+        return contextOf(current);
+      },
       replyTokens: maxTokens,
       cwd: session.cwd,
       task: recent ? `${content}\n\nEarlier in this chat:\n${recent}` : content,
@@ -2357,7 +2431,7 @@ function runAgent() {
       signal,
       // Another local helper can swap models mid-task; reload once instead of failing the turn.
       complete: (messages) =>
-        completeAgentStep(model, messages, signal, maxTokens).catch(async (error) => {
+        completeAgentStep(current, messages, signal, maxTokens).catch(async (error) => {
           if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
           const again = await ensureModel(model, { deep, signal });
           return completeAgentStep(again, messages, signal, maxTokens);
