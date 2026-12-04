@@ -389,6 +389,22 @@ describe("local agent", () => {
     };
   };
 
+  it("gets the repo map before the first code file it opens", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-map-first-"));
+    NodeFS.writeFileSync(NodePath.join(dir, "greet.js"), "export function greet() {}\n");
+    const read = '{"tool":"read_file","args":{"path":"greet.js"}}';
+    const model = scripted([read, read, '{"tool":"final","args":{"text":"done"}}']);
+    await runLocalAgent({
+      cwd: dir,
+      task: "t",
+      complete: model.complete,
+      approve: async () => true,
+    });
+    expect(model.seen[1]).toContain("RESULT of repo_map:\ngreet.js\n  1: export function greet()");
+    expect(model.seen[2]).toContain("RESULT of read_file:\n1: export function greet()");
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("keeps reads inside the folder and runs commands only after approval", async () => {
     const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
     NodeFS.writeFileSync(NodePath.join(dir, "notes.txt"), "hello\n");

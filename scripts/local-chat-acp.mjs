@@ -12,7 +12,7 @@ import * as NodeReadline from "node:readline";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeURL from "node:url";
 
-import { repoMap } from "./local-repo-map.mjs";
+import { isCodeFile, repoMap } from "./local-repo-map.mjs";
 
 const BASE = (process.env.LOCAL_MODEL_URL ?? "http://localhost:1111/v1").replace(/\/+$/, "");
 // LM Studio's REST listing (model "type") lives beside the OpenAI-compatible /v1 routes.
@@ -1511,6 +1511,7 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
   A saved password or token goes in a command as {{secret:NAME}}; you never see its value.
 - write_file {"path": "...", "content": "..."}: create or replace a file in the folder
 - final {"text": "..."}: your answer to the user; ends the task
+If the task is about code, your first call is repo_map: it shows which file to open.
 Paths are relative to the folder. A long result is cut in the middle and names a file with all of it, which read_file and search can open.
 Use tool results only: never invent file contents or command output.
 For counts and sums, have a command compute them (grep -c, wc -l, awk); don't count by eye.
@@ -1902,6 +1903,7 @@ export async function runLocalAgent({
   const calls = new Map();
   const written = new Set();
   let unreadable = 0;
+  let mapped = false;
   let budget = inputBudget(context, replyTokens);
   const ask = async () => {
     const sent = fitMessages(messages, budget, 2);
@@ -1931,6 +1933,10 @@ export async function runLocalAgent({
       continue;
     }
     if (parsed.tool === "final") return String(parsed.args.text ?? parsed.args.answer ?? "").trim();
+    // Small models skip the instruction, so the first code file opened gets the map in its place.
+    const held = !mapped && parsed.tool === "read_file" && isCodeFile(parsed.args.path);
+    if (held) Object.assign(parsed, { tool: "repo_map", args: { path: "." } });
+    mapped ||= parsed.tool === "repo_map";
     const id = `local-${step}-${NodeCrypto.randomUUID().slice(0, 6)}`;
     onToolCall?.(id, parsed.tool, parsed.args);
     const key = JSON.stringify(parsed);
@@ -1959,6 +1965,8 @@ export async function runLocalAgent({
         output = `You already made this exact call; use its result or do something else.\n${output}`;
     }
     calls.set(key, { count: (earlier?.count ?? 0) + 1, output: earlier?.output ?? output });
+    if (held)
+      output = `${output}\nThe file is not open yet: you got the map first. Now call read_file for the one you need.`;
     const left = AGENT_MAX_STEPS - step;
     const footer =
       left <= 1 ? "This was your last tool call. Reply now with final." : `(${left} steps left)`;

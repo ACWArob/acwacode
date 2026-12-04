@@ -52,6 +52,8 @@ const PATTERNS = {
   ".sh": SHELL,
 };
 
+export const isCodeFile = (path) => PATTERNS[NodePath.extname(String(path ?? ""))] !== undefined;
+
 function walk(root, relative = "", found = []) {
   let entries;
   try {
