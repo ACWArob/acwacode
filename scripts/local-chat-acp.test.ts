@@ -6,7 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeURL from "node:url";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 // @ts-expect-error -- A zero-dependency .mjs that users copy as is, so it ships no declarations.
 import * as LocalChatUntyped from "./local-chat-acp.mjs";
 
@@ -50,6 +50,14 @@ interface AgentRun {
 interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
+  readonly fitMessages: (
+    messages: ReadonlyArray<{ role: string; content: string }>,
+    budget: number,
+    pinned?: number,
+  ) => Array<{ role: string; content: string }>;
+  readonly estimateRequestTokens: (
+    messages: ReadonlyArray<{ role: string; content: string }>,
+  ) => number;
   readonly isReadOnlyCommand: (command: string) => boolean;
   readonly isWorkspaceCommand: (command: string) => boolean;
   readonly runAgentTool: (
@@ -165,6 +173,8 @@ const {
   promptToUserTurn,
   runAgentTool,
   runLocalAgent,
+  estimateRequestTokens,
+  fitMessages,
   stripThinking,
   toTextOnlyHistory,
   withNoThink,
@@ -523,6 +533,83 @@ describe("local agent", () => {
   });
 });
 
+describe("token budget", () => {
+  const exchange = (name: string, size: number) => [
+    { role: "assistant", content: `call ${name}` },
+    { role: "user", content: `RESULT ${name}\n${"x\n".repeat(size / 2)}` },
+  ];
+  const request = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "Task: tidy up" },
+    ...exchange("one", 4000),
+    ...exchange("two", 4000),
+    ...exchange("three", 400),
+  ];
+
+  it("folds the oldest exchanges into the task and keeps the newest whole", () => {
+    const fitted = fitMessages(request, 600, 2);
+    expect(fitted.map((message) => message.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(fitted[1]!.content).toMatch(/^Task: tidy up\n\nEarlier in this chat.*call one/s);
+    expect(fitted.slice(2)).toEqual(request.slice(-2));
+    expect(estimateRequestTokens(fitted)).toBeLessThanOrEqual(600);
+    expect(fitMessages(request, 100_000, 2)).toBe(request);
+  });
+
+  it("cuts the middle of the newest result when folding is not enough", () => {
+    const fitted = fitMessages([...request.slice(0, 2), ...exchange("big", 40_000)], 1000, 2);
+    expect(fitted[3]!.content).toMatch(/^RESULT big\n.*\[\.\.\. \d+ lines cut \.\.\.\].*x\n$/s);
+    expect(estimateRequestTokens(fitted)).toBeLessThanOrEqual(1000);
+  });
+
+  it.each([
+    ["once, with a smaller request", 1, "done"],
+    ["only once", 2, "Context size has been exceeded."],
+  ])("retries a full context %s", async (_name, failures, outcome) => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    const sizes: Array<number> = [];
+    const answer = await runLocalAgent({
+      cwd: dir,
+      task: "t ".repeat(4000),
+      complete: async (messages) => {
+        sizes.push(estimateRequestTokens(messages));
+        if (sizes.length <= failures) throw new Error("Context size has been exceeded.");
+        return '{"tool":"final","args":{"text":"done"}}';
+      },
+      approve: async () => true,
+    }).catch((error: Error) => error.message);
+    expect(answer).toBe(outcome);
+    expect(sizes).toHaveLength(2);
+    expect(sizes[1]).toBeLessThan(sizes[0]! * 0.6);
+    NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("saves a long tool result whole and lets read_file and search open it", async () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-agent-"));
+    const saved = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-outputs-"));
+    vi.stubEnv("LOCAL_OUTPUT_DIR", saved);
+    try {
+      NodeFS.writeFileSync(
+        NodePath.join(dir, "long.txt"),
+        Array.from({ length: 190 }, (_, i) => `row ${i} ${"-".repeat(60)}`).join("\n"),
+      );
+      const tool = (name: string, args: Record<string, unknown>) =>
+        runAgentTool(dir, name, args, async () => true);
+      const shown = await tool("read_file", { path: "long.txt" });
+      expect(shown).toContain("1: row 0 ");
+      expect(shown).toContain("190: row 189 ");
+      const file = /\d+ lines cut, full at (\S+) \.\.\./.exec(shown)![1]!;
+      expect(await tool("search", { pattern: "row 95 ", path: file })).toContain("row 95 ");
+      expect(await tool("read_file", { path: file, start_line: 96 })).toContain("row 95 ");
+      expect(await tool("list_dir", { path: saved })).toContain("outside the folder");
+      expect(await tool("read_file", { path: "/etc/hosts" })).toContain("outside the folder");
+    } finally {
+      vi.unstubAllEnvs();
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+      NodeFS.rmSync(saved, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("local models", () => {
   it("advertises the deep model only when Qwen is installed, without a duplicate basic entry", () => {
     const available = [{ id: "gemma-4-e4b-it" }, { id: QWEN }, { id: "nomic-embed" }];
@@ -749,6 +836,14 @@ async function startFakeModel(
       const request = JSON.parse(body);
       requests.push(request);
       const last = JSON.stringify(request.messages.at(-1).content);
+      // Too big the first time, as LM Studio says it: a 400, or an error inside a 200 stream.
+      const full = /FULL(400|STREAM)/.exec(last)?.[1];
+      if (full && requests.length === 1) {
+        const error = { error: { message: "Context size has been exceeded." } };
+        res.writeHead(full === "400" ? 400 : 200);
+        res.end(full === "400" ? JSON.stringify(error) : `data: ${JSON.stringify(error)}\n\n`);
+        return;
+      }
       // A tool step is one unstreamed JSON reply.
       if (request.response_format?.json_schema?.name === "agent_step") {
         const content = JSON.stringify({ tool: "final", args: { text: "Done with tools" } });
@@ -1493,6 +1588,28 @@ describe("local chat agent over stdio", () => {
       await model.close();
     }
   });
+
+  it.each(["FULL400", "FULLSTREAM"])(
+    "compacts and asks again when the context is full (%s)",
+    async (marker) => {
+      const model = await startFakeModel();
+      try {
+        await using agent = startAgent({ LOCAL_MODEL_URL: model.url });
+        const { sessionId } = await openSession(agent, "gemma-basic");
+        await agent.request("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: `${"word ".repeat(2000)}${marker}` }],
+        });
+        const [first, second] = model.requests.map(
+          (request) => JSON.stringify(request.messages).length,
+        );
+        expect(second).toBeLessThan(first! * 0.7);
+        expect(messageText(agent.notifications)).not.toContain("exceeded");
+      } finally {
+        await model.close();
+      }
+    },
+  );
 
   it("answers with a readable message when no local model server is running", async () => {
     const model = await startFakeModel();

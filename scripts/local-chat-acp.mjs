@@ -50,7 +50,6 @@ const SDK_PATHS = process.env.LOCAL_LMSTUDIO_SDK
       ),
     );
 // Input + output must stay under the 8k context; token estimates are rough (chars / 4).
-const DEEP_INPUT_TOKEN_BUDGET = 4500;
 const DEEP_LAST_TURN_CHARS = 14000;
 const DEEP_MAX_TOKENS = 2500;
 const DEEP_LOAD_TIMEOUT_MS = 300000;
@@ -198,6 +197,134 @@ export function promptToUserTurn(blocks, readText) {
     images,
     attachments,
   };
+}
+
+// Token budget: a request is folded to stay under this share of the loaded context.
+const FOLD_AT = 0.7;
+const REPLY_MARGIN_TOKENS = 256;
+const SHRINK_FLOOR_CHARS = 600;
+const FOLD_HEADER = "Earlier in this chat, folded to save context:";
+const outputDir = () =>
+  process.env.LOCAL_OUTPUT_DIR ?? NodePath.join(NodeOS.homedir(), ".kotrai-local", "outputs");
+const OUTPUTS_KEPT = 50;
+
+/** LM Studio's wordings for a request that doesn't fit the loaded context. */
+export const isContextExceeded = (text) =>
+  /exceeds? the (?:available )?context|context size has been exceeded|exceed_context_size|context_length_exceeded|greater than the context length/i.test(
+    String(text),
+  );
+
+const textOf = (content) =>
+  typeof content === "string" ? content : content.map((part) => part.text ?? "").join("\n");
+
+/** A rough count, four characters to a token, for OpenAI-shaped messages. */
+export const estimateRequestTokens = (messages) =>
+  messages.reduce(
+    (total, { content }) =>
+      total +
+      4 +
+      Math.ceil(textOf(content).length / 4) +
+      (typeof content === "string"
+        ? 0
+        : IMAGE_TOKENS * content.filter((part) => part.type === "image_url").length),
+    0,
+  );
+
+/** The input tokens to aim under for a model loaded with `context` that may answer `maxTokens`. */
+export const inputBudget = (context, maxTokens) =>
+  Math.max(500, Math.floor(Math.min(context * FOLD_AT, context - maxTokens - REPLY_MARGIN_TOKENS)));
+
+/** The head and tail of `text` within about `cap` characters, saying how many lines went. */
+export function cutMiddle(text, cap, fullAt) {
+  if (text.length <= cap) return text;
+  const headEnd = Math.floor(cap * 0.6);
+  const tailStart = text.length - (cap - headEnd);
+  const before = text.lastIndexOf("\n", headEnd);
+  const after = text.indexOf("\n", tailStart);
+  const head = before > headEnd / 2 ? before : headEnd;
+  const tail = after >= 0 && after - tailStart < (cap - headEnd) / 2 ? after + 1 : tailStart;
+  const lines = text.slice(head, tail).split("\n").filter(Boolean).length || 1;
+  const full = fullAt ? `, full at ${fullAt}` : "";
+  return `${text.slice(0, head)}\n[... ${lines} ${lines === 1 ? "line" : "lines"} cut${full} ...]\n${text.slice(tail)}`;
+}
+
+function digest(messages, maxChars) {
+  const lines = messages.map(
+    ({ role, content }) => `- ${role}: ${textOf(content).replace(/\s+/g, " ").slice(0, 160)}`,
+  );
+  let dropped = 0;
+  while (lines.length > 1 && lines.join("\n").length > maxChars) {
+    lines.shift();
+    dropped += 1;
+  }
+  return [...(dropped ? [`(${dropped} older messages left out)`] : []), ...lines].join("\n");
+}
+
+const withText = (message, text) => ({
+  ...message,
+  content:
+    typeof message.content === "string"
+      ? text
+      : message.content.map((part) => (part.type === "text" ? { ...part, text } : part)),
+});
+
+/**
+ * `messages` brought under `budget` tokens. The first `pinned` messages and the newest exchange stay;
+ * older ones become a summary on the last pinned message, then the longest texts lose their middle.
+ */
+export function fitMessages(messages, budget, pinned = 1) {
+  if (estimateRequestTokens(messages) <= budget) return messages;
+  const head = messages.slice(0, pinned);
+  const rest = messages.slice(pinned);
+  // Roles must keep alternating: after a pinned user message comes the assistant.
+  const opener = head.at(-1)?.role === "user" ? "assistant" : "user";
+  const keep = opener === "assistant" ? 2 : 1;
+  const folded = [];
+  const assemble = () => {
+    if (folded.length === 0) return [...head, ...rest];
+    const last = head.at(-1);
+    const summary = `${FOLD_HEADER}\n${digest(folded, Math.max(400, budget * 4 * 0.15))}`;
+    return [...head.slice(0, -1), withText(last, `${textOf(last.content)}\n\n${summary}`), ...rest];
+  };
+  while (rest.length > keep && estimateRequestTokens(assemble()) > budget) {
+    folded.push(rest.shift());
+    while (rest.length > keep && rest[0].role !== opener) folded.push(rest.shift());
+  }
+  const fitted = assemble();
+  while (estimateRequestTokens(fitted) > budget) {
+    let longest = -1;
+    for (let index = 0; index < fitted.length; index += 1) {
+      if (fitted[index].role === "system") continue;
+      const length = textOf(fitted[index].content).length;
+      if (length > SHRINK_FLOOR_CHARS && length > textOf(fitted[longest]?.content ?? "").length)
+        longest = index;
+    }
+    if (longest < 0) break;
+    const text = textOf(fitted[longest].content);
+    fitted[longest] = withText(
+      fitted[longest],
+      cutMiddle(text, Math.max(SHRINK_FLOOR_CHARS / 2, Math.floor(text.length / 2))),
+    );
+  }
+  return fitted;
+}
+
+/** After a "context exceeded" answer: half of what was just sent, however low the estimate was. */
+const harderBudget = (sent) => Math.floor(estimateRequestTokens(sent) / 2);
+
+/** Keeps a tool's whole output on disk so a cut one can still be read; undefined if it can't. */
+function saveOutput(text) {
+  try {
+    const dir = outputDir();
+    NodeFS.mkdirSync(dir, { recursive: true });
+    const file = NodePath.join(dir, `${Date.now()}-${NodeCrypto.randomUUID().slice(0, 6)}.txt`);
+    NodeFS.writeFileSync(file, text, { mode: 0o600 });
+    for (const old of NodeFS.readdirSync(dir).sort().slice(0, -OUTPUTS_KEPT))
+      NodeFS.rmSync(NodePath.join(dir, old), { force: true });
+    return file;
+  } catch {
+    return undefined;
+  }
 }
 
 function estimateTokens(message) {
@@ -452,6 +579,8 @@ export function parseSseLines(buffer) {
     }
     try {
       const parsed = JSON.parse(data);
+      // LM Studio reports a full context mid-stream, after answering 200.
+      if (parsed.error) events.push({ error: String(parsed.error.message ?? parsed.error) });
       if (parsed.usage)
         events.push({
           usage: parsed.usage,
@@ -972,6 +1101,13 @@ export async function ensureModel(
 }
 
 /** Streams one chat completion; calls onText per delta and returns the full text. */
+/** The context `model` is loaded with, or what the old load would have given it. */
+const contextOf = async (model) =>
+  (await fetchLoadedContext(model)) ??
+  (DEEP_MODEL_PATTERNS.some((pattern) => pattern.test(model))
+    ? DEEP_CONTEXT_LENGTH
+    : CONTEXT_LENGTH);
+
 async function streamCompletion({
   model,
   messages,
@@ -983,16 +1119,29 @@ async function streamCompletion({
   timeoutMs = COMPLETION_TIMEOUT_MS,
 }) {
   const timeout = AbortSignal.timeout(timeoutMs);
-  try {
-    return await streamCompletionUntil({
+  let streamed = "";
+  const send = (messages) =>
+    streamCompletionUntil({
       model,
       messages,
       maxTokens,
       signal: AbortSignal.any([signal, timeout]),
-      onText,
+      onText: (text) => {
+        streamed += text;
+        onText?.(text);
+      },
       onThought,
       thinking,
     });
+  try {
+    const sent = fitMessages(messages, inputBudget(await contextOf(model), maxTokens));
+    try {
+      return await send(sent);
+    } catch (error) {
+      if (!isContextExceeded(error?.message)) throw error;
+      // A reply cut off part way is kept: asking again would show it twice.
+      return streamed || (await send(fitMessages(sent, harderBudget(sent))));
+    }
   } catch (error) {
     if (timeout.aborted && !signal.aborted) {
       throw new UserFacingError(
@@ -1049,6 +1198,7 @@ async function streamCompletionUntil({
     for (const event of parsed.events) {
       if (event.usage) logUsage(event.model ?? model, event.usage);
       if (event.done) return full;
+      if (event.error) throw new UserFacingError(`The local model failed: ${event.error}`);
       if (event.thought) onThought?.(event.thought);
       if (event.text) {
         full += event.text;
@@ -1261,7 +1411,6 @@ const AGENT_REPLY_TOKENS = 1200;
 // E4B answers essays here when the deep model is busy, and other helpers may load it with 8k context.
 const FAST_AGENT_REPLY_TOKENS = 2000;
 const FAST_AGENT_TASK_CHARS = 8000;
-const AGENT_CONTEXT_CHARS = 20000;
 const AGENT_OUTPUT_CAP = 6000;
 const AGENT_COMMAND_TIMEOUT_MS = 60000;
 const AGENT_TOOLS = ["list_dir", "read_file", "search", "run", "write_file", "final"];
@@ -1274,7 +1423,8 @@ Each turn reply with one JSON object: {"tool": "<name>", "args": {...}}. Tools:
   A saved password or token goes in a command as {{secret:NAME}}; you never see its value.
 - write_file {"path": "...", "content": "..."}: create or replace a file in the folder
 - final {"text": "..."}: your answer to the user; ends the task
-Paths are relative to the folder. Use tool results only: never invent file contents or command output.
+Paths are relative to the folder. A long result is cut in the middle and names a file with all of it, which read_file and search can open.
+Use tool results only: never invent file contents or command output.
 For counts and sums, have a command compute them (grep -c, wc -l, awk); don't count by eye.
 Once a result answers your question, move on: never repeat a call that already worked.
 Finish with final as soon as the task is done, and say what you changed.`;
@@ -1331,9 +1481,7 @@ export function resolveInside(root, path) {
 }
 
 const capOutput = (text) =>
-  text.length > AGENT_OUTPUT_CAP
-    ? `${text.slice(0, AGENT_OUTPUT_CAP)}\n[... ${text.length - AGENT_OUTPUT_CAP} more characters cut]`
-    : text;
+  text.length > AGENT_OUTPUT_CAP ? cutMiddle(text, AGENT_OUTPUT_CAP, saveOutput(text)) : text;
 
 const AGENT_TOOL_INFO = {
   list_dir: { kind: "read", title: (a) => `List ${a.path ?? "."}` },
@@ -1481,6 +1629,10 @@ function isAllowedCommand(command, workspace, runnable = new Set()) {
   });
 }
 
+/** A saved full tool output, the one thing readable outside the folder. */
+const savedOutput = (path) =>
+  NodePath.isAbsolute(String(path ?? "")) ? resolveInside(outputDir(), path) : undefined;
+
 /** Script paths in a command that are already in the folder and weren't written by the agent. */
 function existingScripts(cwd, command, written) {
   const found = new Set();
@@ -1540,7 +1692,7 @@ export async function runAgentTool(
   }
   if (tool === "search") {
     const pattern = String(args.pattern ?? "");
-    const target = resolveInside(cwd, args.path ?? ".");
+    const target = resolveInside(cwd, args.path ?? ".") ?? savedOutput(args.path);
     if (!pattern) return "Error: give a pattern.";
     if (target === undefined) return "Error: that path is outside the folder.";
     const result = await execFile(
@@ -1562,7 +1714,9 @@ export async function runAgentTool(
       ? capOutput(lines.map((l) => l.replace(`${cwd}/`, "")).join("\n"))
       : "No matches.";
   }
-  const target = resolveInside(cwd, args.path ?? ".");
+  const target =
+    resolveInside(cwd, args.path ?? ".") ??
+    (tool === "read_file" ? savedOutput(args.path) : undefined);
   if (target === undefined) return "Error: that path is outside the folder.";
   if (tool === "list_dir") {
     try {
@@ -1612,6 +1766,8 @@ export async function runLocalAgent({
   onToolResult,
   signal,
   cautious = false,
+  context = CONTEXT_LENGTH,
+  replyTokens = AGENT_REPLY_TOKENS,
 }) {
   const messages = [
     { role: "system", content: AGENT_SYSTEM_PROMPT },
@@ -1620,15 +1776,21 @@ export async function runLocalAgent({
   const calls = new Map();
   const written = new Set();
   let unreadable = 0;
+  let budget = inputBudget(context, replyTokens);
+  const ask = async () => {
+    const sent = fitMessages(messages, budget, 2);
+    try {
+      return await complete(sent);
+    } catch (error) {
+      if (!isContextExceeded(error?.message)) throw error;
+      // The estimate ran low, so the rest of the turn stays under the smaller budget too.
+      budget = harderBudget(sent);
+      return complete(fitMessages(messages, budget, 2));
+    }
+  };
   for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
     if (signal?.aborted) return "";
-    while (
-      messages.reduce((n, m) => n + m.content.length, 0) > AGENT_CONTEXT_CHARS &&
-      messages.length > 4
-    ) {
-      messages.splice(2, 2);
-    }
-    const reply = await complete(messages);
+    const reply = await ask();
     const parsed = parseAgentStep(reply);
     if (parsed === undefined) {
       unreadable += 1;
@@ -1680,11 +1842,12 @@ export async function runLocalAgent({
     );
   }
   // Out of steps: one last chance to report, so finished work isn't lost behind the limit.
-  messages.push({
-    role: "user",
-    content: "You are out of steps. Reply now with final: what you did and found.",
-  });
-  const last = signal?.aborted ? undefined : parseAgentStep(await complete(messages));
+  const result = messages.at(-1);
+  messages[messages.length - 1] = {
+    ...result,
+    content: `${result.content}\n\nYou are out of steps. Reply now with final: what you did and found.`,
+  };
+  const last = signal?.aborted ? undefined : parseAgentStep(await ask());
   if (last?.tool === "final") return String(last.args.text ?? "").trim();
   return "The local model ran out of steps before finishing.";
 }
@@ -1768,12 +1931,14 @@ function runAgent() {
           }))
         : toTextOnlyHistory(turns, "");
     }
+    // Everything goes in; streamCompletion folds what doesn't fit the loaded context.
+    const budget = Number.POSITIVE_INFINITY;
     const messages = deep
       ? buildChatMessages(vision ? DEEP_VISION_SYSTEM_PROMPT : DEEP_SYSTEM_PROMPT, history, {
-          budget: DEEP_INPUT_TOKEN_BUDGET,
+          budget,
           maxImages: vision ? MAX_IMAGES : 0,
         })
-      : buildChatMessages(SYSTEM_PROMPT, history);
+      : buildChatMessages(SYSTEM_PROMPT, history, { budget });
     const run = (messages, thinking = true) =>
       streamCompletion({
         model,
@@ -2062,6 +2227,8 @@ function runAgent() {
     const content = deep ? turn.content : capText(turn.content, FAST_AGENT_TASK_CHARS);
     const maxTokens = deep ? AGENT_REPLY_TOKENS : FAST_AGENT_REPLY_TOKENS;
     const text = await runLocalAgent({
+      context: await contextOf(model),
+      replyTokens: maxTokens,
       cwd: session.cwd,
       task: recent ? `${content}\n\nEarlier in this chat:\n${recent}` : content,
       cautious: !deep,
