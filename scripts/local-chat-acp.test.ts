@@ -606,6 +606,17 @@ describe("repo map", () => {
       expect(all).not.toContain("hidden");
       expect((await map({ focus: "second" })).split("\n")[0]).toBe("b/second.py");
       expect(await map({ path: ".." })).toContain("outside the folder");
+      expect(await map({ path: "z/core.js" })).toBe("Error: give a folder.");
+      const outside = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-map-out-"));
+      NodeFS.writeFileSync(NodePath.join(outside, "config.js"), "export const leaked = 1;\n");
+      NodeFS.mkdirSync(NodePath.join(dir, "linked"));
+      NodeFS.writeFileSync(NodePath.join(dir, "linked", "config.js"), "");
+      NodeChildProcess.execFileSync("git", ["init", "-q"], { cwd: dir });
+      NodeChildProcess.execFileSync("git", ["add", "linked/config.js"], { cwd: dir });
+      NodeFS.rmSync(NodePath.join(dir, "linked"), { recursive: true });
+      NodeFS.symlinkSync(outside, NodePath.join(dir, "linked"));
+      expect(await map({})).not.toContain("leaked");
+      NodeFS.rmSync(outside, { recursive: true, force: true });
 
       for (let i = 0; i < 300; i += 1) write(`many/file${i}.js`, `export function f${i}() {}\n`);
       const big = await map({});
@@ -685,6 +696,10 @@ describe("token budget", () => {
       expect(await tool("search", { pattern: "row 95 ", path: file })).toContain("row 95 ");
       expect(await tool("read_file", { path: file, start_line: 96 })).toContain("row 95 ");
       expect(await tool("list_dir", { path: saved })).toContain("outside the folder");
+      // Another folder's thread can't open it.
+      expect(
+        await runAgentTool(saved + "-other", "read_file", { path: file }, async () => true),
+      ).toContain("outside the folder");
       expect(await tool("read_file", { path: "/etc/hosts" })).toContain("outside the folder");
     } finally {
       vi.unstubAllEnvs();
@@ -1005,6 +1020,9 @@ const dir = path.dirname(process.argv[1]);
 const state = path.join(dir, "loaded.txt");
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, "calls.log"), args.join(" ") + "\\n");
+const swapping = (args[0] === "unload" || args[0] === "load") && !args.includes("--estimate-only");
+if (swapping && !fs.existsSync(path.join(dir, "../../.kotrai-local/deep.json.lock")))
+  fs.appendFileSync(path.join(dir, "calls.log"), "unlocked " + args[0] + "\\n");
 const loaded = fs.existsSync(state) ? fs.readFileSync(state, "utf8").split("\\n").filter(Boolean) : [];
 const save = (ids) => fs.writeFileSync(state, ids.join("\\n"));
 const mode = fs.readFileSync(path.join(dir, "mode.txt"), "utf8").trim();

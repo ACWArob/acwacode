@@ -15,6 +15,7 @@ import {
   cantFitMessage,
   deepIdle,
   ensureModel,
+  holdDeep,
   sharedDeepModel,
   swapToDeep,
   withDeepLease,
@@ -356,7 +357,7 @@ async function routeAndAsk(args, job) {
     job.modelId = deepId;
     try {
       const ask = () => localAsk(deep, args, text);
-      return await (wantsDeep ? withDeepLease(deepId, ask) : ask());
+      return await (wantsDeep ? withDeepLease(deepId, ask) : holdDeep(deepId, ask));
     } catch (err) {
       failed = true;
       job.note = `deep failed (${err.message}), ran on fast`;
@@ -366,7 +367,7 @@ async function routeAndAsk(args, job) {
   const cfg = id === FAST_ID ? fast : deep;
   job.model = cfg.key;
   job.modelId = id;
-  return localAsk(cfg, args, text);
+  return holdDeep(id, () => localAsk(cfg, args, text));
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);

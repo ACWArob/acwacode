@@ -808,23 +808,46 @@ function writeLease(lease) {
 
 const clearLease = () => NodeFS.rmSync(LEASE, { force: true });
 
+/** Marks deep work as recent, unless a swap is under way: its marker must not be overwritten. */
+function touchLease(model, usedAt = Date.now()) {
+  if (leaseState(readLease()) !== "swapping") writeLease({ model, usedAt });
+}
+
 /** Rewrites the lease's timestamp until stopped, so a long job or swap isn't mistaken for a dead one. */
 function keepLease(model, field) {
-  const write = () => writeLease({ model, [field]: Date.now() });
+  const write = () =>
+    field === "usedAt" ? touchLease(model) : writeLease({ model, [field]: Date.now() });
   write();
   const timer = setInterval(write, LEASE_BEAT_MS);
   timer.unref?.();
   return () => clearInterval(timer);
 }
 
+let deepJobs = 0;
+
 /** Runs deep work; every caller uses the deep model until it has been idle for its TTL. */
 export async function withDeepLease(model, job) {
+  const stop = keepLease(model, "usedAt");
+  deepJobs += 1;
+  try {
+    return await job();
+  } finally {
+    deepJobs -= 1;
+    stop();
+    touchLease(model);
+  }
+}
+
+/** Runs one request on a loaded deep model: it can't expire meanwhile, and its idle clock stays. */
+export async function holdDeep(model, job) {
+  const lease = readLease();
+  if (deepJobs > 0 || lease?.model !== model || leaseState(lease) !== "deep") return job();
   const stop = keepLease(model, "usedAt");
   try {
     return await job();
   } finally {
     stop();
-    writeLease({ model, usedAt: Date.now() });
+    touchLease(model, lease.usedAt);
   }
 }
 
@@ -833,6 +856,38 @@ const pause = (signal) =>
 
 async function waitOutSwap(signal) {
   while (!signal?.aborted && leaseState(readLease()) === "swapping") await pause(signal);
+}
+
+/**
+ * Runs `job` as the only process unloading or loading a model. A lock nobody has refreshed is taken
+ * over. Throws when `signal` aborts.
+ */
+async function withSwapLock(signal, job) {
+  const lock = `${LEASE}.lock`;
+  NodeFS.mkdirSync(NodePath.dirname(lock), { recursive: true });
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      NodeFS.writeFileSync(lock, String(process.pid), { flag: "wx" });
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    const held = NodeFS.statSync(lock, { throwIfNoEntry: false });
+    if (held && Date.now() - held.mtimeMs > SWAP_STALE_MS) NodeFS.rmSync(lock, { force: true });
+    else await pause(signal);
+  }
+  const beat = setInterval(() => {
+    const now = new Date();
+    NodeFS.utimes(lock, now, now, () => {});
+  }, LEASE_BEAT_MS);
+  beat.unref?.();
+  try {
+    return await job();
+  } finally {
+    clearInterval(beat);
+    NodeFS.rmSync(lock, { force: true });
+  }
 }
 
 const loadedModels = async () => (await execFile(LMS, ["ps"], { timeout: 30000 })).stdout;
@@ -1010,11 +1065,13 @@ async function measureFit(model, contexts) {
 export async function swapToDeep(deepId, { signal, retry = false } = {}) {
   const hasLms = NodeFS.existsSync(LMS);
   await waitOutSwap(signal);
-  const ps = hasLms ? await loadedModels() : "";
-  if (ps.includes(deepId)) {
-    writeLease({ model: deepId, usedAt: Date.now() });
-    return { ok: true };
-  }
+  signal?.throwIfAborted();
+  const alreadyLoaded = async () => {
+    const ps = hasLms ? await loadedModels() : "";
+    if (ps.includes(deepId)) touchLease(deepId);
+    return { ps, loaded: ps.includes(deepId) };
+  };
+  if ((await alreadyLoaded()).loaded) return { ok: true };
   const cantFit = async (reason, refused = false) => ({
     ok: false,
     reason,
@@ -1023,30 +1080,37 @@ export async function swapToDeep(deepId, { signal, retry = false } = {}) {
   });
   const backoff = judgeDeepFit({ refusedAt: retry ? undefined : deepRefusedAt });
   if (!backoff.ok) return cantFit(backoff.reason);
-  const stop = keepLease(deepId, "swappingAt");
-  let loaded = false;
-  try {
-    if (hasLms) {
-      await startServer();
-      if (!(await unloadOthers(ps, deepId, signal)))
-        return await cantFit("the other local model stayed busy for 2 minutes");
+  return withSwapLock(signal, async () => {
+    // Another process may have loaded it while this one waited for the lock.
+    const { ps, loaded: there } = await alreadyLoaded();
+    if (there) return { ok: true };
+    const stop = keepLease(deepId, "swappingAt");
+    let loaded = false;
+    try {
+      if (hasLms) {
+        await startServer();
+        const drained = await unloadOthers(ps, deepId, signal);
+        signal?.throwIfAborted();
+        if (!drained) return await cantFit("the other local model stayed busy for 2 minutes");
+      }
+      const verdict = await measureFit(deepId, DEEP_CONTEXTS);
+      signal?.throwIfAborted();
+      if (!verdict.ok) {
+        log(`deep model skipped: ${verdict.reason}`);
+        return await cantFit(verdict.reason);
+      }
+      if (hasLms) await loadModel(deepId, true, verdict.context);
+      loaded = true;
+      return { ok: true };
+    } catch (error) {
+      if (!(error instanceof DeepRefusedError)) throw error;
+      return await cantFit("LM Studio refused to load it: not enough memory", true);
+    } finally {
+      stop();
+      if (loaded) writeLease({ model: deepId, usedAt: Date.now() });
+      else clearLease();
     }
-    const verdict = await measureFit(deepId, DEEP_CONTEXTS);
-    if (!verdict.ok) {
-      log(`deep model skipped: ${verdict.reason}`);
-      return await cantFit(verdict.reason);
-    }
-    if (hasLms) await loadModel(deepId, true, verdict.context);
-    loaded = true;
-    return { ok: true };
-  } catch (error) {
-    if (!(error instanceof DeepRefusedError)) throw error;
-    return await cantFit("LM Studio refused to load it: not enough memory", true);
-  } finally {
-    stop();
-    if (loaded) writeLease({ model: deepId, usedAt: Date.now() });
-    else clearLease();
-  }
+  });
 }
 
 /** True once deep work has been over for its TTL, so the next small job swaps back. */
@@ -1061,6 +1125,37 @@ export async function sharedDeepModel({ image = false, signal } = {}) {
   if (image && !(await deepIsVision(lease.model))) return undefined;
   return lease.model;
 }
+
+/** Whether `model` is loaded, and with no less context than a load here would give it. */
+async function loadedWell(model) {
+  const ps = await loadedModels();
+  const present = ps.includes(model);
+  // LM Studio's just-in-time load can leave it with less context than any load here would.
+  const short = present && (await fetchLoadedContext(model)) < CONTEXT_LENGTH;
+  return { ps, present, ok: present && !short };
+}
+
+const loadFast = (model, signal) =>
+  withSwapLock(signal, async () => {
+    const { ps, present, ok } = await loadedWell(model);
+    if (ok) return;
+    const drained = await unloadOthers(ps, present ? undefined : model, signal);
+    signal?.throwIfAborted();
+    if (!drained) {
+      if (present) return;
+      throw new UserFacingError("The other local model is still busy. Try again in a minute.");
+    }
+    const stop = keepLease(model, "swappingAt");
+    try {
+      // The smallest length is what loads when even that fails the guard, as before.
+      const fit = await measureFit(model, FAST_CONTEXTS);
+      signal?.throwIfAborted();
+      await loadModel(model, false, fit.context ?? FAST_CONTEXTS.at(-1));
+    } finally {
+      stop();
+      clearLease();
+    }
+  });
 
 /**
  * Loads `model` and returns the id to call. While deep work is recent that is the deep model, so the
@@ -1080,22 +1175,10 @@ export async function ensureModel(
       if (shared !== undefined) return shared;
     }
     await waitOutSwap(signal);
+    signal?.throwIfAborted();
     if (NodeFS.existsSync(LMS)) {
       await startServer();
-      const ps = await loadedModels();
-      const present = ps.includes(model);
-      // LM Studio's just-in-time load can leave it with less context than any load here would.
-      const short = present && (await fetchLoadedContext(model)) < CONTEXT_LENGTH;
-      if (!present || short) {
-        if (await unloadOthers(ps, short ? undefined : model, signal)) {
-          clearLease();
-          // The smallest length is what loads when even that fails the guard, as before.
-          const fit = await measureFit(model, FAST_CONTEXTS);
-          await loadModel(model, false, fit.context ?? FAST_CONTEXTS.at(-1));
-        } else if (!present) {
-          throw new UserFacingError("The other local model is still busy. Try again in a minute.");
-        }
-      }
+      if (!(await loadedWell(model)).ok) await loadFast(model, signal);
     }
   }
   await requireServer(model);
@@ -1123,18 +1206,20 @@ async function streamCompletion({
   const timeout = AbortSignal.timeout(timeoutMs);
   let streamed = "";
   const send = (messages) =>
-    streamCompletionUntil({
-      model,
-      messages,
-      maxTokens,
-      signal: AbortSignal.any([signal, timeout]),
-      onText: (text) => {
-        streamed += text;
-        onText?.(text);
-      },
-      onThought,
-      thinking,
-    });
+    holdDeep(model, () =>
+      streamCompletionUntil({
+        model,
+        messages,
+        maxTokens,
+        signal: AbortSignal.any([signal, timeout]),
+        onText: (text) => {
+          streamed += text;
+          onText?.(text);
+        },
+        onThought,
+        thinking,
+      }),
+    );
   try {
     const sent = fitMessages(messages, inputBudget(await contextOf(model), maxTokens));
     try {
@@ -1483,8 +1568,15 @@ export function resolveInside(root, path) {
     : undefined;
 }
 
-const capOutput = (text) =>
-  text.length > AGENT_OUTPUT_CAP ? cutMiddle(text, AGENT_OUTPUT_CAP, saveOutput(text)) : text;
+// The full outputs saved for each folder: another thread's stay closed to it.
+const savedByFolder = new Map();
+
+function capOutput(folder, text) {
+  if (text.length <= AGENT_OUTPUT_CAP) return text;
+  const file = saveOutput(text);
+  if (file) savedByFolder.set(folder, (savedByFolder.get(folder) ?? new Set()).add(file));
+  return cutMiddle(text, AGENT_OUTPUT_CAP, file);
+}
 
 const AGENT_TOOL_INFO = {
   repo_map: { kind: "search", title: (a) => `Map ${a.path ?? "."}` },
@@ -1652,9 +1744,9 @@ async function throughRtk(shell, command, cwd) {
   return rewritten || command;
 }
 
-/** A saved full tool output, the one thing readable outside the folder. */
-const savedOutput = (path) =>
-  NodePath.isAbsolute(String(path ?? "")) ? resolveInside(outputDir(), path) : undefined;
+/** One of this folder's saved full outputs, the only thing readable outside it. */
+const savedOutput = (folder, path) =>
+  savedByFolder.get(folder)?.has(String(path)) ? String(path) : undefined;
 
 /** Script paths in a command that are already in the folder and weren't written by the agent. */
 function existingScripts(cwd, command, written) {
@@ -1709,6 +1801,7 @@ export async function runAgentTool(
     });
     const exit = result.ok ? 0 : (result.error?.code ?? "error");
     return capOutput(
+      cwd,
       redact(
         `exit ${exit}\n${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ""}`,
         secrets.values,
@@ -1717,7 +1810,7 @@ export async function runAgentTool(
   }
   if (tool === "search") {
     const pattern = String(args.pattern ?? "");
-    const target = resolveInside(cwd, args.path ?? ".") ?? savedOutput(args.path);
+    const target = resolveInside(cwd, args.path ?? ".") ?? savedOutput(cwd, args.path);
     if (!pattern) return "Error: give a pattern.";
     if (target === undefined) return "Error: that path is outside the folder.";
     const result = await execFile(
@@ -1736,21 +1829,28 @@ export async function runAgentTool(
     );
     const lines = result.stdout.split("\n").filter(Boolean).slice(0, 80);
     return lines.length
-      ? capOutput(lines.map((l) => l.replace(`${cwd}/`, "")).join("\n"))
+      ? capOutput(cwd, lines.map((l) => l.replace(`${cwd}/`, "")).join("\n"))
       : "No matches.";
   }
   const target =
     resolveInside(cwd, args.path ?? ".") ??
-    (tool === "read_file" ? savedOutput(args.path) : undefined);
+    (tool === "read_file" ? savedOutput(cwd, args.path) : undefined);
   if (target === undefined) return "Error: that path is outside the folder.";
-  if (tool === "repo_map") return capOutput(await repoMap(target, { focus: args.focus ?? "" }));
+  if (tool === "repo_map") {
+    try {
+      if (!NodeFS.statSync(target).isDirectory()) return "Error: give a folder.";
+      return capOutput(cwd, await repoMap(target, { focus: args.focus ?? "" }));
+    } catch (error) {
+      return `Error: ${error.code ?? error.message}`;
+    }
+  }
   if (tool === "list_dir") {
     try {
       const entries = NodeFS.readdirSync(target, { withFileTypes: true })
         .filter((e) => e.name !== ".git" && e.name !== "node_modules")
         .map((e) => (e.isDirectory() ? `${e.name}/` : e.name))
         .sort();
-      return entries.length ? capOutput(entries.join("\n")) : "(empty)";
+      return entries.length ? capOutput(cwd, entries.join("\n")) : "(empty)";
     } catch (error) {
       return `Error: ${error.code ?? error.message}`;
     }
@@ -1761,7 +1861,7 @@ export async function runAgentTool(
       const start = Math.max(1, Number.parseInt(String(args.start_line ?? 1), 10) || 1);
       const slice = lines.slice(start - 1, start - 1 + 200);
       const more = lines.length > start - 1 + 200 ? `\n[${lines.length} lines in total]` : "";
-      return capOutput(slice.map((l, i) => `${start + i}: ${l}`).join("\n") + more);
+      return capOutput(cwd, slice.map((l, i) => `${start + i}: ${l}`).join("\n") + more);
     } catch (error) {
       return `Error: ${error.code ?? error.message}`;
     }
@@ -1878,8 +1978,11 @@ export async function runLocalAgent({
   return "The local model ran out of steps before finishing.";
 }
 
+const completeAgentStep = (model, messages, signal, maxTokens) =>
+  holdDeep(model, () => requestAgentStep(model, messages, signal, maxTokens));
+
 /** One non-streamed agent step, constrained to the step format. */
-async function completeAgentStep(model, messages, signal, maxTokens) {
+async function requestAgentStep(model, messages, signal, maxTokens) {
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1999,7 +2102,7 @@ function runAgent() {
     };
     if (deepId === undefined) return fallback(DEEP_MISSING);
     const next = await swapOrAsk(sessionId, deepId, signal);
-    if (next === "stop") return "";
+    if (next.said !== undefined) return next.said;
     if (next === "e4b") return fallback(DEEP_DECLINED);
     try {
       return await withDeepLease(deepId, async () => {
@@ -2019,14 +2122,15 @@ function runAgent() {
     }
   };
 
-  /** Swaps to deep; when it can't fit, says why and lets the user retry. "deep", "e4b" or "stop". */
+  /** Swaps to deep; when it can't fit, says why and lets the user retry. "deep", "e4b" or what it said. */
   const swapOrAsk = async (sessionId, deepId, signal) => {
     let swap = await swapToDeep(deepId, { signal });
     while (!swap.ok && !signal.aborted) {
       const message = cantFitMessage(swap);
       if (!canAsk) {
-        update(sessionId, "agent_message_chunk", `${message} Send "try again" to retry.`);
-        return "stop";
+        const said = `${message} Send "try again" to retry.`;
+        update(sessionId, "agent_message_chunk", said);
+        return { said };
       }
       const reply = await requestClient(
         "elicitation/create",
@@ -2055,11 +2159,11 @@ function runAgent() {
       if (next === "e4b") return "e4b";
       if (next !== "retry") {
         update(sessionId, "agent_message_chunk", message);
-        return "stop";
+        return { said: message };
       }
       swap = await swapToDeep(deepId, { signal, retry: true });
     }
-    return swap.ok && !signal.aborted ? "deep" : "stop";
+    return swap.ok && !signal.aborted ? "deep" : { said: "" };
   };
 
   const answerDeepTextOnly = async (sessionId, deepId, signal, turn, history) => {

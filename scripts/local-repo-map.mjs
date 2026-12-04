@@ -85,7 +85,9 @@ function readSource(root, path) {
   let text;
   try {
     const file = NodePath.join(root, path);
-    // A link may point outside the folder.
+    // A link, the file or a folder above it, may point outside the folder.
+    if (!NodeFS.realpathSync(file).startsWith(NodeFS.realpathSync(root) + NodePath.sep))
+      return undefined;
     const stat = NodeFS.lstatSync(file);
     if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return undefined;
     text = NodeFS.readFileSync(file, "utf8");
