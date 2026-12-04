@@ -64,7 +64,6 @@ const FAST_TTL_SECONDS = 600;
 // vm_stat free pages say nothing useful on macOS; memory_pressure's free percentage does.
 const DEEP_MIN_FREE_PERCENT = 25;
 const DEEP_REFUSAL_BACKOFF_MS = 5 * 60000;
-const SWAP_MAX_PERCENT = 75;
 // One local chat model at a time across every process that calls LM Studio. This file says a swap is
 // under way, or that deep work was recent; apps/server/src/textGeneration/localGemma.ts reads it too.
 const LEASE = NodePath.join(NodeOS.homedir(), ".kotrai-local", "deep.json");
@@ -439,12 +438,6 @@ export function parseMemoryPressure(text) {
   return match ? Number(match[1]) : undefined;
 }
 
-/** Percent of swap in use from `sysctl -n vm.swapusage`, or undefined when unreadable. */
-export function parseSwapPercent(text) {
-  const match = /total = ([\d.]+)M\s+used = ([\d.]+)M/.exec(String(text));
-  return match && Number(match[1]) > 0 ? (Number(match[2]) / Number(match[1])) * 100 : undefined;
-}
-
 /** "swapping" while a swap runs, "deep" while deep work is recent, then "expired"; "none" otherwise. */
 export function leaseState(lease, now = Date.now()) {
   if (typeof lease?.model !== "string") return "none";
@@ -504,13 +497,13 @@ export const cantFitMessage = ({ reason, top }) =>
 export const loadRefused = (text) => /insufficient system resources/i.test(String(text));
 
 /**
- * Whether deep may load, judged with the other local model already unloaded, so its memory and swap
- * count as free. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms.
+ * Whether deep may load, judged with the other local model already unloaded, so its memory counts as
+ * free. `estimate` is the `--estimate-only` run ({ ok, output }), undefined without lms. Swap isn't
+ * judged: macOS shrinks the swap file as it empties, so its percentage stays high with RAM free.
  */
 export function judgeDeepFit({
   estimate,
   freePercent,
-  swapPercent,
   refusedAt,
   now = Date.now(),
   totalGiB = Number(process.env.LOCAL_TOTAL_GIB) || NodeOS.totalmem() / 2 ** 30,
@@ -523,11 +516,6 @@ export function judgeDeepFit({
     if (!fits) return { ok: false, reason: `LM Studio estimates it won't fit${need}` };
     if (!estimate.ok) return { ok: false, reason: "LM Studio's memory estimate failed" };
   }
-  if (swapPercent !== undefined && swapPercent > SWAP_MAX_PERCENT)
-    return {
-      ok: false,
-      reason: `swap is still ${Math.round(swapPercent)}% full with the other local model unloaded (limit ${SWAP_MAX_PERCENT}%)`,
-    };
   if (freePercent === undefined) return { ok: true, reason: "" };
   // Free memory after the load, not before it: 64% free still crashed the Mac under a 15 GiB model.
   const needGiB = estimate === undefined ? undefined : parseLoadEstimate(estimate.output).totalGiB;
@@ -1026,10 +1014,7 @@ async function memoryUsers() {
 
 /** The memory guard's verdict for the first of `contexts` that fits, with that `context`. */
 async function measureFit(model, contexts) {
-  const [pressure, swap] = await Promise.all([
-    execFile("memory_pressure", [], { timeout: 10000 }),
-    execFile("sysctl", ["-n", "vm.swapusage"], { timeout: 10000 }),
-  ]);
+  const pressure = await execFile("memory_pressure", [], { timeout: 10000 });
   let verdict;
   for (const context of contexts) {
     const estimate = NodeFS.existsSync(LMS)
@@ -1050,7 +1035,6 @@ async function measureFit(model, contexts) {
     verdict = judgeDeepFit({
       estimate: estimate && { ok: estimate.ok, output: `${estimate.stdout}\n${estimate.stderr}` },
       freePercent: pressure.ok ? parseMemoryPressure(pressure.stdout) : undefined,
-      swapPercent: swap.ok ? parseSwapPercent(swap.stdout) : undefined,
     });
     if (verdict.ok) return { ...verdict, context };
   }

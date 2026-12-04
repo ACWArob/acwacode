@@ -86,7 +86,6 @@ interface LocalChatModule {
   readonly parseMemoryPressure: (text: string) => number | undefined;
   readonly loadRefused: (text: string) => boolean;
   readonly judgeDeepFit: (input: {
-    readonly swapPercent?: number;
     readonly estimate?: { readonly ok: boolean; readonly output: string };
     readonly freePercent?: number;
     readonly refusedAt?: number;
@@ -94,7 +93,6 @@ interface LocalChatModule {
     readonly totalGiB?: number;
   }) => { ok: boolean; reason: string };
   readonly leaseState: (lease: unknown, now?: number) => string;
-  readonly parseSwapPercent: (text: string) => number | undefined;
   readonly topMemoryUsers: (
     topOutput: string,
     psOutput: string,
@@ -157,7 +155,6 @@ const {
   isVisionModel,
   judgeDeepFit,
   leaseState,
-  parseSwapPercent,
   topMemoryUsers,
   loadRefused,
   modelList,
@@ -801,34 +798,7 @@ describe("local models", () => {
     expect(judgeDeepFit({ refusedAt: 1000, now: 1000 + 6 * 60000 }).ok).toBe(true);
   });
 
-  it.each([
-    // Measured after the other local model is unloaded, so its memory and swap already count as free.
-    ["fits with swap under the limit", { freePercent: 70, swapPercent: 74 }, ""],
-    [
-      "is blocked while swap would still be over 75%",
-      { freePercent: 70, swapPercent: 96 },
-      "swap is still 96% full with the other local model unloaded (limit 75%)",
-    ],
-    ["fits when swap can't be read", { freePercent: 70 }, ""],
-    [
-      "is blocked when free memory is too low whatever the swap",
-      { freePercent: 40, swapPercent: 10 },
-      "memory would drop to 5% free (need 25%)",
-    ],
-  ])("a swap to a 8.5 GiB model %s", (_name, measured, reason) => {
-    const estimate = { ok: true, output: estimateOutput(8.5, true) };
-    expect(judgeDeepFit({ estimate, totalGiB: 24, ...measured })).toEqual({
-      ok: reason === "",
-      reason,
-    });
-  });
-
-  it("reads swap use, and keeps the deep lease only while deep work is recent", () => {
-    expect(parseSwapPercent("total = 20480.00M  used = 19770.88M  free = 709.12M")).toBeCloseTo(
-      96.5,
-      1,
-    );
-    expect(parseSwapPercent("")).toBeUndefined();
+  it("keeps the deep lease only while deep work is recent", () => {
     expect(leaseState(null)).toBe("none");
     expect(leaseState({ model: QWEN, swappingAt: 1000 }, 2000)).toBe("swapping");
     // A swapper that died stops blocking the others.
@@ -1080,36 +1050,36 @@ function startAgent(
   env: Record<string, string>,
   {
     freePercent = 71,
-    swapPercent = 10,
     lms,
     loaded = [],
     sdk,
     elicit,
   }: {
     freePercent?: number;
-    swapPercent?: number;
     lms?: "fits" | "too-big" | "tight" | "refuse" | "busy";
     sdk?: "takes" | "rejects";
     loaded?: ReadonlyArray<string>;
     /** Answers the agent's questions; without it the client says it can't be asked. */
-    elicit?: (message: string, setSwap: (percent: number) => void) => string;
+    elicit?: (message: string, setFree: (percent: number) => void) => string;
   } = {},
 ) {
   const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "local-chat-home-"));
   // Fake memory_pressure so the memory guard sees the same Mac on every OS.
   const bin = NodePath.join(home, "bin");
   NodeFS.mkdirSync(bin);
+  const setFree = (percent: number) =>
+    NodeFS.writeFileSync(NodePath.join(home, "pressure.txt"), memoryPressureOutput(percent));
+  setFree(freePercent);
   NodeFS.writeFileSync(
     NodePath.join(bin, "memory_pressure"),
-    `#!/bin/sh\ncat <<'EOF'\n${memoryPressureOutput(freePercent)}\nEOF\n`,
+    `#!/bin/sh\nexec /bin/cat '${NodePath.join(home, "pressure.txt")}'\n`,
     { mode: 0o755 },
   );
-  const setSwap = (percent: number) =>
-    NodeFS.writeFileSync(
-      NodePath.join(home, "swap.txt"),
-      `total = 1000.00M  used = ${percent * 10}.00M  free = ${1000 - percent * 10}.00M`,
-    );
-  setSwap(swapPercent);
+  // Every fake Mac has a nearly full swap, which must never block a load by itself.
+  NodeFS.writeFileSync(
+    NodePath.join(home, "swap.txt"),
+    "total = 1000.00M  used = 960.00M  free = 40.00M",
+  );
   NodeFS.writeFileSync(NodePath.join(home, "top.txt"), TOP_OUTPUT);
   NodeFS.writeFileSync(NodePath.join(home, "ps.txt"), PS_OUTPUT);
   for (const [name, file] of [
@@ -1159,7 +1129,7 @@ function startAgent(
       notifications.push(update);
       for (const listener of listeners) listener(update);
     } else if (message.method === "elicitation/create" && elicit) {
-      const next = elicit(message.params.message, setSwap);
+      const next = elicit(message.params.message, setFree);
       child.stdin.write(
         `${JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { action: "accept", content: { next } } })}\n`,
       );
@@ -1674,10 +1644,10 @@ describe("local chat agent over stdio", () => {
         { LOCAL_MODEL_URL: model.url },
         {
           lms: "fits",
-          swapPercent: 96,
-          elicit: (message, setSwap) => {
+          freePercent: 40,
+          elicit: (message, setFree) => {
             asked.push(message);
-            setSwap(40);
+            setFree(71);
             return "retry";
           },
         },
@@ -1685,7 +1655,7 @@ describe("local chat agent over stdio", () => {
       const { sessionId } = await openSession(agent, DEEP, { canAsk: true });
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
       expect(asked).toEqual([
-        `Deep (local) can't fit right now: swap is still 96% full with the other local model unloaded (limit 75%). Using the most memory: ${TOP_USERS}.`,
+        `Deep (local) can't fit right now: memory would drop to 17% free (need 25%). Using the most memory: ${TOP_USERS}.`,
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN]);
       expect(chips(agent.notifications)).toEqual([]);
@@ -1697,7 +1667,7 @@ describe("local chat agent over stdio", () => {
   it("answers with the reason, not another model, when Qwen can't fit and it can't ask", async () => {
     const model = await startFakeModel(["gemma-4-e4b-it", QWEN]);
     try {
-      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { swapPercent: 96 });
+      await using agent = startAgent({ LOCAL_MODEL_URL: model.url }, { freePercent: 10 });
       const { sessionId } = await openSession(agent, DEEP);
       await agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Hi" }] });
       expect(messageText(agent.notifications)).toContain(`${TOP_USERS}. Send "try again"`);
