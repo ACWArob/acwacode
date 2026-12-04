@@ -26,7 +26,9 @@ agent's default model.
 The composer shows **Replying to** and the agent before you send. Click it to choose:
 
 - **Auto** routes each message as described above.
-- **A model** keeps the channel on that model, even for code or research, until you pick another.
+- **A model** keeps the channel on that model, even for code or research or after a failed run,
+  until you pick another. While that model's usage is used up, someone else answers, and the label
+  says who.
 - **Everyone** asks every agent in turn. Each one sees the earlier answers, and Claude speaks last
   and sums up what the group decided.
 - **Team** is for tasks: the message goes to Claude, who splits it into parts and runs them on the

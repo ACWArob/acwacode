@@ -38,6 +38,7 @@ vi.mock(import("../../state/threads"), async (original) => {
 import { render } from "../../../test/render";
 import { deriveEffectiveComposerModelState, useComposerDraftStore } from "../../composerDraftStore";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
+import { useComposerAgentPickStore } from "./composerNoteMode";
 import { useComposerSelection } from "./useComposerSelection";
 
 // Kept alive so a shell set before the hook mounts is still there when it saves a pick.
@@ -168,6 +169,11 @@ it("saves a re-picked model again when its first save failed", async () => {
   const pick = page.getByRole("button", { name: "Pick the model" });
   await pick.click();
   await vi.waitFor(() => expect(setModelSelection).toHaveBeenCalledTimes(1));
+  // In a channel the picker also names who answers next.
+  expect(useComposerAgentPickStore.getState().picks[`${environmentId}:${thread.id}`]).toEqual({
+    instanceId: antigravity,
+    model: "auto-smart",
+  });
   await pick.click();
 
   const autoSave = expect.objectContaining({

@@ -89,45 +89,11 @@ describe("resolveLastAgentSelection", () => {
       claude,
     ],
     [
-      "the last working agent instead of a pick whose model the provider just rejected",
+      "a picked model, even one the provider just rejected",
       {
         runs: [
           { ordinal: 1, modelSelection: claude, status: "completed" as const },
           { ordinal: 2, modelSelection: argon, status: "failed" as const },
-        ],
-        pick: argon,
-      },
-      claude,
-    ],
-    [
-      "the general route when the rejected pick is the only agent that ran",
-      {
-        runs: [{ ordinal: 1, modelSelection: argon, status: "failed" as const }],
-        pick: argon,
-        route: generalCodex,
-      },
-      codex,
-    ],
-    [
-      "a pick that failed once but completed a run since",
-      {
-        runs: [
-          { ordinal: 1, modelSelection: argon, status: "failed" as const },
-          { ordinal: 2, modelSelection: argon, status: "completed" as const },
-        ],
-        pick: argon,
-      },
-      argon,
-    ],
-    [
-      "a pick whose same instance failed only on another model",
-      {
-        runs: [
-          {
-            ordinal: 1,
-            modelSelection: { ...argon, model: "gemini-4-neon" },
-            status: "failed" as const,
-          },
         ],
         pick: argon,
       },

@@ -95,10 +95,9 @@ export function lastWorkingSelection(runs: ReadonlyArray<RunOutcome>): ModelSele
 }
 
 /**
- * Who a message without an @mention goes to, unless the user switched to notes (null posts a
- * note): the agent the user picked, else a clear topic picks its paid agent, a follow-up stays with the agent of the channel's last run that didn't fail, and
- * anything else goes to the general pick (Opus). A pick or topic whose model just failed in this
- * thread is skipped, so a rejected model doesn't fail every retry.
+ * Who a message without an @mention goes to (null posts a note): the user's pick, even after it
+ * failed; else a topic's agent; else the last agent that worked; else the general pick (Opus).
+ * A topic or last agent whose model just failed here is skipped, so it doesn't fail every retry.
  */
 export function resolveLastAgentSelection(input: {
   readonly runs: ReadonlyArray<RunOutcome>;
@@ -114,7 +113,7 @@ export function resolveLastAgentSelection(input: {
   if (input.noteMode) return null;
   const usable = (selection: ModelSelection | null): selection is ModelSelection =>
     selection !== null && input.isRoutable(selection) && !isFailedSelection(input.runs, selection);
-  if (usable(input.pick)) return input.pick;
+  if (input.pick !== null && input.isRoutable(input.pick)) return input.pick;
   const topic = input.route.topic?.selection ?? null;
   if (usable(topic)) return topic;
   const latest = lastWorkingSelection(input.runs);
