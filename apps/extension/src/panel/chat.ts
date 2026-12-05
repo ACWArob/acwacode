@@ -23,10 +23,12 @@ import { readSharedPage, type SharedPage, sharedPageBlock } from "@t3tools/share
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
+import { draftBriefing, type DraftKind, proposeNote } from "./draft.ts";
 import { pendingQuestions, replyCommand } from "./replies.ts";
 
-export const BROWSER_HINT =
-  "(Sent from the kotrai Chrome panel. If I ask you to do something in my browser, use the browser_* tools from T3 Code: browser_open, then work from browser_read, and call browser_done when finished. If a step needs me, such as a login, password, code, CAPTCHA or download, call browser_done with keepOpen true and tell me what to do.)";
+const PANEL = "(Sent from the kotrai Chrome panel.";
+const BROWSER_HINT =
+  "For anything smaller, answer or act as usual: if I ask you to do something in my browser, use the browser_* tools from T3 Code: browser_open, then work from browser_read, and call browser_done when finished. If a step needs me, such as a login, password, code, CAPTCHA or download, call browser_done with keepOpen true and tell me what to do.";
 
 const TITLE_MAX_CHARS = 60;
 
@@ -65,17 +67,23 @@ export function chatSend(input: {
   /** The tab being shared, which goes along with the message. */
   readonly shared: SharedPage | null;
   readonly model: ModelSelection;
+  /** Ask for a draft to start by hand, instead of having the agent do it. */
+  readonly draft?: DraftKind | undefined;
+  /** The agents a draft may name, as `agentList` words it. */
+  readonly agents: string;
   readonly newId: () => string;
 }): ChatSend {
-  const { target, shared, model, newId } = input;
+  const { target, shared, model, draft, agents, newId } = input;
   const typed = input.text.trim();
-  const body = shared ? `${typed}\n\n${sharedPageBlock(shared, newId().slice(0, 8))}` : typed;
+  const sent = shared ? `${typed}\n\n${sharedPageBlock(shared, newId().slice(0, 8))}` : typed;
+  const body = draft ? `${sent}\n\n${draftBriefing(draft, agents)}` : sent;
 
   if (target.thread === null) {
     const { threadId } = target;
     // The server reroutes a chat-only model's action requests by reading the words, so none are
-    // added, and a shared tab brings its own instructions.
-    const hinted = shared || isChatOnlyModel(model.model) ? body : `${body}\n\n${BROWSER_HINT}`;
+    // added. A shared tab brings its own instructions for acting on it.
+    const hint = `${PANEL} ${proposeNote(agents)}${shared ? "" : `\n${BROWSER_HINT}`})`;
+    const hinted = draft || isChatOnlyModel(model.model) ? body : `${body}\n\n${hint}`;
     return {
       type: "launch",
       threadId,
@@ -114,16 +122,20 @@ export function chatSend(input: {
 const BRIEFING = /\n\n\((?:Sent from the kotrai Chrome panel\.|kotrai browser task:)[\s\S]*$/;
 const PAGE = /(?:^|\n\n)Page: (\S+)(?:\nSelected text:\n((?:> [^\n]*(?:\n|$))+))?$/;
 
+const DRAFT_ASKED = /\(Sent from the kotrai Chrome panel\. Draft only: (plan|tasks)\./;
+
 /** A user message as the user wrote it: without the agent briefing, with its page set apart. */
 export function readUserMessage(message: string) {
   // The shared block comes out first: nothing a page says may pass for a briefing.
   const sent = readSharedPage(message);
+  const asked = DRAFT_ASKED.exec(sent.text)?.[1] as DraftKind | undefined;
+  const draft = asked && { draft: asked };
   const shown = sent.text.replace(BRIEFING, "").trimEnd();
-  if (sent.page) return { text: shown.trim(), page: sent.page };
+  if (sent.page) return { text: shown.trim(), page: sent.page, ...draft };
   const page = PAGE.exec(shown);
-  if (page === null) return { text: shown };
+  if (page === null) return { text: shown, ...draft };
   const quoted = page[2]?.trimEnd().replace(/^> /gm, "").length ?? 0;
-  return { text: shown.slice(0, page.index).trim(), page: { url: page[1]!, quoted } };
+  return { text: shown.slice(0, page.index).trim(), page: { url: page[1]!, quoted }, ...draft };
 }
 
 export interface ThreadView {
@@ -188,6 +200,7 @@ export type ChatRow =
       readonly id: string;
       readonly text: string;
       readonly page?: { readonly url: string; readonly title?: string; readonly quoted: number };
+      readonly draft?: DraftKind;
     }
   | {
       readonly type: "agent";

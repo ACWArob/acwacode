@@ -9,14 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  applyThreadItem,
-  BROWSER_HINT,
-  chatRows,
-  chatSend,
-  emptyThreadView,
-  readUserMessage,
-} from "./chat.ts";
+import { applyThreadItem, chatRows, chatSend, emptyThreadView, readUserMessage } from "./chat.ts";
 
 const sonnet = ModelSelection.make({
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -46,6 +39,8 @@ const existing = (shell = thread(), projection?: OrchestrationV2ThreadProjection
   projection,
 });
 
+const HINT = "(Sent from the kotrai Chrome panel. Before you do anything";
+
 let ids = 0;
 const send = (input: Partial<Parameters<typeof chatSend>[0]>) =>
   chatSend({
@@ -53,6 +48,7 @@ const send = (input: Partial<Parameters<typeof chatSend>[0]>) =>
     text: "Summarize this",
     shared: null,
     model: sonnet,
+    agents: "AGENTS",
     newId: () => `id-${(ids += 1)}`,
     ...input,
   });
@@ -69,9 +65,25 @@ describe("chatSend", () => {
         modelSelection: sonnet,
         runtimeMode: "full-access",
         workspaceStrategy: { type: "root" },
-        initialMessage: { text: `Open example.com\nand read it\n\n${BROWSER_HINT}` },
+        initialMessage: {
+          text: expect.stringContaining(`Open example.com\nand read it\n\n${HINT}`),
+        },
       },
     });
+  });
+
+  it.each([
+    ["a new chat", fresh],
+    ["an existing one", existing()],
+  ])("asks for a draft alone, with no go-ahead to act, in %s", (_name, target) => {
+    const sent = send({ target, draft: "plan", text: "apply to these 5 internships" });
+    const text =
+      sent.type === "launch"
+        ? sent.input.initialMessage!.text
+        : (sent.command as { text: string }).text;
+    expect(text).toContain("Draft only: plan. Do not carry any of it out");
+    expect(text).not.toContain("if I ask you to do something in my browser");
+    expect(readUserMessage(text)).toEqual({ text: "apply to these 5 internships", draft: "plan" });
   });
 
   it("continues an existing thread on its own model with just the words typed", () => {
@@ -110,7 +122,7 @@ describe("chatSend", () => {
     expect(text).toContain("Summarize this\n\n<shared-tab id=");
     expect(text).toContain("URL: https://example.com/a\nTitle: An example");
     expect(text).toContain("Selected text:\n> one\n> two\nPage text:\nHello");
-    expect(text).not.toContain(BROWSER_HINT);
+    expect(text).not.toContain("if I ask you to do something in my browser");
     // The chat shows what was typed and which tab went with it, not the page.
     expect(readUserMessage(text)).toEqual({
       text: "Summarize this",
@@ -149,7 +161,7 @@ const snapshot = {
     messages: [],
     turnItems: [],
     visibleTurnItems: [
-      item(0, { type: "user_message", text: `Open it\n\n${BROWSER_HINT}` }),
+      item(0, { type: "user_message", text: `Open it\n\n${HINT}.)` }),
       item(1, {
         type: "dynamic_tool",
         toolName: "mcp__t3-code__browser_open",

@@ -4,37 +4,27 @@ import {
   type ModelSelection,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
-  ProjectId,
-  ThreadId,
-  WS_METHODS,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
 import * as Effect from "effect/Effect";
-import {
-  ArrowUp,
-  Check,
-  Copy,
-  ExternalLink,
-  Globe,
-  History,
-  Search,
-  Square,
-  SquarePen,
-} from "lucide-react";
+import { Check, Copy, Globe, ListChecks, Search, Square } from "lucide-react";
 import { useState } from "react";
 
-import { rememberChat } from "../chats.ts";
 import type { HostState, TaskTabs } from "../host.ts";
-import { readSession, SESSION, showTab, tellWorker } from "../messages.ts";
+import { showTab } from "../messages.ts";
 import { isRunning, statusLabel } from "../threads.ts";
 import mark from "../../../../assets/kotrai/north-star-small.svg";
-import { chatRows, type ChatRow, chatSend, type ChatStep, recentChats } from "./chat.ts";
+import { chatRows, type ChatRow, type ChatStep, recentChats } from "./chat.ts";
+import { Composer } from "./Composer.tsx";
+import { DRAFT_LABELS, type DraftKind, readDraft } from "./draft.ts";
+import { type DraftActions, DraftCard } from "./DraftCard.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { defaultSelection } from "./models.ts";
-import { PromptBox } from "./PromptBox.tsx";
 import { pendingQuestions, replyCommand } from "./replies.ts";
-import { isSharingHere, type PanelTab, ShareRow } from "./ShareTab.tsx";
+import { deliver, sendChat } from "./send.ts";
+import { isSharingHere, type PanelTab, ShareChip } from "./ShareTab.tsx";
 import {
   ApprovalNotice,
   errorText,
@@ -56,25 +46,24 @@ interface Props {
   readonly tab: PanelTab;
   readonly kotraiUrl: string;
   readonly openChat: ThreadId | null;
-  readonly setOpenChat: (threadId: ThreadId | null) => void;
+  readonly setOpenChat: (threadId: ThreadId) => void;
+  /** The chat list is showing in place of the conversation. */
+  readonly history: boolean;
+  readonly drafts: DraftActions;
 }
 
 /** Keyed by chat, so a half-written message never follows you into another thread. */
 export function ChatView(props: Props) {
-  /** With no chat open: a blank new one, rather than the history. */
-  const [blank, setBlank] = useState(false);
-  const show = (next: boolean) => {
-    setBlank(next);
-    props.setOpenChat(null);
-  };
   return (
-    <Conversation
-      key={props.openChat ?? "new"}
-      {...props}
-      blank={blank}
-      onHistory={() => show(false)}
-      onNewChat={() => show(true)}
-    />
+    <div className="mode">
+      {props.history && (
+        <Recents server={props.server} host={props.host} setOpenChat={props.setOpenChat} />
+      )}
+      {/* Stays mounted behind the history, so a half-written message is still there. */}
+      <div className="mode" hidden={props.history}>
+        <Conversation key={props.openChat ?? "new"} {...props} />
+      </div>
+    </div>
   );
 }
 
@@ -90,9 +79,10 @@ const needsUser = (host: HostState | undefined, threadId: ThreadId) =>
 
 function Welcome() {
   return (
-    <div className="scroll empty">
+    <div className="scroll greeting">
       <img src={mark} alt="" />
-      <p>Ask an agent anything, share this tab to ask about it, or have it work in your browser.</p>
+      <h1>What can I help with?</h1>
+      <p>Ask anything, share this tab to ask about it, or have an agent work in your browser.</p>
     </div>
   );
 }
@@ -102,7 +92,7 @@ function Recents(props: Pick<Props, "server" | "host" | "setOpenChat">) {
   const [now] = useState(() => Date.now());
   const { shell } = props.server;
   const chats = shell ? recentChats(shell, query, SHOWN_CHATS) : [];
-  if (shell && shell.threads.length === 0) return <Welcome />;
+  if (shell && shell.threads.length === 0) return <p className="scroll hint">No chats yet.</p>;
   return (
     <div className="scroll recents">
       <label className="search">
@@ -161,7 +151,53 @@ function Steps({ steps }: { readonly steps: ReadonlyArray<ChatStep> }) {
   );
 }
 
-function Reply({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
+/** A reply's words, with any draft in it as a card to edit and start. */
+function ReplyBody(props: {
+  readonly id: string;
+  readonly text: string;
+  readonly streaming: boolean;
+  readonly server: Server;
+  readonly drafts: DraftActions;
+}) {
+  const reply = readDraft(props.text);
+  if (reply.type === "none" || reply.type === "unreadable") {
+    return (
+      <>
+        <Markdown text={props.text} />
+        {reply.type === "unreadable" && (
+          <p className="error">kotrai could not read that draft. Ask the agent to send it again.</p>
+        )}
+      </>
+    );
+  }
+  const writing = props.streaming ? (
+    <p className="working">
+      <ListChecks aria-hidden />
+      Drafting…
+    </p>
+  ) : null;
+  return (
+    <>
+      {reply.before && <Markdown text={reply.before} />}
+      {reply.type === "open"
+        ? (writing ?? (
+            <p className="error">The draft was cut off. Ask the agent to send it again.</p>
+          ))
+        : (writing ?? (
+            <DraftCard
+              id={props.id}
+              proposed={reply.proposed}
+              server={props.server}
+              actions={props.drafts}
+            />
+          ))}
+      {reply.type === "draft" && reply.after && <Markdown text={reply.after} />}
+    </>
+  );
+}
+
+function Reply(props: Parameters<typeof ReplyBody>[0]) {
+  const { text, streaming } = props;
   const [copied, setCopied] = useState<boolean>();
   const copy = () =>
     void navigator.clipboard.writeText(text).then(
@@ -173,7 +209,7 @@ function Reply({ text, streaming }: { readonly text: string; readonly streaming:
     );
   return (
     <div className="reply">
-      <Markdown text={text} />
+      <ReplyBody {...props} />
       {!streaming && (
         <IconButton
           label={copied === undefined ? "Copy reply" : copied ? "Copied" : "Could not copy"}
@@ -190,12 +226,15 @@ function Row(props: {
   readonly row: ChatRow;
   readonly pendingId: string | undefined;
   readonly answer: (text: string) => void;
+  readonly server: Server;
+  readonly drafts: DraftActions;
 }) {
   const { row } = props;
   switch (row.type) {
     case "user":
       return (
         <div className="bubble">
+          {row.draft && <span className="asked">{DRAFT_LABELS[row.draft]}</span>}
           {row.text && <p>{row.text}</p>}
           {row.page && (
             <a className="page-tag" href={row.page.url} target="_blank" rel="noreferrer">
@@ -207,7 +246,15 @@ function Row(props: {
         </div>
       );
     case "agent":
-      return <Reply text={row.text} streaming={row.streaming} />;
+      return (
+        <Reply
+          id={row.id}
+          text={row.text}
+          streaming={row.streaming}
+          server={props.server}
+          drafts={props.drafts}
+        />
+      );
     case "steps":
       return <Steps steps={row.steps} />;
     case "question": {
@@ -254,13 +301,7 @@ function TabNotice({ tabs }: { readonly tabs: TaskTabs | undefined }) {
   );
 }
 
-function Conversation(
-  props: Props & {
-    readonly blank: boolean;
-    readonly onHistory: () => void;
-    readonly onNewChat: () => void;
-  },
-) {
+function Conversation(props: Props) {
   const { server, openChat } = props;
   const thread: OrchestrationV2ThreadShell | undefined = server.shell?.threads.find(
     (each) => each.id === openChat,
@@ -281,23 +322,10 @@ function Conversation(
   const rows = chatRows(projection);
   const href = `${props.kotraiUrl}/${openChat}`;
   const ready = server.client && model && (!openChat || (thread && projection));
+  const answering = thread && pendingQuestions(thread, projection ?? undefined).length > 0;
 
   const dispatch = async (command: OrchestrationV2Command) => {
     await Effect.runPromise(server.client![ORCHESTRATION_V2_WS_METHODS.dispatchCommand](command));
-  };
-
-  /** Anything that sets a thread going, so Stop all covers it from its first moment. */
-  const deliver = async (
-    threadId: ThreadId,
-    /** When the user pressed send. */
-    startedAt: number,
-    work: () => Promise<unknown>,
-  ) => {
-    await rememberChat(threadId);
-    await work();
-    if (((await readSession<number>(SESSION.stoppedAll)) ?? 0) >= startedAt) {
-      await stop({ type: "stop", threadIds: [threadId] });
-    }
   };
 
   /** A tapped option is the whole answer; whatever is half-written stays in the composer. */
@@ -314,44 +342,27 @@ function Conversation(
     );
   };
 
-  const send = async (value: string) => {
-    if (!value.trim() || !ready || sending) return;
+  const send = async (draft?: DraftKind) => {
+    if (!text.trim() || !ready || sending) return false;
     setSending(true);
-    const startedAt = Date.now();
     try {
-      const client = server.client!;
-      const target = thread
-        ? { thread, projection: projection ?? undefined }
-        : {
-            thread: null,
-            threadId: ThreadId.make(newId()),
-            projectId: projectId
-              ? ProjectId.make(projectId)
-              : (await Effect.runPromise(client[WS_METHODS.projectsEnsureScratch]({}))).projectId,
-            runtimeMode: server.config!.settings.defaultRuntimeMode,
-          };
-      // An answer to the agent's question is just the words.
-      const answering = thread && pendingQuestions(thread, projection ?? undefined).length > 0;
-      let shared = null;
-      if (sharing && !answering) {
-        shared = await tellWorker({
-          type: "sendShared",
-          threadId: thread?.id ?? target.threadId!,
-          windowId: props.tab.windowId!,
-        });
-        if (!shared)
-          throw new Error("Could not read the shared tab. Share it again, or turn it off.");
-      }
-      const sent = chatSend({ target, text: value, shared, model, newId });
-      await deliver(sent.threadId, startedAt, async () => {
-        if (sent.type === "command") await dispatch(sent.command);
-        else await Effect.runPromise(client[ORCHESTRATION_V2_WS_METHODS.launchThread](sent.input));
+      const threadId = await sendChat({
+        server,
+        host: props.host,
+        tab: props.tab,
+        chat: thread ? { thread, projection: projection ?? undefined } : null,
+        text,
+        model,
+        projectId,
+        ...(draft ? { draft } : {}),
       });
       setText("");
       setError("");
-      props.setOpenChat(sent.threadId);
+      props.setOpenChat(threadId);
+      return true;
     } catch (cause) {
       setError(errorText(cause, "That did not reach kotrai."));
+      return false;
     } finally {
       setSending(false);
     }
@@ -370,28 +381,13 @@ function Conversation(
   };
 
   return (
-    <div className="chat">
+    <>
       {openChat ? (
         <>
-          <div className="chat-bar">
-            <IconButton label="Chat history" onClick={props.onHistory}>
-              <History />
-            </IconButton>
+          <p className="chat-title">
             {status && <StatusDot status={status} />}
-            <strong>{thread?.title ?? projection?.thread.title ?? "Chat"}</strong>
-            <IconButton label="New chat" onClick={props.onNewChat}>
-              <SquarePen />
-            </IconButton>
-            <a
-              className="icon"
-              href={href}
-              target="_blank"
-              rel="noreferrer"
-              aria-label="Open in kotrai"
-            >
-              <ExternalLink />
-            </a>
-          </div>
+            <span>{thread?.title ?? projection?.thread.title ?? "Chat"}</span>
+          </p>
           {/* Reversed, so the scroller stays at the newest message without any script. */}
           <div className="scroll log">
             <div className="log-inner">
@@ -406,6 +402,8 @@ function Conversation(
                   row={row}
                   pendingId={thread?.pendingRuntimeRequest?.id}
                   answer={answer}
+                  server={server}
+                  drafts={props.drafts}
                 />
               ))}
               {!projection && <p className="hint">{live?.error || "Loading…"}</p>}
@@ -421,35 +419,46 @@ function Conversation(
             </div>
           </div>
         </>
-      ) : props.blank ? (
-        <>
-          <div className="chat-bar">
-            <IconButton label="Chat history" onClick={props.onHistory}>
-              <History />
-            </IconButton>
-            <strong>New chat</strong>
-          </div>
-          <Welcome />
-        </>
       ) : (
-        <>
-          <div className="chat-bar">
-            <strong>History</strong>
-            <IconButton label="New chat" onClick={props.onNewChat}>
-              <SquarePen />
-            </IconButton>
-          </div>
-          <Recents server={server} host={props.host} setOpenChat={props.setOpenChat} />
-        </>
+        <Welcome />
       )}
       <div className="dock">
         {thread && <ApprovalNotice thread={thread} href={href} onDecline={decline} />}
         <TabNotice tabs={tabs} />
         {projection && live?.error && <p className="error">{live.error}</p>}
         {error && <p className="error">{error}</p>}
-        {!openChat && (
-          <div className="new-in">
-            <span>New chat in</span>
+        <Composer
+          label="Message"
+          placeholder={
+            thread?.pendingRuntimeRequest?.kind === "user_input"
+              ? "Type your answer"
+              : "Message an agent"
+          }
+          value={text}
+          onChange={setText}
+          onSubmit={() => void send()}
+          sendLabel="Send"
+          canSend={Boolean(ready && !sending && text.trim())}
+          // A draft is a request of its own, not something to slip into a run or an answer.
+          onDraft={running || answering ? undefined : send}
+          chip={<ShareChip host={props.host} tab={props.tab} onError={setError} />}
+          actions={
+            running && (
+              <IconButton
+                label="Stop"
+                onClick={() =>
+                  void stop({ type: "stop", threadIds: [thread.id] }).then((told) =>
+                    setError(told ? "" : STOP_FAILED),
+                  )
+                }
+              >
+                <Square className="solid" />
+              </IconButton>
+            )
+          }
+        >
+          <ModelPicker config={server.config} value={model} onChange={setPicked} />
+          {!openChat && (
             <Select
               aria-label="Project"
               value={projectId}
@@ -464,43 +473,8 @@ function Conversation(
                   </option>
                 ))}
             </Select>
-          </div>
-        )}
-        <PromptBox
-          label="Message"
-          placeholder={
-            thread?.pendingRuntimeRequest?.kind === "user_input"
-              ? "Type your answer"
-              : "Message an agent"
-          }
-          value={text}
-          onChange={setText}
-          onSubmit={() => void send(text)}
-          attached={<ShareRow host={props.host} tab={props.tab} onError={setError} />}
-        >
-          <ModelPicker config={server.config} value={model} onChange={setPicked} />
-          <span className="grow" />
-          {running && (
-            <IconButton
-              label="Stop"
-              onClick={() =>
-                void stop({ type: "stop", threadIds: [thread.id] }).then((told) =>
-                  setError(told ? "" : STOP_FAILED),
-                )
-              }
-            >
-              <Square className="solid" />
-            </IconButton>
           )}
-          <button
-            type="submit"
-            className="send"
-            aria-label="Send"
-            disabled={!ready || sending || !text.trim()}
-          >
-            <ArrowUp />
-          </button>
-        </PromptBox>
+        </Composer>
         {model && isChatOnlyModel(model.model) && (
           <p className="hint">
             {sharing
@@ -509,6 +483,6 @@ function Conversation(
           </p>
         )}
       </div>
-    </div>
+    </>
   );
 }

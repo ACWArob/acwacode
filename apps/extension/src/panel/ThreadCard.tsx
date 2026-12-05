@@ -95,7 +95,7 @@ export function ThreadCard(props: {
       {thread.lastError && status === "Failed" && <p className="error">{thread.lastError}</p>}
       {(replying || questions.length > 0) && (
         <form
-          className="reply"
+          className="card-reply"
           onSubmit={(event) => {
             event.preventDefault();
             void send();

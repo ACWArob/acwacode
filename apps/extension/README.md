@@ -21,17 +21,25 @@ local chat provider runs a copy of that script, copy it again.
 
 ## Use
 
+- **Chat, Tasks, Plan** are modes of one panel, each with its box at the bottom.
 - **Chat:** talk to an agent; **Enter** sends, **Shift+Enter** adds a line. The history button lists
   recent kotrai threads from every project; the pencil starts a new chat. New chats go to
   **No project** unless you choose one.
-- **Share this tab** (above the message box): while it is on, each message carries that tab's main
-  text (nothing from its form fields), address and selection, so you can ask for a summary or an explanation. The agent in that
-  chat can also act on the tab, and shows a banner while it does. Turning it off, switching tabs or
-  closing the panel ends that. Only one tab is shared at a time, and it is never closed for you.
-- **Tasks:** write a task, pick an agent, press **Start**. Right-click a page or selection and choose
+- **Share this tab** (the tab's name in the message box): while it is on, each message carries that
+  tab's main text (nothing from its form fields), address and selection, so you can ask for a summary
+  or an explanation. The agent in that chat can also act on the tab, and shows a banner while it
+  does. Turning it off, switching tabs or closing the panel ends that. Only one tab is shared at a
+  time, and it is never closed for you.
+- **Make a plan** or **Make tasks** (the **Make** menu): type a goal, and an agent writes a draft in
+  the chat instead of doing it. An agent may also offer one when you describe a big job. Edit its
+  rows and agents, then press **Start**, or **Open in Plan** for a plan. Nothing starts before that.
+  While a chat is drafting it has no browser; send it an ordinary message to give it back. Its other
+  tools are only asked, not blocked, to stay unused.
+- **Tasks:** write a task, pick an agent and send it. Right-click a page or selection and choose
   **Send … to kotrai agent** to start from it.
 - **Plan:** one lane per agent, each with what it does and the sites it owns (`example.com`, or a URL
-  prefix such as `example.com/forms`). A lane cannot open another lane's sites.
+  prefix such as `example.com/forms`). A lane cannot open another lane's sites. Describe the whole
+  job in the box to have an agent draft the lanes.
 - The default agent is Claude Sonnet. Models marked **chat only** cannot control the browser, so
   they can chat but cannot run a task or a lane.
 - **Stop all** (the red button, or the toolbar icon's right-click menu) stops tasks, lanes and the

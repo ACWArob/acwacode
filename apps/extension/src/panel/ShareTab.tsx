@@ -1,5 +1,5 @@
 /**
- * The composer's "Share this tab" row. The panel only learns the current tab's title and icon from
+ * The composer's tab chip, which shares the current tab. The panel only learns the current tab's title and icon from
  * it; the page itself is read when a message goes out with sharing on.
  */
 import { Globe } from "lucide-react";
@@ -59,7 +59,7 @@ function Favicon({ url }: { readonly url: string | undefined }) {
   );
 }
 
-export function ShareRow(props: {
+export function ShareChip(props: {
   readonly host: HostState | undefined;
   readonly tab: PanelTab;
   readonly onError: (message: string) => void;
@@ -74,11 +74,11 @@ export function ShareRow(props: {
     void tellWorker({ type: "share", tabId: active.id, windowId }).then(props.onError);
   };
   return (
-    <div className="share" data-on={on}>
-      {switched && <p>You switched tabs, so sharing stopped.</p>}
+    <>
       <button
         type="button"
         role="switch"
+        className="tab-chip"
         aria-checked={on}
         disabled={!on && !shareable}
         onClick={toggle}
@@ -86,11 +86,11 @@ export function ShareRow(props: {
         <Favicon url={active?.favIconUrl} />
         <span className="name">{active?.title || "This tab"}</span>
         <span className="state">
-          {on ? "Sharing" : switched ? "Share this one instead" : "Share this tab"}
+          {on ? "Sharing" : switched ? "Share this one instead" : "Share"}
         </span>
-        <span className="knob" aria-hidden />
       </button>
-    </div>
+      {switched && <p className="switched">You switched tabs, so sharing stopped.</p>}
+    </>
   );
 }
 

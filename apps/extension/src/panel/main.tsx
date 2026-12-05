@@ -5,7 +5,7 @@ import "@fontsource/ibm-plex-sans/latin-600.css";
 import "@fontsource/ibm-plex-mono/latin-400.css";
 
 import type { ThreadId } from "@t3tools/contracts";
-import { Ellipsis, ExternalLink, OctagonX, Unplug } from "lucide-react";
+import { Ellipsis, ExternalLink, History, OctagonX, SquarePen, Unplug } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
@@ -14,6 +14,8 @@ import { readSession, SESSION } from "../messages.ts";
 import { addPrefill } from "../prefill.ts";
 import { forgetPairing, pair, type Pairing } from "../server.ts";
 import { ChatView } from "./ChatView.tsx";
+import { type Draft, emptyPlan } from "./draft.ts";
+import { saveEdits } from "./draftStore.ts";
 import "./panel.css";
 import { PlanView } from "./PlanView.tsx";
 import { SharedTabBanner, usePanelTab } from "./ShareTab.tsx";
@@ -88,15 +90,25 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
   const [stopError, setStopError] = useState("");
   const [view, setView] = useState<View>("chat");
   const [openChat, setOpenChat] = useState<ThreadId | null>(null);
+  const [history, setHistory] = useState(false);
+  const [plan, setPlan] = useState(emptyPlan);
   const [task, setTask] = useState("");
   const [add] = useState(() => (text: string) => {
     setTask((current) => addPrefill(current, text));
     setView("tasks");
   });
   usePrefill(add);
-  const openInChat = (threadId: ThreadId) => {
+  const openInChat = (threadId: ThreadId | null) => {
     setOpenChat(threadId);
+    setHistory(false);
     setView("chat");
+  };
+  const drafts = {
+    openPlan: (draft: Draft) => {
+      setPlan(draft);
+      setView("plan");
+    },
+    showTasks: () => setView("tasks"),
   };
   const kotraiUrl = new URL(
     `/${server.config?.environment.environmentId ?? ""}`,
@@ -118,7 +130,7 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
             {STATUS[server.status]}
           </span>
         </span>
-        <nav className="tabs">
+        <nav className="tabs" aria-label="Mode">
           {(Object.keys(VIEWS) as Array<View>).map((each) => (
             <button
               type="button"
@@ -130,6 +142,21 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
             </button>
           ))}
         </nav>
+        <span className="grow" />
+        {view === "chat" && (
+          <>
+            <IconButton
+              label="Chat history"
+              aria-pressed={history}
+              onClick={() => setHistory(!history)}
+            >
+              <History />
+            </IconButton>
+            <IconButton label="New chat" onClick={() => openInChat(null)}>
+              <SquarePen />
+            </IconButton>
+          </>
+        )}
         <button
           type="button"
           className="icon stop-all"
@@ -149,9 +176,13 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
         <div id="menu" popover="auto" className="menu">
           <p>{STATUS[server.status]}</p>
           <p className="host">{new URL(pairing.httpBaseUrl).host}</p>
-          <a href={kotraiUrl} target="_blank" rel="noreferrer">
+          <a
+            href={view === "chat" && openChat ? `${kotraiUrl}/${openChat}` : kotraiUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
             <ExternalLink aria-hidden />
-            Open kotrai
+            {view === "chat" && openChat ? "Open this chat in kotrai" : "Open kotrai"}
           </a>
           <button type="button" onClick={() => void forgetPairing()}>
             <Unplug aria-hidden />
@@ -172,7 +203,9 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
           tab={tab}
           kotraiUrl={kotraiUrl}
           openChat={openChat}
-          setOpenChat={setOpenChat}
+          setOpenChat={openInChat}
+          history={history}
+          drafts={drafts}
         />
       </main>
       <main hidden={view !== "tasks"}>
@@ -186,7 +219,18 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
         />
       </main>
       <main hidden={view !== "plan"}>
-        <PlanView server={server} host={host} kotraiUrl={kotraiUrl} onOpen={openInChat} />
+        <PlanView
+          server={server}
+          host={host}
+          tab={tab}
+          kotraiUrl={kotraiUrl}
+          draft={plan}
+          setDraft={(next) => {
+            setPlan(next);
+            void saveEdits(next);
+          }}
+          onOpen={openInChat}
+        />
       </main>
     </>
   );
