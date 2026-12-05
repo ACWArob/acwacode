@@ -7,6 +7,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import { isActionRequest } from "@t3tools/shared/actionRequest";
+import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
 import {
   handoffTask,
   readHandoffPhrase,
@@ -183,9 +184,6 @@ function localAgent(providers: ReadonlyArray<ServerProvider>): ModelSelection | 
   return provider ? { instanceId: provider.instanceId, model: LOCAL_AGENT_MODEL } : null;
 }
 
-// The local chat agent's models that only talk; they cannot run or change anything.
-const CHAT_ONLY_MODEL = /^(gemma-basic|gemma-assisted|qwen-deep|basic:.+)$/;
-
 /**
  * The tool-using model a message should go to instead of `selection`, or null to leave it: the
  * local agent while LM Studio answers, otherwise Claude Sonnet.
@@ -195,7 +193,7 @@ export const toolModelFor = Effect.fn("CouncilMode.toolModelFor")(function* (
   text: string,
   attachments: ReadonlyArray<{ readonly type: string }> = [],
 ) {
-  if (!CHAT_ONLY_MODEL.test(selection.model) || !isActionRequest(text)) return null;
+  if (!isChatOnlyModel(selection.model) || !isActionRequest(text)) return null;
   const registry = yield* ProviderRegistry.ProviderRegistry;
   const providers = yield* registry.getProviders;
   const local = localAgent(providers);

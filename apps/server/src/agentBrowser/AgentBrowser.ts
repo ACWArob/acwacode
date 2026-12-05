@@ -22,11 +22,11 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { ownerOfUrl, ownershipProblems } from "@t3tools/shared/browserOwnership";
+import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Mime from "effect/http/Mime";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -35,7 +35,6 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
-import * as CouncilMode from "../orchestration-v2/CouncilMode.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
@@ -48,6 +47,9 @@ const BROWSER_PROJECT_NAME = "Browser tasks";
 const MAX_TASKS = 200;
 const MAX_ORIGINS = 20;
 const TITLE_MAX_CHARS = 60;
+
+const chatOnlyProblem = (who: string, selection: ModelSelection) =>
+  `${who} uses ${selection.model}, which is chat only and cannot control the browser.`;
 
 const TASK_BRIEFING =
   "(kotrai browser task: do this in my Chrome with the browser_* tools from T3 Code. Start with browser_open, then work from browser_read; use browser_screenshot only when the text is not enough. If a step needs me, such as a login, password, code, CAPTCHA or download, call browser_done with keepOpen true and tell me what to do. When you are finished, call browser_done.)";
@@ -328,11 +330,6 @@ const make = Effect.gen(function* () {
   }) {
     const failed = requestError(`Could not start "${input.title}".`);
     const { defaultRuntimeMode } = yield* settings.getSettings.pipe(Effect.mapError(failed));
-    // A chat-only local model cannot call tools, so it is routed as an ordinary send would be.
-    const toolModel = yield* CouncilMode.toolModelFor(input.modelSelection, input.text).pipe(
-      Effect.provideService(ProviderRegistry.ProviderRegistry, providers),
-      Effect.provide(FetchHttpClient.layer),
-    );
     yield* launches
       .launch({
         commandId: CommandId.make(`agent-browser:${yield* uuid}`),
@@ -340,7 +337,7 @@ const make = Effect.gen(function* () {
         projectId: input.projectId,
         title: input.title,
         generateTitle: input.generateTitle,
-        modelSelection: toolModel ?? input.modelSelection,
+        modelSelection: input.modelSelection,
         runtimeMode: defaultRuntimeMode,
         interactionMode: "default",
         workspaceStrategy: { type: "root" },
@@ -362,6 +359,11 @@ const make = Effect.gen(function* () {
 
   const startTask: AgentBrowser["Service"]["startTask"] = Effect.fn("AgentBrowser.startTask")(
     function* (input) {
+      if (isChatOnlyModel(input.modelSelection.model)) {
+        return yield* new AgentBrowserRequestError({
+          explanation: chatOnlyProblem("This task", input.modelSelection),
+        });
+      }
       const projectId = input.projectId ?? (yield* browserProject);
       const threadId = ThreadId.make(yield* uuid);
       yield* addTasks([{ threadId }]);
@@ -390,6 +392,11 @@ const make = Effect.gen(function* () {
         problems.push("Two lanes share an id.");
       }
       if (plan.lanes.length === 0) problems.push("The plan has no lanes.");
+      for (const lane of plan.lanes) {
+        if (isChatOnlyModel(lane.modelSelection.model)) {
+          problems.push(chatOnlyProblem(lane.name, lane.modelSelection));
+        }
+      }
       if (problems.length > 0) {
         return yield* new AgentBrowserRequestError({ explanation: problems.join(" ") });
       }

@@ -226,6 +226,27 @@ describe("AgentBrowser", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("starts no task or plan lane on a model that cannot control the browser", () => {
+    const { layer, launched } = setup();
+    const chatOnly = { instanceId: ProviderInstanceId.make("localChat"), model: "qwen-deep" };
+    return Effect.gen(function* () {
+      const browser = yield* AgentBrowser.AgentBrowser;
+      const task = yield* Effect.flip(
+        browser.startTask({ text: "Open example.com", modelSelection: chatOnly }),
+      );
+      expect(task.message).toContain("chat only");
+      yield* browser.savePlan({
+        ...plan,
+        lanes: [plan.lanes[0]!, { ...plan.lanes[1]!, modelSelection: chatOnly }],
+      });
+      const refused = yield* Effect.flip(browser.startPlan({ planId: plan.id }));
+      expect(refused.message).toContain("Shop uses qwen-deep");
+      // Not even the lane that could run starts.
+      expect(launched).toEqual([]);
+      expect((yield* browser.getState).tasks).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("uploads only files from the attachments folder", () => {
     const { layer } = setup();
     return Effect.gen(function* () {

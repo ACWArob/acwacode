@@ -7,6 +7,10 @@
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
     },
+    "./chatOnlyModel": {
+      "types": "./src/chatOnlyModel.ts",
+      "import": "./src/chatOnlyModel.ts"
+    },
     "./browserOwnership": {
       "types": "./src/browserOwnership.ts",
       "import": "./src/browserOwnership.ts"
