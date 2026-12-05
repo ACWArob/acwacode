@@ -299,6 +299,10 @@
       "types": "./src/localHandoff.ts",
       "import": "./src/localHandoff.ts"
     },
+    "./sharedPage": {
+      "types": "./src/sharedPage.ts",
+      "import": "./src/sharedPage.ts"
+    },
     "./actionRequest": {
       "types": "./src/actionRequest.ts",
       "import": "./src/actionRequest.ts"

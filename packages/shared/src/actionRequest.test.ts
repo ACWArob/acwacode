@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { isActionRequest } from "./actionRequest.ts";
+import { sharedPageBlock } from "./sharedPage.ts";
+
+const page = sharedPageBlock(
+  { url: "https://example.com/", title: "Docs", selection: "", text: "Install\nRun the tests" },
+  "ab12",
+);
 
 describe("isActionRequest", () => {
   it.each([
@@ -34,6 +40,7 @@ describe("isActionRequest", () => {
 
   it.each([
     "what is a watermark?",
+    `what is this page about?\n\n${page}`,
     "how do I install python?",
     "why does git clone fail with this error?",
     "thanks",

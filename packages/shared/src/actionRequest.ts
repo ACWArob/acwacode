@@ -1,5 +1,7 @@
 // Tells a request to do something from a question or a summary, so it only reaches a model with tools.
 
+import { withoutSharedPage } from "./sharedPage.ts";
+
 const URL_PATTERN = /\bhttps?:\/\/\S+/giu;
 // More text than this around a link is pasted material to read, not an instruction about the link.
 const LINK_REQUEST_MAX_CHARS = 400;
@@ -36,7 +38,7 @@ const ON_THE_MACHINE =
   /\b(?:files?|folders?|director(?:y|ies)|repo(?:sitory)?|project|scripts?|skills?|packages?|code(?:base)?|config|tests?|branch|app|server|terminal|desktop)\b|\b[\w-]+\.(?:json|[cm]?[jt]sx?|py|md|txt|csv|ya?ml|toml|sh|html|css|env|swift|rs|go)\b|(?:^|\s)(?:~|\.{1,2})?\/[\w.-]+/iu;
 
 export function isActionRequest(message: string): boolean {
-  const text = message.trim();
+  const text = withoutSharedPage(message).trim();
   if (FOLLOW_UP.test(text)) return true;
   const aroundLinks = text.replace(URL_PATTERN, "");
   if (aroundLinks !== text && aroundLinks.length <= LINK_REQUEST_MAX_CHARS) return true;

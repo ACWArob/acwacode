@@ -1,5 +1,7 @@
 /** "Let open weight do that": spotting a hand-off to the local agent, and what it hands over. */
 
+import { withoutSharedPage } from "./sharedPage.ts";
+
 const NAME =
   "(?:the\\s+|my\\s+)?(?:open[- ]?weights?(?:\\s+(?:model|agent))?|local(?:\\s+(?:model|agent|llm|one|ai))?|gemma|qwen)\\b";
 const WHAT = "(that|this|it|these|those)\\b(?:\\s+one\\b)?";
@@ -34,14 +36,19 @@ const trimRest = (text: string) =>
     .replace(/^[.!?]+$/u, "");
 
 export function readHandoffPhrase(text: string): HandoffPhrase {
+  // Only the user's own words can name a hand-off. A shared page also keeps the message too long
+  // for the classifier, which would read all of it.
+  const typed = withoutSharedPage(text);
   for (const phrase of PHRASES) {
-    const match = phrase.exec(text);
+    const match = phrase.exec(typed);
     if (match === null) continue;
-    if (NEGATED.test(text.slice(0, match.index))) return { type: "no" };
+    if (NEGATED.test(typed.slice(0, match.index))) return { type: "no" };
     return {
       type: "yes",
       pronoun: match[1]!.toLowerCase(),
-      rest: trimRest(`${text.slice(0, match.index)} ${text.slice(match.index + match[0].length)}`),
+      rest: trimRest(
+        `${typed.slice(0, match.index)} ${typed.slice(match.index + match[0].length)}`,
+      ),
     };
   }
   return text.length <= MAYBE_MAX_CHARS && MENTIONS_LOCAL.test(text)
