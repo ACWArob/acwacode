@@ -8,7 +8,8 @@ Chrome, with your sign-ins, through its `browser_*` tools.
 - I can chat with any kotrai agent from the side panel: replies stream in, with markdown, copy,
   history and new chats, in kotrai's light and dark look.
 - I can ask a chat agent to act in the browser, and watch each step as it happens.
-- I can share the tab I'm on, so the agent reads it and can act on that one tab until sharing ends.
+- I can share the tab I'm on, so the agent reads it, filled-in fields included, and can act on that
+  one tab until sharing ends.
 - I can send tasks to any agent, follow their status, reply, stop one or stop all, and start one by
   right-clicking a page or selection.
 - I can plan a job with one lane per agent, each with its own sites that other lanes can't open.
@@ -53,7 +54,8 @@ local chat provider runs a copy of that script, copy it again, with `local-repo-
   recent kotrai threads from every project; the pencil starts a new chat. New chats go to
   **No project** unless you choose one.
 - **Share this tab** (the tab's name in the message box): while it is on, each message carries that
-  tab's main text (nothing from its form fields), address and selection, so you can ask for a summary
+  tab's main text with what is filled into its fields (never a password, one-time code or card
+  number field), address and selection, so you can ask for a summary
   or an explanation. The agent in that chat can also act on the tab, and shows a banner while it
   does. Turning it off, switching tabs or closing the panel ends that. Only one tab is shared at a
   time, and it is never closed for you.

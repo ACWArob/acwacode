@@ -45,6 +45,9 @@ const words = (hint: string) =>
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
 
+/** Only the number itself, not a field that is merely about a card. */
+const CARD = /(card ?(number|num|no)|\bcc ?(number|num|no))\b/;
+
 /** Codes that are not secrets, so a short "code" field with one of these names is fillable. */
 const PUBLIC_CODE =
   /\b(zip|post|postal|area|country|dial|promo|coupon|discount|gift|voucher|referral|invite|product|color|colour|source|bar)\b/;
@@ -64,6 +67,7 @@ export function sensitiveKind(field: FieldDescriptor): SensitiveKind | null {
   const publicCode = hints.some((hint) => PUBLIC_CODE.test(hint));
   for (const hint of hints) {
     if (PASSWORD.test(hint)) return "password";
+    if (CARD.test(hint)) return "card number";
     if (CODE.test(hint)) return "verification code";
     if (publicCode) continue;
     if (SENT_CODE.test(hint)) return "verification code";

@@ -19,6 +19,10 @@ describe("sensitiveKind", () => {
     [{ autocomplete: "section-login new-password" }, "password"],
     [{ autocomplete: "one-time-code" }, "verification code"],
     [{ autocomplete: "cc-number" }, "card number"],
+    // Many forms never say so in autocomplete.
+    [{ hints: ["cardNumber"] }, "card number"],
+    [{ hints: ["ccnumber", "Credit card number"] }, "card number"],
+    [{ hints: ["card-no"] }, "card number"],
     // A "show password" toggle turns the field into text.
     [{ hints: ["userPassword"] }, "password"],
     [{ hints: ["Passcode"] }, "password"],
@@ -51,6 +55,7 @@ describe("sensitiveKind", () => {
     { hints: ["zip code"], inputMode: "numeric", maxLength: 5 },
     { hints: ["code"] },
     { hints: ["footprint"] },
+    { hints: ["cardNotes", "Credit card type"] },
     { hints: ["Pin title"] },
     { hints: ["shipping address"] },
     { type: "search", hints: ["q"] },

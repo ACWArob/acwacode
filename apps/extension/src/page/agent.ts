@@ -2,7 +2,7 @@
  * What runs inside a controlled tab, in the extension's isolated world. Each action checks the
  * element it is about to touch and acts on it in the same task, so the page cannot swap it.
  */
-import { isFormField, mainText, selectedText, textIn } from "./extract.ts";
+import { mainText, selectedText, textIn } from "./extract.ts";
 import { redactCodes, type SensitiveKind, sensitiveKind } from "./guard.ts";
 import type { PageAction, PageOutcome, SharedPage } from "./protocol.ts";
 
@@ -85,8 +85,11 @@ const isDigitBox = (element: Element) => {
   return (row?.querySelectorAll('input[maxlength="1"]').length ?? 0) >= 4;
 };
 
+/** Custom controls that show what was entered, without being fields to type into. */
+const VALUE_ROLES = "[role=searchbox], [role=combobox], [role=spinbutton]";
+
 function sensitive(element: Element): SensitiveKind | null {
-  if (!isField(element)) return null;
+  if (!isField(element) && !element.matches(VALUE_ROLES)) return null;
   const known = wasSensitive.get(element);
   if (known !== undefined) return known;
   const input = element as HTMLInputElement;
@@ -146,16 +149,9 @@ const extraction = {
   skip: (element: Element) => element.id === BANNER_ID,
 };
 
-/** Like `textOf`, without anything a form holds. */
+/** Like `textOf`, without what a control or a field only the user may read holds. */
 const safeTextOf = (node: Element | null) =>
-  node === null ? "" : textIn(node, extraction).replace(/\s+/g, " ");
-
-const insideField = (element: Element) => {
-  for (let at = element.parentElement; at; at = at.parentElement) {
-    if (isFormField(at)) return true;
-  }
-  return false;
-};
+  node === null ? "" : textIn(node, { ...extraction, withoutControls: true }).replace(/\s+/g, " ");
 
 const sharedText = () => redactCodes(textIn(document.body ?? document, extraction));
 
@@ -212,17 +208,17 @@ function describe(element: Element, shared: boolean): string {
   if (kind !== null) return `${parts.join(" ")} (${kind}: only the user may fill or read it)`;
   if (element instanceof HTMLInputElement) {
     if (element.type === "checkbox" || element.type === "radio") {
-      if (!shared) parts.push(element.checked ? "checked" : "unchecked");
+      parts.push(element.checked ? "checked" : "unchecked");
     } else if (element.type === "submit" || element.type === "button") {
       if (!label) parts.push(JSON.stringify(clip(element.value)));
     } else if (element.type !== "file" && element.value) {
-      parts.push(shared ? "filled" : `value=${JSON.stringify(clip(redactCodes(element.value)))}`);
+      parts.push(`value=${JSON.stringify(clip(redactCodes(element.value)))}`);
     }
   } else if (element instanceof HTMLTextAreaElement && element.value) {
-    parts.push(shared ? "filled" : `value=${JSON.stringify(clip(redactCodes(element.value)))}`);
+    parts.push(`value=${JSON.stringify(clip(redactCodes(element.value)))}`);
   } else if (element instanceof HTMLSelectElement) {
     const options = [...element.options].slice(0, 30).map((option) => clip(option.label));
-    if (!shared) parts.push(`selected=${JSON.stringify(element.selectedOptions[0]?.label ?? "")}`);
+    parts.push(`selected=${JSON.stringify(element.selectedOptions[0]?.label ?? "")}`);
     parts.push(`options=${JSON.stringify(options)}`);
   } else if (element instanceof HTMLAnchorElement) {
     parts.push(`-> ${clip(element.href)}`);
@@ -247,8 +243,6 @@ function read(offset: number, shared: boolean, budget?: number): PageOutcome {
   let omitted = 0;
   for (const element of walk(document)) {
     if (!element.matches(INTERACTIVE) || !isVisible(element)) continue;
-    // Part of something being written there, such as a link in a draft.
-    if (shared && insideField(element)) continue;
     if (elements.length >= MAX_ELEMENTS) omitted += 1;
     else elements.push(describe(element, shared));
   }
@@ -295,7 +289,7 @@ const stayInTab = (form: HTMLFormElement, button: Element | null) => {
   if (button?.hasAttribute("formtarget")) button.setAttribute("formtarget", "_self");
 };
 
-/** What a person would call the element, without anything a form holds. */
+/** What a person would call the element, without anything typed or chosen in it. */
 const nameOf = (element: Element) => {
   const name =
     labelsOf(element, safeTextOf, safeTextOf)[0] ||

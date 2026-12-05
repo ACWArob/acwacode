@@ -3,7 +3,7 @@ import type { AgentBrowserPageResult, AgentBrowserRefusal } from "@t3tools/contr
 import type { SharedPage } from "@t3tools/shared/sharedPage";
 
 export type PageAction =
-  /** `shared` is the user's own tab, whose form values are never reported. */
+  /** `shared` is the user's own tab. */
   /** With a `budget`, elements and text come as one page of that size, followed by `offset`. */
   | {
       readonly type: "read";
