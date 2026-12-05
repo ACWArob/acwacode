@@ -3,18 +3,44 @@
 Chat with any kotrai agent from Chrome's side panel, or hand it a task, and it works in your own
 Chrome, with your sign-ins, through its `browser_*` tools.
 
+## Features
+
+- I can chat with any kotrai agent from the side panel: replies stream in, with markdown, copy,
+  history and new chats, in kotrai's light and dark look.
+- I can ask a chat agent to act in the browser, and watch each step as it happens.
+- I can share the tab I'm on, so the agent reads it and can act on that one tab until sharing ends.
+- I can send tasks to any agent, follow their status, reply, stop one or stop all, and start one by
+  right-clicking a page or selection.
+- I can plan a job with one lane per agent, each with its own sites that other lanes can't open.
+- I can ask a chat for a plan or tasks, edit the draft, and nothing starts until I press **Start**.
+- I can search for a model, pin favorites and see which are free, local or chat only. Claude Sonnet
+  is the default until I pick another, and chat-only models can't take browser tasks.
+- I can use free or local models in the browser: Local agent (Gemma), OpenCode DeepSeek V4.1 Flash
+  free and Groq gpt-oss-120b.
+- Agents get the same `browser_*` tools whatever the provider, and work in their own tabs in a
+  separate minimized window, apart from a tab I share.
+- Agents never read or fill password, one-time code or card fields, and get no cookies, saved
+  passwords or history.
+
+## Coming next
+
+- Driving the extension from a phone or iPad.
+- A Chrome Web Store listing.
+
 ## Install and pair
 
 1. Update and restart kotrai, then build the extension from the repo: `vp i`, then
-   `vp run --filter @t3tools/extension build`.
+   `vp run --filter @t3tools/extension build`. The build is in `apps/extension/dist`; you can copy
+   it somewhere stable, such as `~/kotrai-extension`.
 2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and
-   pick `apps/extension/dist`.
+   pick that folder. On a Mac, press **⌘⇧G** in the picker and type `~/kotrai-extension`.
 3. In kotrai create a pairing link (**Settings → Connections**, or
-   `node apps/server/src/bin.ts pair` on the server's machine), click the kotrai toolbar icon, and
-   paste the link. It works with localhost, LAN and Tailscale addresses.
+   `node apps/server/src/bin.ts pair` on the server's machine). On the same Mac, use the
+   `http://localhost:3773/...` link; LAN and Tailscale addresses work too.
+4. Click the kotrai toolbar icon, paste the link and press **Pair**.
 
-After pulling changes, build again and press reload on `chrome://extensions`. A pairing lasts 30
-days.
+After pulling changes, build again (and copy it again, if you load a copy), then press reload on
+`chrome://extensions`. A pairing lasts 30 days.
 
 The **Local agent (tools)** model gets the browser tools from `scripts/local-chat-acp.mjs`; if your
 local chat provider runs a copy of that script, copy it again, with `local-repo-map.mjs`.
