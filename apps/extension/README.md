@@ -40,8 +40,11 @@ local chat provider runs a copy of that script, copy it again.
 - **Plan:** one lane per agent, each with what it does and the sites it owns (`example.com`, or a URL
   prefix such as `example.com/forms`). A lane cannot open another lane's sites. Describe the whole
   job in the box to have an agent draft the lanes.
-- The default agent is Claude Sonnet. Models marked **chat only** cannot control the browser, so
-  they can chat but cannot run a task or a lane.
+- **Agents:** the button naming the agent opens a short list. Search finds any other model,
+  **All models** unfolds them all, and the star pins or unpins one. A new chat, task or plan starts
+  on the model you picked last, or Claude Sonnet. Lanes and drafted rows start on Sonnet. Models
+  marked **chat only** cannot control the browser, so they can chat but cannot run a task or a lane.
+  Stars and the last pick are kept in the extension, apart from kotrai's favorites.
 - **Stop all** (the red button, or the toolbar icon's right-click menu) stops tasks, lanes and the
   chats you sent from the panel. **Unpair** is under **⋯**.
 - When an agent asks to run something that needs approval, approve it in kotrai; the panel can only

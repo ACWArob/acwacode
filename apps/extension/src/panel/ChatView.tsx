@@ -21,7 +21,8 @@ import { DRAFT_LABELS, type DraftKind, readDraft } from "./draft.ts";
 import { type DraftActions, DraftCard } from "./DraftCard.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { defaultSelection } from "./models.ts";
+import { rememberModel, useModelPrefs } from "./modelPrefs.ts";
+import { startingSelection } from "./models.ts";
 import { pendingQuestions, replyCommand } from "./replies.ts";
 import { deliver, sendChat } from "./send.ts";
 import { isSharingHere, type PanelTab, ShareChip } from "./ShareTab.tsx";
@@ -307,13 +308,21 @@ function Conversation(props: Props) {
     (each) => each.id === openChat,
   );
   const live = useThread(server.client, openChat);
-  const [text, setText] = useState("");
+  const [text, write] = useState("");
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const [projectId, setProjectId] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
-  const model = picked ?? thread?.modelSelection ?? defaultSelection(server.config);
+  const prefs = useModelPrefs();
+  /** The agent shown when a new chat's words were begun, so a pick elsewhere cannot swap it. */
+  const [held, setHeld] = useState<ModelSelection | null>(null);
+  const model =
+    picked ?? thread?.modelSelection ?? held ?? startingSelection(server.config, prefs.last);
+  const setText = (value: string) => {
+    setHeld(value ? (held ?? model) : null);
+    write(value);
+  };
   const tabs = openChat ? props.host?.tasks[openChat] : undefined;
   const status = thread ? statusLabel(thread, needsUser(props.host, thread.id)) : "";
   const sharing = isSharingHere(props.host, props.tab);
@@ -457,7 +466,14 @@ function Conversation(props: Props) {
             )
           }
         >
-          <ModelPicker config={server.config} value={model} onChange={setPicked} />
+          <ModelPicker
+            config={server.config}
+            value={model}
+            onChange={(selection) => {
+              setPicked(selection);
+              void rememberModel(selection);
+            }}
+          />
           {!openChat && (
             <Select
               aria-label="Project"

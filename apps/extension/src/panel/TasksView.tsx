@@ -52,7 +52,7 @@ export function TasksView(props: {
           ...(projectId ? { projectId: ProjectId.make(projectId) } : {}),
         }),
       );
-      props.setTask("");
+      composer.setText("");
       setError("");
       await server.refresh();
     } catch (cause) {
@@ -99,7 +99,7 @@ export function TasksView(props: {
           label="Task"
           placeholder="What should an agent do in your browser?"
           value={props.task}
-          onChange={props.setTask}
+          onChange={composer.setText}
           onSubmit={() => void send()}
           sendLabel="Start task"
           canSend={ready}

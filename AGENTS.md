@@ -229,3 +229,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-04 — The Chrome extension's thread list emptied seconds after connecting (Tasks, pings and Stop all lost running threads) — `subscribeShell` follows up with project-only `snapshot` items; merge them with `mergeShellSnapshotProjects`, never assign.
 - 2026-12-04 — The extension's panel-open check passed every unit test and would have refused everything — Chrome reports side panel contexts with window id -1, so track panels by the port each one holds.
 - 2026-12-04 — The extension panel's text rendered at three quarters size — Chrome gives extension pages `body { font-size: 75% }`; set it back before judging sizes.
+- 2026-12-04 — A popover inside a list row picked up the row's borders and input colors — the top layer moves its painting, not its place in the tree, so scope row styles with `>`.

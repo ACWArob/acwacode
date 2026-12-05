@@ -77,6 +77,28 @@ describe("turning a draft into a plan", () => {
     });
   });
 
+  it("never takes a short name to a paid route", () => {
+    const routed = {
+      providers: [
+        {
+          ...provider("acpRegistry_opencode", "acpRegistry", []),
+          models: [
+            { slug: "openrouter/openai/gpt-x", name: "OpenRouter / GPT X" },
+            { slug: "openrouter/deepseek/v4", name: "OpenRouter / DeepSeek V4" },
+            { slug: "opencode/deepseek-v4-free", name: "OpenCode / DeepSeek V4 Free" },
+          ],
+        },
+      ],
+      settings: {},
+    } as unknown as ServerConfig;
+    const agentFor = (agent: string) =>
+      draftFrom({ kind: "tasks", rows: [{ name: "a", does: "b", agent }] }, "d", routed).rows[0]!
+        .modelSelection?.model;
+    expect(agentFor("GPT X")).toBeUndefined();
+    expect(agentFor("OpenRouter / GPT X")).toBe("openrouter/openai/gpt-x");
+    expect(agentFor("DeepSeek V4")).toBe("opencode/deepseek-v4-free");
+  });
+
   it("is refused while two lanes own the same site", () => {
     const draft = draftOf([lane("Acme", ["acme.com"]), lane("Again", ["www.acme.com/jobs"])]);
     expect(draftToPlan(draft, fallback)).toEqual({

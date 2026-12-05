@@ -13,7 +13,13 @@ import { ownershipProblems } from "@t3tools/shared/browserOwnership";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { browserProblem, defaultSelection, modelChoices, modelGroups } from "./models.ts";
+import {
+  browserProblem,
+  defaultSelection,
+  modelChoices,
+  modelGroups,
+  providerRank,
+} from "./models.ts";
 
 export type DraftKind = "plan" | "tasks";
 
@@ -154,7 +160,16 @@ export function draftFrom(proposed: ProposedDraft, id: string, config: ServerCon
     return (
       choices.find((choice) => agentId(choice.selection).toLowerCase() === wanted) ??
       choices.find((choice) => choice.selection.model.toLowerCase() === wanted) ??
-      choices.find((choice) => choice.label.toLowerCase() === wanted)
+      choices.find((choice) => choice.name.toLowerCase() === wanted) ??
+      // A short name never reaches a paid route; among the rest, free and then direct ones win.
+      choices
+        .filter(
+          (choice) => choice.label.toLowerCase() === wanted && (choice.free || !choice.source),
+        )
+        .toSorted(
+          (left, right) =>
+            Number(right.free) - Number(left.free) || providerRank(left) - providerRank(right),
+        )[0]
     );
   };
   return {
