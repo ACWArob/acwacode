@@ -45,6 +45,12 @@
       // knip run beside it in check:changed must not report.
       "ignore": ["npm-launcher/**", ".knip-test-*/**"],
     },
+    "apps/extension": {
+      // Chrome loads these by manifest, by file name, or from the side panel's HTML.
+      "entry": ["src/background.ts!", "src/page.ts!", "src/panel/main.tsx!"],
+      // Named in tsconfig's `types` for the `chrome` global, never imported.
+      "ignoreDependencies": ["@types/chrome"],
+    },
     "apps/server": {
       // Vite+ pack entries and the launcher used by installed background services.
       "entry": [

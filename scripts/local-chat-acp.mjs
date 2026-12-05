@@ -1528,29 +1528,125 @@ Use tool results only: never invent file contents or command output.
 For counts and sums, have a command compute them (grep -c, wc -l, awk); don't count by eye.
 Once a result answers your question, move on: never repeat a call that already worked.
 Finish with final as soon as the task is done, and say what you changed.`;
-const AGENT_REPLY_FORMAT = {
+const agentReplyFormat = (tools) => ({
   type: "json_schema",
   json_schema: {
     name: "agent_step",
     strict: true,
     schema: {
       type: "object",
-      properties: { tool: { type: "string", enum: AGENT_TOOLS }, args: { type: "object" } },
+      properties: { tool: { type: "string", enum: tools }, args: { type: "object" } },
       required: ["tool", "args"],
       additionalProperties: false,
     },
   },
-};
+});
+
+// The kotrai Chrome extension's tools, offered only to a task that names them.
+const BROWSER_TOOLS = [
+  "browser_open",
+  "browser_read",
+  "browser_click",
+  "browser_type",
+  "browser_select",
+  "browser_wait",
+  "browser_done",
+];
+const BROWSER_PROMPT = `
+This task is done in the user's Chrome. More tools:
+- browser_open {"url": "..."}: open a web page
+- browser_read {}: the page's text and numbered elements; call it after opening or changing a page
+- browser_click {"ref": 3}: click element 3
+- browser_type {"ref": 3, "text": "..."}: fill field 3
+- browser_select {"ref": 3, "value": "..."}: choose in dropdown 3
+- browser_wait {"text": "..."}: wait for text to appear
+- browser_done {"keepOpen": false}: when finished; true if the user must do something in the page
+Never fill passwords or codes: call browser_done with keepOpen true and ask the user.`;
+
+/** T3 Code's MCP server, over the stdio bridge it hands every ACP agent. */
+export function openMcpBridge(server, signal) {
+  const env = Object.fromEntries((server.env ?? []).map(({ name, value }) => [name, value]));
+  const child = NodeChildProcess.spawn(server.command, server.args ?? [], {
+    env: { ...process.env, ...env },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  const waiting = new Map();
+  let lastId = 0;
+  let closed = false;
+  const close = () => {
+    closed = true;
+    for (const resolve of waiting.values()) resolve({ error: { message: "the bridge closed" } });
+    waiting.clear();
+    child.kill();
+  };
+  child.on("error", close);
+  child.on("close", close);
+  child.stdin.on("error", close);
+  signal?.addEventListener("abort", close, { once: true });
+  NodeReadline.createInterface({ input: child.stdout }).on("line", (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    waiting.get(message.id)?.(message);
+    waiting.delete(message.id);
+  });
+  const write = (message) =>
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  const request = (method, params) =>
+    new Promise((resolve) => {
+      if (closed) return resolve({ error: { message: "the bridge closed" } });
+      const id = ++lastId;
+      waiting.set(id, resolve);
+      write({ id, method, params });
+    });
+  const ready = request("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "local-chat", version: "1" },
+  }).then(() => write({ method: "notifications/initialized" }));
+  return {
+    /** The tool's result as text; a failure starts with "Error". */
+    async call(name, args) {
+      await ready;
+      const reply = await request("tools/call", { name, arguments: args });
+      if (reply.error) return `Error: ${reply.error.message}`;
+      const text = (reply.result?.content ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n");
+      let body;
+      try {
+        body = JSON.parse(text);
+      } catch {}
+      if (reply.result?.isError || body?._tag) return `Error: ${body?.message ?? text}`;
+      if (!body?.url && !body?.note) return text;
+      return [body.url, body.title, body.note, body.page].filter(Boolean).join("\n");
+    },
+    close,
+  };
+}
+
+/** A small model writes numbers as strings. */
+const browserArgs = (args) =>
+  Object.fromEntries(
+    Object.entries(args).map(([key, value]) => [
+      key,
+      (key === "ref" || key === "ms") && typeof value === "string" ? Number(value) : value,
+    ]),
+  );
 
 /** One agent step from a model reply, or undefined when it can't be read. */
-export function parseAgentStep(text) {
+export function parseAgentStep(text, tools = AGENT_TOOLS) {
   const body = stripThinking(String(text ?? ""));
   const start = body.indexOf("{");
   if (start < 0) return undefined;
   for (let end = body.lastIndexOf("}"); end > start; end = body.lastIndexOf("}", end - 1)) {
     try {
       const step = JSON.parse(body.slice(start, end + 1));
-      if (step && typeof step.tool === "string" && AGENT_TOOLS.includes(step.tool)) {
+      if (step && typeof step.tool === "string" && tools.includes(step.tool)) {
         return {
           tool: step.tool,
           args: step.args && typeof step.args === "object" ? step.args : {},
@@ -1907,9 +2003,15 @@ export async function runLocalAgent({
   // The loaded context, or a function that readies the model before a step and returns it.
   context = CONTEXT_LENGTH,
   replyTokens = AGENT_REPLY_TOKENS,
+  // Runs a browser tool; without it the agent has none.
+  browser,
 }) {
+  const tools = browser ? [...AGENT_TOOLS, ...BROWSER_TOOLS] : AGENT_TOOLS;
   const messages = [
-    { role: "system", content: AGENT_SYSTEM_PROMPT },
+    {
+      role: "system",
+      content: browser ? AGENT_SYSTEM_PROMPT + BROWSER_PROMPT : AGENT_SYSTEM_PROMPT,
+    },
     { role: "user", content: `Folder: ${cwd}\n\nTask:\n${task}` },
   ];
   const calls = new Map();
@@ -1941,12 +2043,12 @@ export async function runLocalAgent({
   const send = async () => {
     const sent = await fit();
     try {
-      return await complete(sent);
+      return await complete(sent, tools);
     } catch (error) {
       if (!isContextExceeded(error?.message)) throw error;
       // The estimate ran low, so the rest of the turn stays under the smaller budget too.
       ceiling = harderBudget(sent);
-      return complete(await fit());
+      return complete(await fit(), tools);
     }
   };
   const ask = async () => {
@@ -1968,7 +2070,7 @@ export async function runLocalAgent({
   for (let step = 1; step <= AGENT_MAX_STEPS; step += 1) {
     if (signal?.aborted) return "";
     const reply = await ask();
-    const parsed = parseAgentStep(reply);
+    const parsed = parseAgentStep(reply, tools);
     if (parsed === undefined) {
       unreadable += 1;
       if (unreadable >= 3) return "The local model couldn't produce a valid step, so it stopped.";
@@ -1996,15 +2098,17 @@ export async function runLocalAgent({
       output = `Not run: you already made this exact call ${earlier.count} times. Its result was:\n${earlier.output}\nUse it and take the next step, or finish with final.`;
       onToolResult?.(id, false, "Skipped a repeated call.");
     } else {
-      output = await runAgentTool(
-        cwd,
-        parsed.tool,
-        parsed.args,
-        () => approve(id, parsed.tool, parsed.args),
-        undefined,
-        written,
-        cautious,
-      );
+      output = BROWSER_TOOLS.includes(parsed.tool)
+        ? capOutput(cwd, await browser(parsed.tool, browserArgs(parsed.args)))
+        : await runAgentTool(
+            cwd,
+            parsed.tool,
+            parsed.args,
+            () => approve(id, parsed.tool, parsed.args),
+            undefined,
+            written,
+            cautious,
+          );
       const ran = !output.startsWith("Error") && !output.startsWith("The user declined");
       const how = { read_file: "read", write_file: "written" }[parsed.tool];
       if (ran && how) {
@@ -2018,6 +2122,11 @@ export async function runLocalAgent({
         output = `You already made this exact call; use its result or do something else.\n${output}`;
     }
     calls.set(key, { count: (earlier?.count ?? 0) + 1, output: earlier?.output ?? output });
+    // The page moves on after an action, so reading or waiting again is not a repeat.
+    if (/^browser_(open|click|type|select)$/.test(parsed.tool)) {
+      for (const seen of calls.keys())
+        if (/"tool":"browser_(read|wait)"/.test(seen)) calls.delete(seen);
+    }
     if (held)
       output = `${output}\nThe file is not open yet: you got the map first. Now call read_file for the one you need.`;
     const left = AGENT_MAX_STEPS - step;
@@ -2034,16 +2143,16 @@ export async function runLocalAgent({
     ...result,
     content: `${result.content}\n\nYou are out of steps. Reply now with final: what you did and found.`,
   };
-  const last = signal?.aborted ? undefined : parseAgentStep(await ask());
+  const last = signal?.aborted ? undefined : parseAgentStep(await ask(), tools);
   if (last?.tool === "final") return String(last.args.text ?? "").trim();
   return "The local model ran out of steps before finishing.";
 }
 
-const completeAgentStep = (model, messages, signal, maxTokens) =>
-  holdDeep(model, () => requestAgentStep(model, messages, signal, maxTokens));
+const completeAgentStep = (model, messages, signal, maxTokens, tools) =>
+  holdDeep(model, () => requestAgentStep(model, messages, signal, maxTokens, tools));
 
 /** One non-streamed agent step, constrained to the step format. */
-async function requestAgentStep(model, messages, signal, maxTokens) {
+async function requestAgentStep(model, messages, signal, maxTokens, tools = AGENT_TOOLS) {
   const response = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2053,7 +2162,7 @@ async function requestAgentStep(model, messages, signal, maxTokens) {
       max_tokens: maxTokens,
       temperature: 0.2,
       reasoning_effort: "none",
-      response_format: AGENT_REPLY_FORMAT,
+      response_format: agentReplyFormat(tools),
     }),
     signal: AbortSignal.any([signal, AbortSignal.timeout(DEEP_COMPLETION_TIMEOUT_MS)]),
   });
@@ -2088,7 +2197,7 @@ function runAgent() {
       params: { sessionId, update: { sessionUpdate, content: { type: "text", text } } },
     });
 
-  const newSession = async (sessionId, cwd) => {
+  const newSession = async (sessionId, cwd, mcpServers) => {
     const available = await modelsUp(1500);
     const deepId = await findDeepModel(available);
     const mode = deepId ? DEEP : BASIC;
@@ -2097,6 +2206,8 @@ function runAgent() {
       history: [],
       controller: undefined,
       cwd: typeof cwd === "string" && cwd ? cwd : process.cwd(),
+      t3: mcpServers?.find((server) => server.name === "t3-code" && server.command),
+      browsing: false,
     });
     return { currentModelId: mode, availableModels: modelList(available, deepId) };
   };
@@ -2418,7 +2529,11 @@ function runAgent() {
     const content = deep ? turn.content : capText(turn.content, FAST_AGENT_TASK_CHARS);
     const maxTokens = deep ? AGENT_REPLY_TOKENS : FAST_AGENT_REPLY_TOKENS;
     let current = model;
+    // Once a chat is a browser task, its follow-ups keep the tools.
+    session.browsing ||= session.t3 !== undefined && /\bbrowser_/.test(turn.content);
+    const bridge = session.browsing ? openMcpBridge(session.t3, signal) : undefined;
     const text = await runLocalAgent({
+      browser: bridge && ((tool, args) => bridge.call(tool, args)),
       // Between steps LM Studio can unload the model and reload it with a much shorter context.
       context: async () => {
         if (NodeFS.existsSync(LMS)) current = await ensureModel(model, { deep, signal });
@@ -2430,11 +2545,11 @@ function runAgent() {
       cautious: !deep,
       signal,
       // Another local helper can swap models mid-task; reload once instead of failing the turn.
-      complete: (messages) =>
-        completeAgentStep(current, messages, signal, maxTokens).catch(async (error) => {
+      complete: (messages, tools) =>
+        completeAgentStep(current, messages, signal, maxTokens, tools).catch(async (error) => {
           if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
           const again = await ensureModel(model, { deep, signal });
-          return completeAgentStep(again, messages, signal, maxTokens);
+          return completeAgentStep(again, messages, signal, maxTokens, tools);
         }),
       onToolCall: (id, tool, args) =>
         send({
@@ -2468,7 +2583,7 @@ function runAgent() {
         });
         return reply?.outcome?.outcome === "selected" && reply.outcome.optionId === "allow";
       },
-    });
+    }).finally(() => bridge?.close());
     if (text) update(sessionId, "agent_message_chunk", text);
     return text;
   };
@@ -2534,10 +2649,12 @@ function runAgent() {
         };
       case "session/new": {
         const sessionId = NodeCrypto.randomUUID();
-        return { sessionId, models: await newSession(sessionId, params.cwd) };
+        return { sessionId, models: await newSession(sessionId, params.cwd, params.mcpServers) };
       }
       case "session/load":
-        return { models: await newSession(String(params.sessionId), params.cwd) };
+        return {
+          models: await newSession(String(params.sessionId), params.cwd, params.mcpServers),
+        };
       case "session/set_model": {
         const session = sessions.get(String(params.sessionId));
         const modelId = String(params.modelId);

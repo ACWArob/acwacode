@@ -31,6 +31,7 @@ import {
   AcpRegistryOperationError,
   CommandId,
   authScopeResponse,
+  AgentBrowserRequestError,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
@@ -254,6 +255,8 @@ import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import { readCodexPlanUsage } from "./usage/codexPlanUsage.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as AgentBrowser from "./agentBrowser/AgentBrowser.ts";
+import * as AgentBrowserBroker from "./agentBrowser/AgentBrowserBroker.ts";
 import * as NoteSheets from "./noteSheets/NoteSheets.ts";
 import * as RemoteUiCommands from "./noteSheets/RemoteUiCommands.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -1603,6 +1606,8 @@ export const layerWsRpc = (
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const triage = yield* TriageService.TriageService;
       const noteSheets = yield* NoteSheets.NoteSheets;
+      const agentBrowser = yield* AgentBrowser.AgentBrowser;
+      const agentBrowserHosts = yield* AgentBrowserBroker.AgentBrowserBroker;
       const remoteUiCommands = yield* RemoteUiCommands.RemoteUiCommands;
       const hostResources = yield* HostResources.HostResources;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
@@ -2759,6 +2764,25 @@ export const layerWsRpc = (
         [WS_METHODS.cabinetIngestProject]: (input) => cabinetIngest.ingestProject(input),
         [WS_METHODS.cabinetUnlinkProject]: (input) => cabinetIngest.unlinkProject(input),
         [WS_METHODS.cabinetSubscribeEvents]: (_input) => cabinet.events,
+        [WS_METHODS.agentBrowserConnect]: (input) => agentBrowserHosts.connect(input.clientId),
+        [WS_METHODS.agentBrowserRespond]: (input) => agentBrowserHosts.respond(input),
+        [WS_METHODS.agentBrowserGetState]: () => agentBrowser.getState,
+        [WS_METHODS.agentBrowserSavePlan]: (input) => agentBrowser.savePlan(input),
+        [WS_METHODS.agentBrowserDeletePlan]: (input) => agentBrowser.deletePlan(input.planId),
+        [WS_METHODS.agentBrowserStartTask]: (input) =>
+          startup.enqueueCommand(agentBrowser.startTask(input)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (cause) =>
+                Effect.fail(new AgentBrowserRequestError({ explanation: cause.message, cause })),
+            }),
+          ),
+        [WS_METHODS.agentBrowserStartPlan]: (input) =>
+          startup.enqueueCommand(agentBrowser.startPlan(input)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (cause) =>
+                Effect.fail(new AgentBrowserRequestError({ explanation: cause.message, cause })),
+            }),
+          ),
         [WS_METHODS.noteSheetsGet]: (input) => noteSheets.get(input),
         [WS_METHODS.noteSheetsListRecent]: (_input) => noteSheets.listRecent(),
         [WS_METHODS.noteSheetsSearch]: (input) => noteSheets.search(input),

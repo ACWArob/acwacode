@@ -199,6 +199,8 @@ import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as AgentBrowser from "./agentBrowser/AgentBrowser.ts";
+import * as AgentBrowserBroker from "./agentBrowser/AgentBrowserBroker.ts";
 import * as NoteSheets from "./noteSheets/NoteSheets.ts";
 import * as RemoteUiCommands from "./noteSheets/RemoteUiCommands.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -719,6 +721,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProviderInstallation.layer,
   ReplayMarkers.layer,
   NoteSheets.layer.pipe(Layer.provide(RemoteUiCommands.layer)),
+  AgentBrowser.layer.pipe(Layer.provideMerge(AgentBrowserBroker.layer)),
   RemoteUiCommands.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(

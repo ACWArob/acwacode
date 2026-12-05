@@ -192,6 +192,7 @@ describe("command permissions", () => {
     { method: WS_METHODS.serverCheckSecretSource, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.cabinetTestConnection, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.noteSheetsSavePdf, scope: AuthFilesystemWriteScope },
+    { method: WS_METHODS.agentBrowserConnect, scope: AuthPreviewOperateScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;

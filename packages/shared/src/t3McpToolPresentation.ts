@@ -200,6 +200,32 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "browser",
     "browser",
   ),
+  browser_open: tool(["Open", "Opening", "Opened", "a page in your Chrome"], "browser", "browser"),
+  browser_read: tool(["Read", "Reading", "Read", "the Chrome tab"], "browser", "browser"),
+  browser_click: tool(["Click", "Clicking", "Clicked", "in your Chrome"], "browser", "browser"),
+  browser_type: tool(["Type", "Typing", "Typed", "in your Chrome"], "browser", "browser"),
+  browser_select: tool(
+    ["Choose", "Choosing", "Chose", "an option in your Chrome"],
+    "browser",
+    "browser",
+  ),
+  browser_scroll: tool(["Scroll", "Scrolling", "Scrolled", "the Chrome tab"], "browser", "browser"),
+  browser_screenshot: tool(
+    ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the Chrome tab"],
+    "browser",
+    "browser",
+  ),
+  browser_upload: tool(
+    ["Upload", "Uploading", "Uploaded", "a file in your Chrome"],
+    "browser",
+    "browser",
+  ),
+  browser_wait: tool(["Wait", "Waiting", "Waited", "for the Chrome tab"], "browser", "browser"),
+  browser_done: tool(
+    ["Finish", "Finishing", "Finished", "with the Chrome tab"],
+    "browser",
+    "browser",
+  ),
   preview_navigate: tool(
     ["Navigate", "Navigating", "Navigated", "the preview browser"],
     "browser",

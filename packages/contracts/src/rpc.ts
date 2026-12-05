@@ -380,6 +380,17 @@ import {
   RemoteUiCommandsSubscribeInput,
 } from "./noteSheet.ts";
 import {
+  AgentBrowserConnectInput,
+  AgentBrowserRequestError,
+  AgentBrowserResponse,
+  AgentBrowserStartPlanInput,
+  AgentBrowserStartResult,
+  AgentBrowserStartTaskInput,
+  AgentBrowserState,
+  AgentBrowserStreamEvent,
+  BrowserPlan,
+} from "./agentBrowser.ts";
+import {
   CabinetAddToProjectInput,
   CabinetApproveProposalInput,
   CabinetCaptureInput,
@@ -582,6 +593,13 @@ export const WS_METHODS = {
   cabinetApproveProposal: "cabinet.approveProposal",
   cabinetRejectProposal: "cabinet.rejectProposal",
   cabinetSubscribeEvents: "cabinet.subscribeEvents",
+  agentBrowserConnect: "agentBrowser.connect",
+  agentBrowserRespond: "agentBrowser.respond",
+  agentBrowserGetState: "agentBrowser.getState",
+  agentBrowserSavePlan: "agentBrowser.savePlan",
+  agentBrowserDeletePlan: "agentBrowser.deletePlan",
+  agentBrowserStartTask: "agentBrowser.startTask",
+  agentBrowserStartPlan: "agentBrowser.startPlan",
   noteSheetsGet: "noteSheets.get",
   noteSheetsListRecent: "noteSheets.listRecent",
   noteSheetsSearch: "noteSheets.search",
@@ -1033,6 +1051,50 @@ const WsCabinetSubscribeEventsRpc = Rpc.make(WS_METHODS.cabinetSubscribeEvents, 
   success: CabinetEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
+});
+
+const agentBrowserError = Schema.Union([AgentBrowserRequestError, EnvironmentAuthorizationError]);
+
+const WsAgentBrowserConnectRpc = Rpc.make(WS_METHODS.agentBrowserConnect, {
+  payload: AgentBrowserConnectInput,
+  success: AgentBrowserStreamEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsAgentBrowserRespondRpc = Rpc.make(WS_METHODS.agentBrowserRespond, {
+  payload: AgentBrowserResponse,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsAgentBrowserGetStateRpc = Rpc.make(WS_METHODS.agentBrowserGetState, {
+  payload: Schema.Struct({}),
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserSavePlanRpc = Rpc.make(WS_METHODS.agentBrowserSavePlan, {
+  payload: BrowserPlan,
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserDeletePlanRpc = Rpc.make(WS_METHODS.agentBrowserDeletePlan, {
+  payload: Schema.Struct({ planId: TrimmedNonEmptyString }),
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserStartTaskRpc = Rpc.make(WS_METHODS.agentBrowserStartTask, {
+  payload: AgentBrowserStartTaskInput,
+  success: AgentBrowserStartResult,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserStartPlanRpc = Rpc.make(WS_METHODS.agentBrowserStartPlan, {
+  payload: AgentBrowserStartPlanInput,
+  success: AgentBrowserStartResult,
+  error: agentBrowserError,
 });
 
 const WsNoteSheetsGetRpc = Rpc.make(WS_METHODS.noteSheetsGet, {
@@ -2410,6 +2472,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsCabinetApproveProposalRpc,
   WsCabinetRejectProposalRpc,
   WsCabinetSubscribeEventsRpc,
+  WsAgentBrowserConnectRpc,
+  WsAgentBrowserRespondRpc,
+  WsAgentBrowserGetStateRpc,
+  WsAgentBrowserSavePlanRpc,
+  WsAgentBrowserDeletePlanRpc,
+  WsAgentBrowserStartTaskRpc,
+  WsAgentBrowserStartPlanRpc,
   WsNoteSheetsGetRpc,
   WsNoteSheetsListRecentRpc,
   WsNoteSheetsSearchRpc,

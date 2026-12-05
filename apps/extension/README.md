@@ -1,0 +1,50 @@
+# kotrai Chrome extension
+
+Hand a task to any kotrai agent from Chrome's side panel, and it works in your own Chrome, with your
+sign-ins, through its `browser_*` tools.
+
+## Install and pair
+
+1. Update and restart kotrai, then build the extension from the repo: `vp i`, then
+   `vp run --filter @t3tools/extension build`.
+2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and
+   pick `apps/extension/dist`.
+3. In kotrai create a pairing link (**Settings → Connections**, or
+   `node apps/server/src/bin.ts pair` on the server's machine), click the kotrai toolbar icon, and
+   paste the link. It works with localhost, LAN and Tailscale addresses.
+
+After pulling changes, build again and press reload on `chrome://extensions`. A pairing lasts 30
+days.
+
+The **Local agent (tools)** model gets the browser tools from `scripts/local-chat-acp.mjs`; if your
+local chat provider runs a copy of that script, copy it again.
+
+## Use
+
+- **Tasks:** write a task, pick an agent, press **Send**. Right-click a page or selection and choose
+  **Send … to kotrai agent** to start from it.
+- **Plan:** one lane per agent, each with what it does and the sites it owns (`example.com`, or a URL
+  prefix such as `example.com/forms`). A lane cannot open another lane's sites.
+- **Stop all** is in the panel and in the toolbar icon's right-click menu.
+- When an agent asks to run something that needs approval, approve it in kotrai; the panel can only
+  decline.
+
+Agents work only in their own tabs, in one separate minimized window, never in yours. A task's tabs
+close when it finishes, and the window closes with its last tab. A tab stays open when the agent
+needs you: press **Show** in the panel to bring it to the front.
+
+## What agents cannot do
+
+- Read or fill password, one-time code or card number fields, submit a form that has a password, or
+  screenshot a page while one of those is filled in.
+- Reach cookies, saved passwords, history, or any tab they did not open.
+- Download files. They ask you instead.
+
+Pages are read and filled with ordinary content scripts. Chrome's debugger is used only when it will
+not capture a screenshot otherwise, for that one picture; Chrome shows its debugging bar for that
+moment.
+
+These checks run in the extension. They recognize fields by their type, `autocomplete` and names, so
+a site that disguises a secret field can slip past them. Codes written in page text are hidden when
+the text announces them, not otherwise. Agents act with your sign-ins: a page can try to talk an
+agent into something, so watch tasks that touch accounts that matter.

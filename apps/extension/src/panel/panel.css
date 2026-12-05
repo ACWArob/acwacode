@@ -1,0 +1,139 @@
+:root {
+  color-scheme: light dark;
+  --line: color-mix(in srgb, currentColor 18%, transparent);
+  --accent: #4f46e5;
+  --danger: #dc2626;
+  font:
+    13px/1.45 system-ui,
+    sans-serif;
+}
+
+body {
+  margin: 0;
+  padding: 0 12px 24px;
+}
+
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 0 4px;
+  background: Canvas;
+}
+
+.top .danger {
+  margin-left: auto;
+}
+
+.stack,
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+
+.row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.card {
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  min-width: 0;
+}
+
+.card header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card p {
+  margin: 0;
+}
+
+.message {
+  max-height: 9em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  white-space: nowrap;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.chip[data-status="Failed"],
+.chip[data-status^="Needs"],
+.chip[data-status^="Waiting"] {
+  border-color: #d97706;
+  color: #d97706;
+}
+
+.muted {
+  justify-content: space-between;
+  margin-top: 6px;
+  opacity: 0.75;
+}
+
+.error {
+  color: var(--danger);
+  margin: 0;
+}
+
+input,
+textarea,
+select,
+button {
+  font: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: Canvas;
+  color: CanvasText;
+}
+
+textarea {
+  resize: vertical;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button.primary,
+button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: white;
+}
+
+button.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}

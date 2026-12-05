@@ -49,6 +49,15 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Writes Cabinet as the harness and the project's Cabinet link, which operating the project covers.
   [WS_METHODS.cabinetIngestProject]: AuthOrchestrationOperateScope,
   [WS_METHODS.cabinetUnlinkProject]: AuthOrchestrationOperateScope,
+  // Registering as the browser host receives every agent's browser call.
+  [WS_METHODS.agentBrowserConnect]: AuthPreviewOperateScope,
+  [WS_METHODS.agentBrowserRespond]: AuthPreviewOperateScope,
+  [WS_METHODS.agentBrowserGetState]: AuthOrchestrationReadScope,
+  // Plans and tasks start agents, as sending a message does.
+  [WS_METHODS.agentBrowserSavePlan]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserDeletePlan]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserStartTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserStartPlan]: AuthOrchestrationOperateScope,
   // A note sheet belongs to its thread, so editing one is operating the thread.
   [WS_METHODS.noteSheetsSave]: AuthOrchestrationOperateScope,
   // Writes a file into the thread's project folder, as saving a file in the editor does.

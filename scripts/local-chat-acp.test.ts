@@ -47,10 +47,16 @@ interface AgentRun {
   readonly approve: (id: string, tool: string, args: Record<string, unknown>) => Promise<boolean>;
   readonly onToolResult?: (id: string, ok: boolean, output: string) => void;
   readonly context?: () => Promise<number>;
+  readonly browser?: (tool: string, args: object) => Promise<string>;
 }
 interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
+  readonly openMcpBridge: (server: {
+    readonly command: string;
+    readonly args: ReadonlyArray<string>;
+    readonly env: ReadonlyArray<{ name: string; value: string }>;
+  }) => { call: (name: string, args: object) => Promise<string>; close: () => void };
   readonly fitMessages: (
     messages: ReadonlyArray<{ role: string; content: string }>,
     budget: number,
@@ -172,6 +178,7 @@ const {
   promptToUserTurn,
   runAgentTool,
   runLocalAgent,
+  openMcpBridge,
   estimateRequestTokens,
   fitMessages,
   stripThinking,
@@ -402,6 +409,33 @@ describe("local agent", () => {
     expect(model.seen[1]).toContain("RESULT of repo_map:\ngreet.js\n  1: export function greet()");
     expect(model.seen[2]).toContain("RESULT of read_file:\n1: export function greet()");
     NodeFS.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("drives the browser through T3's bridge when a task has the tools", async () => {
+    // A stand-in bridge: answers each tool call with what it was asked.
+    const fake = `require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (id === undefined) return;
+      const body = method === "tools/call" ? { url: "https://a.test/", page: JSON.stringify(params) } : {};
+      const result = { content: [{ type: "text", text: JSON.stringify(body) }], isError: params.name === "browser_click" };
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+    });`;
+    const bridge = openMcpBridge({ command: process.execPath, args: ["-e", fake], env: [] });
+    const model = scripted([
+      '{"tool":"browser_type","args":{"ref":"3","text":"hi"}}',
+      '{"tool":"browser_click","args":{"ref":4}}',
+      '{"tool":"final","args":{"text":"done"}}',
+    ]);
+    await runLocalAgent({
+      cwd: NodeOS.tmpdir(),
+      task: "t",
+      complete: model.complete,
+      approve: async () => false,
+      browser: (tool: string, args: object) => bridge.call(tool, args),
+    });
+    bridge.close();
+    expect(model.seen[1]).toContain('{"name":"browser_type","arguments":{"ref":3,"text":"hi"}}');
+    expect(model.seen[2]).toContain("RESULT of browser_click:\nError:");
   });
 
   it("keeps reads inside the folder and runs commands only after approval", async () => {
