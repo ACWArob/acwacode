@@ -10,6 +10,8 @@ export const SESSION = {
   host: "host",
   prefill: "prefill",
   notified: "notified",
+  /** When Stop all was last pressed, so a message still on its way is stopped on arrival. */
+  stoppedAll: "stoppedAll",
 } as const;
 
 export const readSession = async <T>(key: string) =>

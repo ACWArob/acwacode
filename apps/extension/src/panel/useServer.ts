@@ -2,14 +2,13 @@ import {
   type AgentBrowserState,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2ThreadShell,
   type ServerConfig,
+  type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
@@ -24,6 +23,7 @@ import {
   type ServerClient,
 } from "../server.ts";
 import { applyShellItem } from "../threads.ts";
+import { applyThreadItem, emptyThreadView, type ThreadView } from "./chat.ts";
 
 /** `undefined` while storage is still being read. */
 export function usePairing() {
@@ -88,23 +88,35 @@ export function useServer(pairing: Pairing): Server {
   return { status, client, config, shell, state, setState, refresh };
 }
 
-/** The thread's messages, refetched when the shell says the thread changed. */
-export function useProjection(client: ServerClient | null, thread: OrchestrationV2ThreadShell) {
-  const [projection, setProjection] = useState<OrchestrationV2ThreadProjection>();
-  const version = DateTime.toEpochMillis(thread.updatedAt);
-  const threadId = thread.id;
+// A streaming reply changes many times a frame; painting each change would be wasted work.
+const PAINT_EVERY = "80 millis";
+
+/** A thread's latest messages, live as they stream. */
+export function useThread(client: ServerClient | null, threadId: ThreadId | null) {
+  const [shown, setShown] = useState<{ threadId: ThreadId; view: ThreadView; error: string }>();
   useEffect(() => {
-    if (!client) return;
-    // A streaming reply changes the thread many times a second; one fetch a second is enough.
-    const timer = setTimeout(() => {
-      void Effect.runPromise(
-        client[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({ threadId }),
-      ).then(setProjection, () => undefined);
-    }, 1_000);
-    return () => clearTimeout(timer);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new version is what asks for a refetch
-  }, [client, threadId, version]);
-  return projection;
+    if (!client || !threadId) return;
+    let view = emptyThreadView;
+    const paint = (error: string) => setShown({ threadId, view, error });
+    const fiber = Effect.runFork(
+      client[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+        threadId,
+        acceptBoundedSnapshot: true,
+      }).pipe(
+        Stream.groupedWithin(500, PAINT_EVERY),
+        Stream.runForEach((items) =>
+          Effect.sync(() => {
+            for (const item of items) view = applyThreadItem(view, item);
+            paint("");
+          }),
+        ),
+        Effect.tapError(() => Effect.sync(() => paint("Could not load this chat. Retrying…"))),
+        Effect.retry(Schedule.spaced("3 seconds")),
+      ),
+    );
+    return () => void Effect.runPromise(Fiber.interrupt(fiber));
+  }, [client, threadId]);
+  return shown?.threadId === threadId ? shown : undefined;
 }
 
 let hostState: HostState | undefined;

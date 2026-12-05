@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 
 import { makeChromeBrowser } from "./chrome.ts";
+import { loadChats, onChatsChange } from "./chats.ts";
 import { emptyHostState, type Host, type HostState, makeHost } from "./host.ts";
 import { type PanelMessage, readSession, SESSION, showTab } from "./messages.ts";
 import { pagePrefill } from "./prefill.ts";
@@ -31,6 +32,7 @@ let snapshot: OrchestrationV2ShellSnapshot | null = null;
 let environmentId = "";
 let serverUrl = "";
 let roots = new Set<ThreadId>();
+let chats: ReadonlyArray<ThreadId> = [];
 /** Shell threads already checked against the server's task list. */
 let checked = new Set<ThreadId>();
 let notified: Set<string> | null = null;
@@ -53,7 +55,16 @@ const saveHost = (state: HostState) => {
 
 const browser = makeChromeBrowser();
 
+const readChats = async () => {
+  chats = await loadChats();
+};
+onChatsChange(() => void readChats());
+
+/** Every thread the extension set going: its tasks, lanes and chats. */
+const ownThreads = (...more: ReadonlyArray<ThreadId>) => new Set([...roots, ...chats, ...more]);
+
 const ready = (async () => {
+  await readChats();
   const state = (await readSession<HostState>(SESSION.host)) ?? emptyHostState();
   const seen = await readSession<Array<string>>(SESSION.notified);
   notified = seen ? new Set(seen) : null;
@@ -107,10 +118,11 @@ const stopThreads = async (threadIds: ReadonlyArray<ThreadId>) => {
 };
 
 const stopAll = async () => {
+  await chrome.storage.session.set({ [SESSION.stoppedAll]: Date.now() });
   await ready;
   await untilConnected();
   const running = snapshot
-    ? browserThreads(snapshot, roots)
+    ? browserThreads(snapshot, ownThreads())
         .filter((thread) => !isFinished(thread))
         .map((thread) => thread.id)
     : [];
@@ -130,7 +142,7 @@ const pingAboutThreads = (shell: OrchestrationV2ShellSnapshot) => {
   // The first look ever only takes note of what was already waiting.
   const quiet = notified === null;
   const seen = (notified ??= new Set<string>());
-  for (const thread of browserThreads(shell, new Set([...roots, ...open]))) {
+  for (const thread of browserThreads(shell, ownThreads(...open))) {
     const alert = alertFor(thread, Date.now());
     if (alert === null || seen.has(alert.key)) continue;
     seen.add(alert.key);

@@ -42,6 +42,12 @@ export const threadStatus = (thread: OrchestrationV2ThreadShell) =>
 export const isFinished = (thread: OrchestrationV2ThreadShell) =>
   FINISHED.has(threadStatus(thread)) && thread.pendingRuntimeRequest === null;
 
+/** An agent is at work right now, so there is something to stop. */
+export const isRunning = (thread: OrchestrationV2ThreadShell) => {
+  const status = threadStatus(thread);
+  return status !== "idle" && !FINISHED.has(status);
+};
+
 /** What the panel's status chip says. */
 export function statusLabel(thread: OrchestrationV2ThreadShell, waitingInChrome: boolean) {
   const request = thread.pendingRuntimeRequest;

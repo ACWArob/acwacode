@@ -1,0 +1,201 @@
+import {
+  ModelSelection,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationV2ThreadStreamItem,
+  ProjectId,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  applyThreadItem,
+  BROWSER_HINT,
+  chatRows,
+  chatSend,
+  emptyThreadView,
+  readUserMessage,
+} from "./chat.ts";
+
+const sonnet = ModelSelection.make({
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-sonnet-5-5",
+});
+const gemma = ModelSelection.make({
+  instanceId: ProviderInstanceId.make("localChat"),
+  model: "gemma-basic",
+});
+
+const thread = (overrides: object = {}) =>
+  ({
+    id: "t1",
+    modelSelection: sonnet,
+    pendingRuntimeRequest: null,
+    ...overrides,
+  }) as unknown as OrchestrationV2ThreadShell;
+
+const fresh = {
+  thread: null,
+  projectId: ProjectId.make("p1"),
+  runtimeMode: "full-access",
+} as const;
+const existing = (shell = thread(), projection?: OrchestrationV2ThreadProjection) => ({
+  thread: shell,
+  projection,
+});
+
+let ids = 0;
+const send = (input: Partial<Parameters<typeof chatSend>[0]>) =>
+  chatSend({
+    target: fresh,
+    text: "Summarize this",
+    page: null,
+    model: sonnet,
+    newId: () => `id-${(ids += 1)}`,
+    ...input,
+  });
+
+describe("chatSend", () => {
+  it("starts a new chat as its own thread, telling the agent about the browser tools", () => {
+    const sent = send({ text: "Open example.com\nand read it" });
+    expect(sent).toMatchObject({
+      type: "launch",
+      input: {
+        threadId: sent.threadId,
+        projectId: "p1",
+        title: "Open example.com",
+        modelSelection: sonnet,
+        runtimeMode: "full-access",
+        workspaceStrategy: { type: "root" },
+        initialMessage: { text: `Open example.com\nand read it\n\n${BROWSER_HINT}` },
+      },
+    });
+  });
+
+  it("continues an existing thread on its own model with just the words typed", () => {
+    const sent = send({ target: existing(), text: " and the second one? " });
+    expect(sent).toMatchObject({
+      type: "command",
+      threadId: "t1",
+      command: { type: "message.dispatch", threadId: "t1", text: "and the second one?" },
+    });
+    expect(sent.type === "command" && "modelSelection" in sent.command).toBe(false);
+  });
+
+  it("switches an existing thread to the agent picked in the composer", () => {
+    expect(send({ target: existing(), model: gemma })).toMatchObject({
+      command: { modelSelection: gemma },
+    });
+  });
+
+  it("attaches This page to the message", () => {
+    const page = { url: "https://example.com/a", selection: "one\ntwo" };
+    const sent = send({ target: existing(), page });
+    expect(sent).toMatchObject({
+      command: {
+        text: `Summarize this\n\nPage: https://example.com/a\nSelected text:\n> one\n> two\n\n${BROWSER_HINT}`,
+      },
+    });
+    // The chat shows what was typed and what was attached, not the plumbing.
+    expect(
+      sent.type === "command" && "text" in sent.command && readUserMessage(sent.command.text!),
+    ).toEqual({ text: "Summarize this", page: { url: page.url, quoted: 7 } });
+  });
+
+  it("leaves a chat-only model's message as typed, so the server can still reroute actions", () => {
+    expect(send({ model: gemma, text: "what is a monad" })).toMatchObject({
+      input: { initialMessage: { text: "what is a monad" } },
+    });
+  });
+
+  it("answers a waiting question with the reply alone", () => {
+    const shell = thread({ pendingRuntimeRequest: { id: "q", kind: "user_input" } });
+    const projection = {
+      turnItems: [{ type: "user_input_request", requestId: "q", questions: [{ id: "which" }] }],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const page = { url: "https://example.com/", selection: "" };
+    expect(send({ target: existing(shell, projection), text: "blue", page })).toMatchObject({
+      command: {
+        type: "runtime-request.respond",
+        answers: { which: "blue\n\nPage: https://example.com/" },
+      },
+    });
+  });
+});
+
+const item = (position: number, fields: object) => ({
+  position,
+  item: { id: `i${position}`, status: "completed", title: null, ...fields },
+});
+
+const snapshot = {
+  kind: "snapshot",
+  snapshotSequence: 1,
+  projection: {
+    thread: { id: "t1" },
+    runs: [],
+    messages: [],
+    turnItems: [],
+    visibleTurnItems: [
+      item(0, { type: "user_message", text: `Open it\n\n${BROWSER_HINT}` }),
+      item(1, {
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__browser_open",
+        input: { url: "https://example.com/x" },
+      }),
+      item(2, {
+        type: "dynamic_tool",
+        toolName: "mcp__t3-code__browser_read",
+        input: {},
+        status: "failed",
+      }),
+    ],
+  },
+} as unknown as OrchestrationV2ThreadStreamItem;
+
+describe("the open chat", () => {
+  it("groups an agent's steps between the messages", () => {
+    const view = applyThreadItem(emptyThreadView, snapshot);
+    expect(chatRows(view.projection)).toMatchObject([
+      { type: "user", text: "Open it" },
+      {
+        type: "steps",
+        steps: [
+          { label: "Opened a page in your Chrome", detail: "example.com", state: "done" },
+          { label: "Read the Chrome tab", state: "failed" },
+        ],
+      },
+    ]);
+  });
+
+  it("shows the reply growing as the thread streams, and ignores other threads", () => {
+    const reply = (threadId: string, text: string, streaming: boolean, sequence: number) =>
+      ({
+        kind: "event",
+        sequence,
+        event: {
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: undefined,
+          payload: {
+            id: "reply",
+            threadId,
+            type: "assistant_message",
+            ordinal: 3,
+            status: streaming ? "running" : "completed",
+            text,
+            streaming,
+          },
+        },
+      }) as unknown as OrchestrationV2ThreadStreamItem;
+    let view = applyThreadItem(emptyThreadView, snapshot);
+    const last = () => chatRows(view.projection).at(-1);
+
+    view = applyThreadItem(view, reply("t1", "Hel", true, 2));
+    expect(last()).toMatchObject({ type: "agent", text: "Hel", streaming: true });
+    view = applyThreadItem(view, reply("other", "not this chat", true, 3));
+    view = applyThreadItem(view, reply("t1", "Hello.", false, 4));
+    expect(last()).toMatchObject({ type: "agent", text: "Hello.", streaming: false });
+    expect(chatRows(view.projection)).toHaveLength(3);
+  });
+});

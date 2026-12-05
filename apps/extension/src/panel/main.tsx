@@ -1,21 +1,35 @@
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-400-italic.css";
+import "@fontsource/ibm-plex-sans/latin-500.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+
+import type { ThreadId } from "@t3tools/contracts";
+import { Ellipsis, ExternalLink, OctagonX, Unplug } from "lucide-react";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 
+import mark from "../../../../assets/kotrai/north-star-small.svg";
 import { readSession, SESSION } from "../messages.ts";
-import { forgetPairing, pair, type Pairing } from "../server.ts";
 import { addPrefill } from "../prefill.ts";
+import { forgetPairing, pair, type Pairing } from "../server.ts";
+import { ChatView } from "./ChatView.tsx";
 import "./panel.css";
 import { PlanView } from "./PlanView.tsx";
 import { TasksView } from "./TasksView.tsx";
-import { stop, STOP_FAILED } from "./ThreadCard.tsx";
+import { themeCss } from "./theme.ts";
+import { errorText, IconButton, stop, STOP_FAILED } from "./ui.tsx";
 import { useHostState, usePairing, useServer } from "./useServer.ts";
 
 const STATUS = {
-  connecting: "Connecting…",
-  connected: "Connected",
+  connecting: "Connecting to kotrai…",
+  connected: "Connected to kotrai",
   unreachable: "Cannot reach kotrai. Retrying…",
-  expired: "This pairing has expired. Unpair and paste a new link.",
+  expired: "This pairing has expired. Unpair from the ⋯ menu and paste a new link.",
 };
+
+const VIEWS = { chat: "Chat", tasks: "Tasks", plan: "Plan" };
+type View = keyof typeof VIEWS;
 
 function PairForm() {
   const [link, setLink] = useState("");
@@ -23,19 +37,18 @@ function PairForm() {
   const [busy, setBusy] = useState(false);
   return (
     <form
-      className="stack"
+      className="pair"
       onSubmit={(event) => {
         event.preventDefault();
         setBusy(true);
         pair(link)
-          .catch((cause: unknown) =>
-            setError(cause instanceof Error ? cause.message : "Pairing failed."),
-          )
+          .catch((cause: unknown) => setError(errorText(cause, "Pairing failed.")))
           .finally(() => setBusy(false));
       }}
     >
+      <img src={mark} alt="" />
       <h1>Pair with kotrai</h1>
-      <p>In kotrai, create a pairing link (Settings, Connections) and paste it here.</p>
+      <p>In kotrai, open Settings, then Connections, create a pairing link and paste it here.</p>
       <input
         aria-label="Pairing link"
         placeholder="http://localhost:3773/pair#token=…"
@@ -43,7 +56,7 @@ function PairForm() {
         onChange={(event) => setLink(event.target.value)}
       />
       <button className="primary" type="submit" disabled={busy || !link.trim()}>
-        Pair
+        {busy ? "Pairing…" : "Pair"}
       </button>
       {error && <p className="error">{error}</p>}
     </form>
@@ -71,13 +84,18 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
   const server = useServer(pairing);
   const host = useHostState();
   const [stopError, setStopError] = useState("");
-  const [view, setView] = useState<"tasks" | "plan">("tasks");
+  const [view, setView] = useState<View>("chat");
+  const [openChat, setOpenChat] = useState<ThreadId | null>(null);
   const [task, setTask] = useState("");
   const [add] = useState(() => (text: string) => {
     setTask((current) => addPrefill(current, text));
     setView("tasks");
   });
   usePrefill(add);
+  const openInChat = (threadId: ThreadId) => {
+    setOpenChat(threadId);
+    setView("chat");
+  };
   const kotraiUrl = new URL(
     `/${server.config?.environment.environmentId ?? ""}`,
     pairing.httpBaseUrl,
@@ -86,41 +104,86 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
   return (
     <>
       <header className="top">
-        <nav className="row">
-          <button aria-pressed={view === "tasks"} onClick={() => setView("tasks")}>
-            Tasks
-          </button>
-          <button aria-pressed={view === "plan"} onClick={() => setView("plan")}>
-            Plan
-          </button>
-          <button
-            className="danger"
-            onClick={() =>
-              void stop({ type: "stopAll" }).then((told) => setStopError(told ? "" : STOP_FAILED))
-            }
-          >
-            Stop all
-          </button>
+        <span className="brand">
+          <img src={mark} alt="kotrai" />
+          <span
+            className="connection"
+            data-status={server.status}
+            role="status"
+            aria-label={STATUS[server.status]}
+          />
+          <span className="tip" aria-hidden>
+            {STATUS[server.status]}
+          </span>
+        </span>
+        <nav className="tabs">
+          {(Object.keys(VIEWS) as Array<View>).map((each) => (
+            <button
+              type="button"
+              key={each}
+              aria-pressed={view === each}
+              onClick={() => setView(each)}
+            >
+              {VIEWS[each]}
+            </button>
+          ))}
         </nav>
-        <p className="row muted">
-          <span>{STATUS[server.status]}</span>
-          <button onClick={() => void forgetPairing()}>Unpair</button>
-        </p>
-        {stopError && <p className="error">{stopError}</p>}
+        <button
+          type="button"
+          className="icon stop-all"
+          aria-label="Stop all"
+          onClick={() =>
+            void stop({ type: "stopAll" }).then((told) => setStopError(told ? "" : STOP_FAILED))
+          }
+        >
+          <OctagonX />
+          <span className="tip" aria-hidden>
+            Stop all
+          </span>
+        </button>
+        <IconButton label="More" popoverTarget="menu">
+          <Ellipsis />
+        </IconButton>
+        <div id="menu" popover="auto" className="menu">
+          <p>{STATUS[server.status]}</p>
+          <p className="host">{new URL(pairing.httpBaseUrl).host}</p>
+          <a href={kotraiUrl} target="_blank" rel="noreferrer">
+            <ExternalLink aria-hidden />
+            Open kotrai
+          </a>
+          <button type="button" onClick={() => void forgetPairing()}>
+            <Unplug aria-hidden />
+            Unpair
+          </button>
+        </div>
       </header>
-      {/* Both stay mounted, so switching views keeps a half-written plan. */}
-      <div hidden={view !== "tasks"}>
+      {(server.status === "unreachable" || server.status === "expired") && (
+        <p className="banner">{STATUS[server.status]}</p>
+      )}
+      {stopError && <p className="banner">{stopError}</p>}
+      {/* All stay mounted, so switching views keeps a half-written message or plan. */}
+      <main hidden={view !== "chat"}>
+        <ChatView
+          server={server}
+          host={host}
+          kotraiUrl={kotraiUrl}
+          openChat={openChat}
+          setOpenChat={setOpenChat}
+        />
+      </main>
+      <main hidden={view !== "tasks"}>
         <TasksView
           server={server}
           host={host}
           kotraiUrl={kotraiUrl}
           task={task}
           setTask={setTask}
+          onOpen={openInChat}
         />
-      </div>
-      <div hidden={view !== "plan"}>
-        <PlanView server={server} host={host} kotraiUrl={kotraiUrl} />
-      </div>
+      </main>
+      <main hidden={view !== "plan"}>
+        <PlanView server={server} host={host} kotraiUrl={kotraiUrl} onOpen={openInChat} />
+      </main>
     </>
   );
 }
@@ -130,6 +193,10 @@ function App() {
   if (pairing === undefined) return null;
   return pairing === null ? <PairForm /> : <Panel key={pairing.token} pairing={pairing} />;
 }
+
+const style = document.createElement("style");
+style.textContent = themeCss;
+document.head.append(style);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

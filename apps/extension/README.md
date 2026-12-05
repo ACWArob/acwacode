@@ -1,7 +1,7 @@
 # kotrai Chrome extension
 
-Hand a task to any kotrai agent from Chrome's side panel, and it works in your own Chrome, with your
-sign-ins, through its `browser_*` tools.
+Chat with any kotrai agent from Chrome's side panel, or hand it a task, and it works in your own
+Chrome, with your sign-ins, through its `browser_*` tools.
 
 ## Install and pair
 
@@ -21,16 +21,23 @@ local chat provider runs a copy of that script, copy it again.
 
 ## Use
 
-- **Tasks:** write a task, pick an agent, press **Send**. Right-click a page or selection and choose
+- **Chat:** talk to an agent; **Enter** sends, **Shift+Enter** adds a line. Pick up any recent kotrai
+  thread from the list, from any project. **This page** attaches the current tab's address and
+  selected text. New chats go to **No project** unless you choose one.
+- **Tasks:** write a task, pick an agent, press **Start**. Right-click a page or selection and choose
   **Send … to kotrai agent** to start from it.
 - **Plan:** one lane per agent, each with what it does and the sites it owns (`example.com`, or a URL
   prefix such as `example.com/forms`). A lane cannot open another lane's sites.
-- **Stop all** is in the panel and in the toolbar icon's right-click menu.
+- The default agent is Claude Sonnet. Models marked **chat only** cannot control the browser, so
+  they can chat but cannot run a task or a lane.
+- **Stop all** (the red button, or the toolbar icon's right-click menu) stops tasks, lanes and the
+  chats you sent from the panel. **Unpair** is under **⋯**.
 - When an agent asks to run something that needs approval, approve it in kotrai; the panel can only
   decline.
 
 Agents work only in their own tabs, in one separate minimized window, never in yours. A task's tabs
-close when it finishes, and the window closes with its last tab. A tab stays open when the agent
+close when it finishes, and the window closes with its last tab. The panel reads your current tab
+only when you tap **This page**. A tab stays open when the agent
 needs you: press **Show** in the panel to bring it to the front.
 
 ## What agents cannot do

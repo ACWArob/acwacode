@@ -1,11 +1,15 @@
-import { type ModelSelection, ProjectId, WS_METHODS } from "@t3tools/contracts";
+import { type ModelSelection, ProjectId, type ThreadId, WS_METHODS } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import { Play } from "lucide-react";
 import { useState } from "react";
 
 import type { HostState } from "../host.ts";
 import { browserThreads } from "../threads.ts";
-import { defaultSelection, ModelPicker } from "./models.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
+import { browserProblem, defaultSelection } from "./models.ts";
+import { PromptBox } from "./PromptBox.tsx";
 import { ThreadCard } from "./ThreadCard.tsx";
+import { errorText, Select } from "./ui.tsx";
 import type { Server } from "./useServer.ts";
 
 const SHOWN_TASKS = 15;
@@ -16,6 +20,7 @@ export function TasksView(props: {
   readonly kotraiUrl: string;
   readonly task: string;
   readonly setTask: (task: string) => void;
+  readonly onOpen: (threadId: ThreadId) => void;
 }) {
   const { server, host } = props;
   const [chosen, setChosen] = useState<ModelSelection | null>(null);
@@ -23,15 +28,16 @@ export function TasksView(props: {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   const model = chosen ?? defaultSelection(server.config);
+  const problem = model && browserProblem(model);
+  const ready = server.client && model && !problem && !sending && props.task.trim();
 
   const send = async () => {
-    const text = props.task.trim();
-    if (!text || !model || !server.client) return;
+    if (!ready) return;
     setSending(true);
     try {
       await Effect.runPromise(
-        server.client[WS_METHODS.agentBrowserStartTask]({
-          text,
+        server.client![WS_METHODS.agentBrowserStartTask]({
+          text: props.task.trim(),
           modelSelection: model,
           ...(projectId ? { projectId: ProjectId.make(projectId) } : {}),
         }),
@@ -40,7 +46,7 @@ export function TasksView(props: {
       setError("");
       await server.refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "The task did not start.");
+      setError(errorText(cause, "The task did not start."));
     } finally {
       setSending(false);
     }
@@ -56,23 +62,17 @@ export function TasksView(props: {
     : [];
 
   return (
-    <>
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void send();
-        }}
+    <div className="scroll page">
+      <PromptBox
+        label="Task"
+        placeholder="What should an agent do in your browser?"
+        rows={3}
+        value={props.task}
+        onChange={props.setTask}
+        onSubmit={() => void send()}
       >
-        <textarea
-          aria-label="Task"
-          rows={5}
-          placeholder="What should an agent do in your browser?"
-          value={props.task}
-          onChange={(event) => props.setTask(event.target.value)}
-        />
-        <ModelPicker config={server.config} value={model} onChange={setChosen} />
-        <select
+        <ModelPicker config={server.config} value={model} onChange={setChosen} needsBrowser />
+        <Select
           aria-label="Project"
           value={projectId}
           onChange={(event) => setProjectId(event.target.value)}
@@ -85,12 +85,20 @@ export function TasksView(props: {
                 {project.title}
               </option>
             ))}
-        </select>
-        <button className="primary" type="submit" disabled={sending || !server.client || !model}>
-          {sending ? "Starting…" : "Send"}
+        </Select>
+        <span className="grow" />
+        <button type="submit" className="primary" disabled={!ready}>
+          <Play aria-hidden />
+          {sending ? "Starting…" : "Start"}
         </button>
-        {error && <p className="error">{error}</p>}
-      </form>
+      </PromptBox>
+      {problem && <p className="error">{problem}</p>}
+      {error && <p className="error">{error}</p>}
+      {server.shell && threads.length === 0 && (
+        <p className="hint">
+          No tasks yet. Describe one above, or right-click a page and send it here.
+        </p>
+      )}
       {threads.map((thread) => (
         <ThreadCard
           key={thread.id}
@@ -98,8 +106,9 @@ export function TasksView(props: {
           thread={thread}
           tabs={host?.tasks[thread.id]}
           kotraiUrl={props.kotraiUrl}
+          onOpen={props.onOpen}
         />
       ))}
-    </>
+    </div>
   );
 }
