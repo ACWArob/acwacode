@@ -40,13 +40,6 @@ close when it finishes, and the window closes with its last tab. The panel reads
 only when you tap **This page**. A tab stays open when the agent
 needs you: press **Show** in the panel to bring it to the front.
 
-## What agents cannot do
-
-- Read or fill password, one-time code or card number fields, submit a form that has a password, or
-  screenshot a page while one of those is filled in.
-- Reach cookies, saved passwords, history, or any tab they did not open.
-- Download files. They ask you instead.
-
 Pages are read and filled with ordinary content scripts. Chrome's debugger is used only when it will
 not capture a screenshot otherwise, for that one picture; Chrome shows its debugging bar for that
 moment.
