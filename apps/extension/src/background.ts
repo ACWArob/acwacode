@@ -280,6 +280,7 @@ const fromPanel = async (message: PanelMessage) => {
   await ready;
   if (message.type === "share") return host.share(message.tabId, message.windowId);
   if (message.type === "sendShared") return host.sendShared(message.threadId, message.windowId);
+  if (message.type === "drafting") return host.setDrafting(message.threadId, message.on);
   await host.unshare();
   return true;
 };

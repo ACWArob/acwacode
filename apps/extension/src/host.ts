@@ -88,6 +88,8 @@ export interface HostState {
   /** Runs the user stopped; their late calls are refused. */
   stopped: Record<string, string>;
   shared: SharedTab | null;
+  /** Chats asked for a draft: they get no browser until the user sends them something else. */
+  drafting: Record<string, boolean>;
   /** Threads that lost the shared tab, until they ask for one of their own. */
   unshared: Record<string, boolean>;
   /** The window where changing tabs ended the sharing, so the panel can offer the new one. */
@@ -99,6 +101,7 @@ export const emptyHostState = (): HostState => ({
   tasks: {},
   stopped: {},
   shared: null,
+  drafting: {},
   unshared: {},
   switchedIn: null,
 });
@@ -116,6 +119,14 @@ const unsharedAnswer = refusal(
   "blocked",
   "The user is no longer sharing their tab with you, so you cannot use it. Ask them to share it again, or call browser_open for a tab of your own.",
 );
+const draftingAnswer = refusal(
+  "blocked",
+  "The user asked for a draft only. Nothing runs until they press Start on it, so do not use the browser: just reply with the draft. If they have since asked you to act, they need to say so from the kotrai Chrome panel.",
+);
+const unplacedAnswer = refusal(
+  "blocked",
+  "kotrai cannot yet tell whether you work for a chat that is only drafting. Try again in a moment.",
+);
 const downloadBlocked = refusal(
   "needs_user",
   "A download was blocked. Downloads need the user: ask them to download it from this tab.",
@@ -132,6 +143,8 @@ export function makeHost(options: {
 }) {
   const { browser, state } = options;
   const queues = new Map<string, Promise<unknown>>();
+  /** Who delegated to whom, so a drafting chat cannot browse through a child. */
+  let parents = new Map<string, string | null>();
   const save = () => options.save(state);
 
   /** A tab stays the task's only while it is still in the agents window. */
@@ -503,7 +516,21 @@ export function makeHost(options: {
     }
   };
 
+  const isDrafting = (threadId: string) => {
+    let current: string | null | undefined = threadId;
+    for (let depth = 0; current && depth < 10; depth += 1) {
+      if (state.drafting[current]) return true;
+      current = parents.get(current);
+    }
+    return false;
+  };
+
   const run = async (request: AgentBrowserRequest): Promise<Answer> => {
+    if (isDrafting(request.threadId)) return draftingAnswer;
+    // A brand new delegate can call before its parent is known.
+    if (Object.keys(state.drafting).length > 0 && !parents.has(request.threadId)) {
+      return unplacedAnswer;
+    }
     if (request.runId !== null && state.stopped[request.threadId] === request.runId) {
       return stoppedAnswer;
     }
@@ -577,6 +604,7 @@ export function makeHost(options: {
 
     /** Closes the tabs of finished runs, keeping the one that waits on the user. */
     onThreads: async (threads: ReadonlyArray<OrchestrationV2ThreadShell>) => {
+      parents = new Map(threads.map((thread) => [thread.id, thread.lineage.parentThreadId]));
       const find = (threadId: string) => threads.find((candidate) => candidate.id === threadId);
       for (const [threadId, task] of Object.entries(state.tasks)) {
         const standing = follow(task, find(threadId));
@@ -623,6 +651,15 @@ export function makeHost(options: {
       state.switchedIn = null;
       await setShare({ tabId, windowId, threadId: null, focus: true, use: null, stale: false });
       return "";
+    },
+
+    /** Returns whether the chat was drafting until now. */
+    setDrafting: (threadId: string, on: boolean) => {
+      const was = state.drafting[threadId] === true;
+      if (on) state.drafting[threadId] = true;
+      else delete state.drafting[threadId];
+      save();
+      return was;
     },
 
     unshare: async () => {

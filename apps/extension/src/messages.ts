@@ -8,6 +8,8 @@ export type PanelMessage =
   /** Answered with why the tab cannot be shared, or "". */
   | { readonly type: "share"; readonly tabId: number; readonly windowId: number }
   | { readonly type: "unshare" }
+  /** Whether a chat's next run only writes a draft, and so is refused the browser. */
+  | { readonly type: "drafting"; readonly threadId: ThreadId; readonly on: boolean }
   /** A message is going out with the shared tab; answered with the page, or null. */
   | { readonly type: "sendShared"; readonly threadId: ThreadId; readonly windowId: number };
 
@@ -17,6 +19,8 @@ export interface PanelReplies {
   share: string;
   unshare: boolean;
   sendShared: SharedPage | null;
+  /** Whether the chat was drafting until now. */
+  drafting: boolean | null;
 }
 
 export const tellWorker = <T extends PanelMessage["type"]>(

@@ -125,9 +125,15 @@ const request = (
 const open = (overrides: Partial<AgentBrowserRequest> = {}, url = "https://example.com/") =>
   request("open", { url }, overrides);
 
-const shell = (status: string, latestRunId = "run-1", id = "t1") =>
+const shell = (
+  status: string,
+  latestRunId = "run-1",
+  id = "t1",
+  parentThreadId: string | null = null,
+) =>
   ({
     id,
+    lineage: { parentThreadId },
     status,
     latestRunId,
     pendingRuntimeRequest: null,
@@ -477,5 +483,22 @@ describe("the shared tab", () => {
     tabs.get(DOCS)!.url = "chrome://settings/";
     expect(await host.share(DOCS, USER_WINDOW)).not.toBe("");
     expect(await host.sendShared("t1", 2)).toBeNull();
+  });
+});
+
+describe("a chat asked for a draft", () => {
+  it("gets no browser, nor do its delegates, until the user sends it something else", async () => {
+    const { host, tabs, touched } = setup();
+    await host.onThreads([shell("running"), shell("running", "run-1", "child", "t1")]);
+    host.setDrafting("t1", true);
+    for (const threadId of ["t1", "child"]) {
+      const answer = await host.handle(open({ threadId: ThreadId.make(threadId) }));
+      expect(answer.error?.message).toContain("draft only");
+    }
+    // A delegate the extension has not heard of yet could be the drafting chat's.
+    expect((await host.handle(open({ threadId: ThreadId.make("new") }))).error).toBeDefined();
+    expect([tabs.size, touched.size]).toEqual([1, 0]);
+    host.setDrafting("t1", false);
+    expect((await host.handle(open())).error).toBeUndefined();
   });
 });
