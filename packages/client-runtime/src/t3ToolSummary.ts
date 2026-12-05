@@ -475,6 +475,24 @@ export function summarizeT3ToolCalls(
     case "html-render":
       label = phrase("Rendered", "render", quantity(selected.length, "HTML page"));
       break;
+    case "note-sheet-add-page":
+      label = phrase("Added", "add", `note sheet pages ${times}`);
+      break;
+    case "note-sheet-read":
+      label = phrase("Read", "read", `the note sheet ${times}`);
+      break;
+    case "note-sheet-delete-pages":
+      label = phrase("Deleted", "delete", `note sheet pages ${times}`);
+      break;
+    case "note-sheet-go-to-page":
+      label = phrase("Turned", "turn", `the note sheet page ${times}`);
+      break;
+    case "note-sheet-replace-page":
+      label = phrase("Rewrote", "rewrite", `note sheet pages ${times}`);
+      break;
+    case "note-sheet-make-cheatsheet":
+      label = phrase("Made", "make", quantity(selected.length, "cheat sheet"));
+      break;
     case "send-to-user":
       label = phrase("Sent", "send", quantity(selected.length, "message"));
       break;

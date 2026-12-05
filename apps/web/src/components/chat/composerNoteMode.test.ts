@@ -4,9 +4,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { VOICE_CALL_HINT } from "~/speech/voiceCall.logic";
 
 import {
+  withTaskTier,
   autoRoute,
   namedDispatch,
   claudeLast,
+  TEAM_HINT,
+  teamDispatch,
   foldGroupTurns,
   GROUP_TURN_TEXT,
   resolveLastAgentSelection,
@@ -19,6 +22,10 @@ const claude: ModelSelection = {
   options: [{ id: "effort", value: "high" }],
 };
 const codex: ModelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+const argon: ModelSelection = {
+  instanceId: ProviderInstanceId.make("antigravity"),
+  model: "gemini-4-argon",
+};
 const runs = [
   { ordinal: 2, modelSelection: claude },
   { ordinal: 1, modelSelection: codex },
@@ -34,6 +41,22 @@ describe("resolveLastAgentSelection", () => {
     ["the latest run's agent, with its effort", { runs }, claude],
     ["a clear topic over the last agent", { runs, route: topicCodex }, codex],
     ["the general pick in a channel that never ran an agent", { route: generalCodex }, codex],
+    [
+      "the last agent that worked, though low on usage, when the general route is a sibling of the rejected model",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude },
+          {
+            ordinal: 2,
+            modelSelection: { instanceId: codex.instanceId, model: "rejected-big" },
+            status: "failed" as const,
+          },
+        ],
+        canContinue: (s: ModelSelection) => s !== claude,
+        route: generalCodex,
+      },
+      claude,
+    ],
     [
       "the general pick when the last agent is gone",
       { runs, isRoutable: () => false, route: generalCodex },
@@ -53,6 +76,49 @@ describe("resolveLastAgentSelection", () => {
     [
       "a picked agent that is nearly out of usage",
       { runs, pick: claude, canContinue: () => false },
+      claude,
+    ],
+    [
+      "the agent before a failed run, not the one that failed",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude },
+          { ordinal: 2, modelSelection: codex, status: "failed" as const },
+        ],
+      },
+      claude,
+    ],
+    [
+      "a picked model, even one the provider just rejected",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: argon, status: "failed" as const },
+        ],
+        pick: argon,
+      },
+      argon,
+    ],
+    [
+      "an earlier agent, not one whose model completed before and failed since",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: argon, status: "completed" as const },
+          { ordinal: 3, modelSelection: argon, status: "failed" as const },
+        ],
+      },
+      claude,
+    ],
+    [
+      "the last working agent instead of a topic whose model just failed",
+      {
+        runs: [
+          { ordinal: 1, modelSelection: claude, status: "completed" as const },
+          { ordinal: 2, modelSelection: codex, status: "failed" as const },
+        ],
+        route: topicCodex,
+      },
       claude,
     ],
     ["the picked agent over a clear topic", { runs, route: topicCodex, pick: claude }, claude],
@@ -95,7 +161,7 @@ describe("autoRoute", () => {
       "claude-haiku-5-5",
     ]),
     entry("codex", "codex", ["gpt-6-astra", "gpt-6.2-sol"]),
-    entry("antigravity", "antigravity", ["antigravity-default"]),
+    entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash"]),
     entry("opencode", "acpRegistry", [
       "openrouter/qwen/qwen3",
       "openrouter/deepseek/deepseek-v4.1-flash",
@@ -108,15 +174,15 @@ describe("autoRoute", () => {
 
   it.each([
     ["fix the failing test in the parser", "gpt-6.2-sol"],
-    ["what's the latest news on humanoid robots", "antigravity-default"],
+    ["what's the latest news on humanoid robots", "gemini-3.8-flash"],
     ["scrape the prices off this website", null],
     ["help me plan the semester project", null],
     ["thanks!", null],
     [`hello there\n\n${VOICE_CALL_HINT}`, null],
-    ["Gemini, what do you think about this plan?", "antigravity-default"],
+    ["Gemini, what do you think about this plan?", "gemini-3.8-flash"],
     ["hey chatgpt how would you name it", "gpt-6.2-sol"],
     ["ok so ask Claude to fix the bug", "claude-opus-5-5"],
-    ["compare gemini pricing plans", "antigravity-default"],
+    ["compare gemini pricing plans", "gemini-3.8-flash"],
   ])("%s → %s", (prompt, topic) => {
     expect(pick(prompt).topic).toBe(topic);
   });
@@ -127,6 +193,53 @@ describe("autoRoute", () => {
     expect(dispatch?.hint).toContain('Gemini {providerInstanceId:"antigravity"');
     expect(dispatch?.hint).toContain('ChatGPT {providerInstanceId:"codex", model:"gpt-6.2-sol"}');
     expect(namedDispatch("Gemini, what do you think?", entries)).toBeNull();
+  });
+
+  it("sends a Team task to Claude to split across agents at once, cheap ones taking the bulk", () => {
+    const team = teamDispatch(`@all build the app\n\n${TEAM_HINT}`, [
+      ...entries,
+      entry("acpRegistry_opencode", "acpRegistry", ["opencode/deepseek-v4.1-flash-free"]),
+      entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash"]),
+    ]);
+    expect(team?.lead.model).toBe("claude-opus-5-5");
+    expect(team?.hint).toContain("ChatGPT Sol (deep reasoning");
+    expect(team?.hint).toContain('model:"gpt-6.2-sol"');
+    expect(team?.hint).toContain('model:"claude-sonnet-5-5"');
+    expect(team?.hint).toContain(
+      '{providerInstanceId:"acpRegistry_opencode", model:"opencode/deepseek-v4.1-flash-free"}',
+    );
+    expect(team?.hint).toContain("never private code or research");
+    expect(team?.hint).toContain("local_ask FIRST");
+    expect(teamDispatch("@all what do you all think?", entries)).toBeNull();
+  });
+
+  it("picks only the deepseek flash free model for the open slot, never other free ones", () => {
+    const withSlow = (models: string[]) =>
+      teamDispatch(`@all go\n\n${TEAM_HINT}`, [
+        ...entries,
+        entry("acpRegistry_opencode", "acpRegistry", models),
+      ])?.hint;
+    const mixed = withSlow(["opencode/big-pickle", "opencode/deepseek-v4.1-flash-free"]);
+    expect(mixed).toContain('model:"opencode/deepseek-v4.1-flash-free"');
+    expect(mixed).not.toContain("big-pickle");
+    const slowOnly = withSlow(["opencode/big-pickle", "opencode/beam-free"]);
+    expect(slowOnly).not.toContain("Open model");
+    expect(slowOnly).not.toContain("acpRegistry_opencode");
+  });
+
+  it("falls back to Gemini Flash, not the channel's larger Gemini model, when Opus is out", () => {
+    const argon = {
+      instanceId: ProviderInstanceId.make("antigravity"),
+      model: "gemini-4-argon",
+    };
+    const withoutClaude = entries.filter((candidate) => candidate.driverKind !== "claudeAgent");
+    expect(autoRoute("its there", withoutClaude, argon).general?.model).toBe("gemini-3.8-flash");
+    const tiered = [
+      entry("antigravity", "antigravity", ["gemini-4-argon", "gemini-3.8-flash-high"]),
+    ];
+    expect(autoRoute("its there", tiered, argon).general?.model).toBe("gemini-3.8-flash-high");
+    const noFlash = [entry("antigravity", "antigravity", ["gemini-4-hydrogen", "gemini-4-argon"])];
+    expect(autoRoute("its there", noFlash, argon).general?.model).toBe("gemini-4-argon");
   });
 
   it("sends everything else to Opus", () => {
@@ -170,5 +283,38 @@ describe("foldGroupTurns", () => {
 
   it("keeps a group turn whose first message already ran", () => {
     expect(foldGroupTurns([{ text: GROUP_TURN_TEXT }]).map((item) => item.followers)).toEqual([0]);
+  });
+});
+
+describe("withTaskTier", () => {
+  const entry = (instanceId: string, driverKind: string, models: ReadonlyArray<string>) =>
+    ({
+      instanceId,
+      driverKind,
+      isAvailable: true,
+      models: models.map((slug) => ({ slug })),
+    }) as never;
+  const entries = [
+    entry("claude", "claudeAgent", ["claude-sonnet-5-5", "claude-opus-5-5"]),
+    entry("local", "acpRegistry", ["gemma-basic"]),
+  ];
+  const route = { topic: null, general: null };
+  const picked = (tier: "trivial" | "small_code") =>
+    withTaskTier(route, tier, entries).topic?.selection.model;
+
+  it("sends a task to its tier, moving up when that tier has no model", () => {
+    expect(picked("trivial")).toBe("gemma-basic");
+    expect(picked("small_code")).toBe("claude-sonnet-5-5");
+  });
+
+  it("leaves an agent asked for by name", () => {
+    const asked = {
+      topic: {
+        reason: "asked for Gemini",
+        selection: { instanceId: "g" as never, model: "flash" },
+      },
+      general: null,
+    };
+    expect(withTaskTier(asked, "hard", entries)).toBe(asked);
   });
 });

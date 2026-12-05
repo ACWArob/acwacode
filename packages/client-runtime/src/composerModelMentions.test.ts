@@ -668,6 +668,22 @@ describe("resolvePromptProviderTargets", () => {
     expect(route("@all review this plan")).toEqual(testInstances.map((entry) => entry.instanceId));
   });
 
+  it("can keep two models of one instance apart, without doubling a named agent on @all", () => {
+    const models = resolvePromptProviderTargets(
+      {
+        prompt: "@all and model:claudeAgent/other-model too",
+        instanceEntries: testInstances,
+        modelOptionsByInstance: testModelOptionsByInstance,
+        currentChannelModelSelection: defaultChannelSelection,
+      },
+      { perModel: true },
+    ).map((result) => `${result.modelSelection.instanceId}/${result.modelSelection.model}`);
+    expect(models.filter((key) => key.startsWith("claudeAgent/"))).toEqual([
+      "claudeAgent/other-model",
+    ]);
+    expect(models).toHaveLength(testInstances.length);
+  });
+
   it("keeps the channel selection when nothing is mentioned", () => {
     expect(route("plain follow-up")).toEqual([instanceId("claudeAgent")]);
   });

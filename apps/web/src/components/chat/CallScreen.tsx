@@ -27,6 +27,7 @@ import {
   type VoiceCallPhase,
 } from "~/speech/voiceCall.logic";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
@@ -56,6 +57,8 @@ export function CallScreen(props: {
   readonly threadTitle: string;
   readonly phase: VoiceCallPhase;
   readonly council: boolean;
+  /** Gemini Live is answering. */
+  readonly live: boolean;
   readonly speaker: string | null;
   readonly readiness: CallReadiness;
   readonly micRecording: boolean;
@@ -144,6 +147,7 @@ export function CallScreen(props: {
           </section>
 
           <section className="mx-auto flex w-full max-w-md flex-col items-center gap-3 px-6 text-center">
+            {props.live ? <Badge variant="info">Gemini Live</Badge> : null}
             {props.readiness.kind === "setup" ? (
               <>
                 <p className="text-sm">Voice needs a one-time setup on this device.</p>
@@ -260,7 +264,12 @@ export function CallScreen(props: {
   );
 }
 
-function ThreadPicker(props: { readonly currentThreadId: string; readonly onPicked: () => void }) {
+export function ThreadPicker(props: {
+  readonly currentThreadId: string;
+  readonly onPicked: () => void;
+  /** Off where opening the list should not also raise the keyboard. */
+  readonly autoFocus?: boolean;
+}) {
   const navigate = useNavigate();
   const projects = useProjects();
   const threads = useVisibleThreadShells();
@@ -284,7 +293,7 @@ function ThreadPicker(props: { readonly currentThreadId: string; readonly onPick
         placeholder="Search projects and chats"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        autoFocus
+        autoFocus={props.autoFocus ?? true}
       />
       {matches.length === 0 ? (
         <p className="text-muted-foreground text-sm">No chats match.</p>

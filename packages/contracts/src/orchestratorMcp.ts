@@ -199,6 +199,30 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
+export const OrchestratorMcpDispatchTasksInput = Schema.Struct({
+  prompt: OrchestratorMcpPrompt,
+  targets: Schema.Array(
+    Schema.Struct({ providerInstanceId: ProviderInstanceId, model: TrimmedNonEmptyString }),
+  ).check(Schema.isMinLength(2), Schema.isMaxLength(8)),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpDispatchTasksInput = typeof OrchestratorMcpDispatchTasksInput.Type;
+
+export const OrchestratorMcpDispatchTasksResult = Schema.Struct({
+  tasks: Schema.Array(
+    Schema.Struct({
+      providerInstanceId: ProviderInstanceId,
+      model: Schema.String,
+      task: Schema.String,
+      /** Null when the task could not start; see `error`. */
+      taskId: Schema.NullOr(NodeId),
+      childThreadId: Schema.NullOr(ThreadId),
+      error: Schema.optional(Schema.String),
+    }),
+  ),
+});
+export type OrchestratorMcpDispatchTasksResult = typeof OrchestratorMcpDispatchTasksResult.Type;
+
 // Set only on results for still-running tasks whose completion will wake the parent.
 export const ORCHESTRATOR_MCP_RUNNING_TASK_NEXT =
   "Completion wakes this thread. Do not wait on it or poll it. Continue other work, and end your turn when none is left.";

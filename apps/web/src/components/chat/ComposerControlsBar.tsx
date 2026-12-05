@@ -92,6 +92,8 @@ export function ComposerControlsBar(props: {
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
   channelName: string;
   routingTarget?: {
+    /** Why the local model chose this agent for a new chat. */
+    autoReason?: string | null;
     readonly instanceId: ProviderInstanceId;
     readonly model: string;
     readonly matchedHandle: string | null;
@@ -327,7 +329,10 @@ export function ComposerControlsBar(props: {
           : `${handle} · ${modelLabel}`);
     return (
       <span className="truncate text-2xs text-muted-foreground">
-        Replying to <strong className="font-semibold">{targetLabel}</strong>
+        <span className="in-data-[device-layout=phone]:sr-only">
+          {routingTarget.autoReason ? `Auto · ${routingTarget.autoReason} → ` : "Replying to "}
+        </span>
+        <strong className="font-semibold">{targetLabel}</strong>
       </span>
     );
   })();
@@ -377,7 +382,10 @@ export function ComposerControlsBar(props: {
       onClick={onToggleNoteMode}
     >
       <StickyNoteIcon data-composer-control-icon />
-      <span data-composer-control-label>Note</span>
+      {/* A phone footer has no room for the word; the button keeps its name. */}
+      <span data-composer-control-label className="in-data-[device-layout=phone]:sr-only">
+        Note
+      </span>
     </ComposerControl>
   ) : null;
   return showProviderUnavailable ? (

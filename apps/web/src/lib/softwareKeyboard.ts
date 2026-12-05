@@ -17,6 +17,19 @@ function viewportSnapshot(viewport: VisualViewport) {
   };
 }
 
+/**
+ * The height left above an on-screen keyboard that covers the page, as iOS does, or null when
+ * nothing covers it. Pinch zoom shrinks the visual viewport too, so scale is taken out.
+ */
+export function keyboardViewportHeight(
+  win: Pick<Window, "innerHeight" | "visualViewport">,
+): number | null {
+  const viewport = win.visualViewport;
+  if (!viewport) return null;
+  const visible = viewport.height * viewport.scale;
+  return win.innerHeight - visible > KEYBOARD_THRESHOLD ? Math.round(visible) : null;
+}
+
 export function createSoftwareKeyboardStore(win: KeyboardWindow | undefined, isDesktop: boolean) {
   const listeners = new Set<() => void>();
   let viewportOpen = false;

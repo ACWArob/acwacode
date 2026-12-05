@@ -1463,6 +1463,23 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:provider:install-remove",
       tag: WS_METHODS.providerInstallRemove,
     }),
+    summarizeUpdate: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:summarize-update",
+      tag: WS_METHODS.serverSummarizeUpdate,
+      staleTimeMs: 60_000,
+    }),
+    getPushKey: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:get-push-key",
+      tag: WS_METHODS.serverGetPushKey,
+    }),
+    subscribePush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:subscribe-push",
+      tag: WS_METHODS.serverSubscribePush,
+    }),
+    unsubscribePush: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unsubscribe-push",
+      tag: WS_METHODS.serverUnsubscribePush,
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
@@ -1472,6 +1489,12 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetNpmRelease,
       staleTimeMs: 60_000,
       refreshIntervalMs: 5 * 60_000,
+    }),
+    codexPlanUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:codex-plan-usage",
+      tag: WS_METHODS.serverGetCodexPlanUsage,
+      staleTimeMs: 30_000,
+      refreshIntervalMs: 60_000,
     }),
     processDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:process-diagnostics",

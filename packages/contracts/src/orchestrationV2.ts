@@ -496,6 +496,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   archivedAt: Schema.NullOr(Schema.DateTimeUtc),
+  autoArchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2259,6 +2260,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   archivedAt: Schema.NullOr(Schema.DateTimeUtc),
+  autoArchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])),
   settledAt: Schema.NullOr(Schema.DateTimeUtc),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2412,6 +2414,7 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("thread.removed"),
+    autoArchivedAt: Schema.optional(Schema.DateTimeUtc),
     sequence: NonNegativeInt,
     location: Schema.Literals(["active", "archive"]),
     threadId: ThreadId,
@@ -2431,6 +2434,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  autoArchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   settledAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2889,6 +2893,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  autoArchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   settledAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -3614,6 +3619,11 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("thread.auto-archive"),
+    commandId: CommandId,
+    threadId: ThreadId,
+  }),
   // Guest share commands the server issues after checking T3 Connect and the guest token.
   Schema.Struct({
     type: Schema.Literal("thread.guest-share.open"),
@@ -3849,8 +3859,78 @@ export type OrchestrationV2InternalCommand = typeof OrchestrationV2InternalComma
 
 export type OrchestrationV2ServerCommand = OrchestrationV2Command | OrchestrationV2InternalCommand;
 
+/** A message that names several models, split into one task each by the local controller. */
+export const OrchestrationV2PlanDispatchInput = Schema.Struct({
+  prompt: TrimmedNonEmptyString,
+  targets: Schema.Array(Schema.Struct({ id: TrimmedNonEmptyString, label: TrimmedNonEmptyString })),
+});
+export type OrchestrationV2PlanDispatchInput = typeof OrchestrationV2PlanDispatchInput.Type;
+
+/** Null when the local controller gave no usable split. */
+export const OrchestrationV2PlanDispatchResult = Schema.Struct({
+  assignments: Schema.NullOr(
+    Schema.Array(Schema.Struct({ targetId: Schema.String, task: Schema.String })),
+  ),
+});
+export type OrchestrationV2PlanDispatchResult = typeof OrchestrationV2PlanDispatchResult.Type;
+
+/** Starts one child task per assignment under the run that message started. */
+export const OrchestrationV2StartDispatchInput = Schema.Struct({
+  threadId: ThreadId,
+  messageId: MessageId,
+  assignments: Schema.Array(
+    Schema.Struct({
+      modelSelection: ModelSelection,
+      title: TrimmedNonEmptyString,
+      task: TrimmedNonEmptyString,
+    }),
+  ),
+});
+export type OrchestrationV2StartDispatchInput = typeof OrchestrationV2StartDispatchInput.Type;
+
+export const OrchestrationV2StartDispatchResult = Schema.Struct({
+  started: Schema.Int,
+  /** One line per task that could not start. */
+  failures: Schema.Array(Schema.String),
+});
+export type OrchestrationV2StartDispatchResult = typeof OrchestrationV2StartDispatchResult.Type;
+
+export class OrchestrationV2StartDispatchError extends Schema.TaggedError<OrchestrationV2StartDispatchError>()(
+  "OrchestrationV2StartDispatchError",
+  { threadId: ThreadId, detail: Schema.String },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+/** How capable a model a new chat's first message needs. */
+export const TaskTier = Schema.Literals(["trivial", "small_code", "normal", "hard"]);
+export type TaskTier = typeof TaskTier.Type;
+
+export const OrchestrationV2ClassifyTaskInput = Schema.Struct({ prompt: TrimmedNonEmptyString });
+
+/** Null when no local model answered. */
+export const OrchestrationV2ClassifyTaskResult = Schema.Struct({ tier: Schema.NullOr(TaskTier) });
+
+/** Ended runs to sort into results and non-results for the Updates view. */
+export const OrchestrationV2FindLoggedRunsInput = Schema.Struct({
+  runs: Schema.Array(Schema.Struct({ threadId: ThreadId, runId: RunId })).check(
+    Schema.isMaxLength(20),
+  ),
+});
+export type OrchestrationV2FindLoggedRunsInput = typeof OrchestrationV2FindLoggedRunsInput.Type;
+
+export const OrchestrationV2FindLoggedRunsResult = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+});
+
 export const ORCHESTRATION_V2_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
+  classifyTask: "orchestration.classifyTask",
+  findLoggedRuns: "orchestration.findLoggedRuns",
+  planDispatch: "orchestration.planDispatch",
+  startDispatch: "orchestration.startDispatch",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
   searchThreads: "orchestration.searchThreads",
@@ -4563,6 +4643,22 @@ export const OrchestrationV2RpcSchemas = {
   stopWorkflow: {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
+  },
+  classifyTask: {
+    input: OrchestrationV2ClassifyTaskInput,
+    output: OrchestrationV2ClassifyTaskResult,
+  },
+  findLoggedRuns: {
+    input: OrchestrationV2FindLoggedRunsInput,
+    output: OrchestrationV2FindLoggedRunsResult,
+  },
+  planDispatch: {
+    input: OrchestrationV2PlanDispatchInput,
+    output: OrchestrationV2PlanDispatchResult,
+  },
+  startDispatch: {
+    input: OrchestrationV2StartDispatchInput,
+    output: OrchestrationV2StartDispatchResult,
   },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,

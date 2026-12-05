@@ -677,6 +677,37 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await expect.element(mainEditor).toHaveTextContent("main draft");
 });
 
+/** The thread with an idle provider thread, which lets its channel switch providers. */
+function withProviderThread(thread: ReturnType<typeof threadWithHistory>, provider: string) {
+  const at = thread.runs[0]!.requestedAt;
+  return {
+    ...thread,
+    providerThreads: [
+      {
+        id: ProviderThreadId.make("provider-thread-1"),
+        driver: ProviderDriverKind.make(provider),
+        providerInstanceId: ProviderInstanceId.make(provider),
+        providerSessionId: null,
+        appThreadId: thread.id,
+        ownerNodeId: null,
+        nativeThreadRef: null,
+        nativeConversationHeadRef: null,
+        status: "idle" as const,
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        pendingBackgroundTasks: [],
+        contextUsage: null,
+        nativeMetadata: null,
+        goal: null,
+        createdAt: at,
+        updatedAt: at,
+      },
+    ],
+  };
+}
+
 it("routes @gemini and @claude mentions in a #channel, shows @provider author headers, searches #channels in command palette, and cleans out the channel", async () => {
   await page.viewport(1400, 900);
   const claudeModelSelection = {
@@ -697,32 +728,7 @@ it("routes @gemini and @claude mentions in a #channel, shows @provider author he
     ],
   };
   const baseChannel = threadWithHistory("slack-channel", 1, claudeModelSelection);
-  const channel = {
-    ...baseChannel,
-    providerThreads: [
-      {
-        id: ProviderThreadId.make("provider-thread-1"),
-        driver: ProviderDriverKind.make("claudeAgent"),
-        providerInstanceId: claudeModelSelection.instanceId,
-        providerSessionId: null,
-        appThreadId: baseChannel.id,
-        ownerNodeId: null,
-        nativeThreadRef: null,
-        nativeConversationHeadRef: null,
-        status: "idle" as const,
-        firstRunOrdinal: 1,
-        lastRunOrdinal: 1,
-        handoffIds: [],
-        forkedFrom: null,
-        pendingBackgroundTasks: [],
-        contextUsage: null,
-        nativeMetadata: null,
-        goal: null,
-        createdAt: baseChannel.runs[0]!.requestedAt,
-        updatedAt: baseChannel.runs[0]!.requestedAt,
-      },
-    ],
-  };
+  const channel = withProviderThread(baseChannel, "claudeAgent");
   using _environment = installFakeEnvironment([channel], {
     acceptCommands: true,
     providers: [codexWithGemini, CLAUDE_PROVIDER],
@@ -830,4 +836,56 @@ it("routes @gemini and @claude mentions in a #channel, shows @provider author he
 
   await act(() => openCommandPalette({ query: "#slack" }));
   await expect.element(page.getByRole("option", { name: /#Thread slack-channel/ })).toBeVisible();
+});
+
+it("sends the next message to the model picked in a channel, even after it failed there", async () => {
+  await page.viewport(1400, 900);
+  const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-4-6" };
+  const base = threadWithHistory("pick-channel", 2);
+  const failed = {
+    ...base.runs[0]!,
+    providerInstanceId: claude.instanceId,
+    modelSelection: claude,
+    status: "failed" as const,
+  };
+  const channel = withProviderThread({ ...base, runs: [failed, base.runs[1]!] }, "codex");
+  using _environment = installFakeEnvironment([channel], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER, CLAUDE_PROVIDER],
+  });
+  appAtomRegistry.refresh(
+    serverEnvironment.configProjection({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(environmentShell.stateAtom(ENVIRONMENT_ID));
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${channel.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const replyingTo = () =>
+    document.querySelector('[data-composer-routing-target="true"]')?.textContent ?? "";
+  await vi.waitFor(() => expect(replyingTo()).toContain("GPT-5.4"));
+
+  await page.getByRole("button", { name: "Choose who answers", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Claude Opus 4.6" }).click();
+  await vi.waitFor(() => expect(replyingTo()).toContain("Claude Opus 4.6"));
+
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await userEvent.keyboard("carry on{Enter}");
+  await vi.waitFor(() =>
+    expect(dispatchedCommands()).toContainEqual(
+      expect.objectContaining({
+        type: "message.dispatch",
+        threadId: channel.id,
+        modelSelection: expect.objectContaining(claude),
+      }),
+    ),
+  );
 });

@@ -1,5 +1,15 @@
 import { isClearComposerCommand, parseSideChatCommand } from "@t3tools/shared/composerTrigger";
-import { claudeLast, GROUP_TURN_TEXT, namedDispatch } from "./composerNoteMode";
+import {
+  claudeLast,
+  COUNCIL_HINT,
+  GROUP_TURN_TEXT,
+  namedDispatch,
+  teamDispatch,
+  type NamedDispatch,
+} from "./composerNoteMode";
+import { controllerTargets } from "./controllerDispatch.logic";
+import { useControllerDispatch } from "./useControllerDispatch";
+import { VOICE_TEAM_HINT } from "../../speech/voiceCall.logic";
 import { armFreshSession, disarmFreshSession, readFreshSessionArm } from "./freshSessionArms";
 import {
   mergeDirectPreviewAnnotation,
@@ -25,8 +35,11 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   type ScopedThreadRef,
+  type MessageId,
   type ThreadId,
   ProviderInteractionMode,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   RuntimeMode,
 } from "@t3tools/contracts";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
@@ -63,7 +76,8 @@ import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
+import { markNoteSheetPageSent, noteSheetPageForSend } from "../notes/noteSheetPageSource";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -356,6 +370,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
+  const askController = useControllerDispatch();
   const cleanOutThread = useOrchestrationCommand(threadEnvironment.cleanOut, {
     label: "clean out channel",
   });
@@ -873,20 +888,76 @@ export function useComposerSend(input: ComposerSendInput) {
               : {}),
           }
         : null;
-    // Several @mentions (or @all): the first agent runs now, the rest queue behind it on this
-    // thread and see the earlier answers through the provider handoff.
+    // Several @mentions (or @all) on an idle thread: a local model splits the message and each
+    // mentioned model works on its part in parallel. Where that can't run, the first agent runs
+    // now and the rest queue behind it. A Team task instead goes to Claude, who splits it.
+    const splitTargets =
+      routingInput === null ||
+      phase === "running" ||
+      phase === "connecting" ||
+      sendQueuesBehindSetup ||
+      approvalFeedbackTarget !== undefined ||
+      sendCtx.shownPendingApprovalIds.length > 0 ||
+      directAnnotation !== undefined ||
+      // Children get only their task text, so anything attached would be lost to them.
+      !composerHoldsOnlyText ||
+      typedMessageText.startsWith("/") ||
+      // A council asks everyone the same thing in turn.
+      [COUNCIL_HINT, VOICE_TEAM_HINT].some((hint) => typedMessageText.includes(hint)) ||
+      teamDispatch(typedMessageText, routingInput.instanceEntries) !== null
+        ? []
+        : controllerTargets(resolvePromptProviderTargets(routingInput, { perModel: true }));
+    let split: {
+      readonly dispatch: NamedDispatch;
+      readonly start: (threadId: ThreadId, messageId: MessageId) => Promise<void>;
+    } | null = null;
+    if (splitTargets.length > 0) {
+      const draftBeforeSplit = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
+      sendInFlightRef.current = true;
+      const outcome = await askController({
+        environmentId,
+        prompt: typedMessageText,
+        targets: splitTargets,
+        lead: ctxSelectedModelSelection,
+      });
+      sendInFlightRef.current = false;
+      if (outcome.type === "cancel") return;
+      if (
+        currentRouteThreadKeyRef.current !== routeThreadKey ||
+        composerDraftContentChanged(
+          draftBeforeSplit,
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        )
+      ) {
+        toastManager.add({
+          type: "info",
+          title: "Not sent",
+          description: "The chat or draft changed while splitting. Send it again.",
+        });
+        return;
+      }
+      if (outcome.type === "send") split = outcome;
+    }
     const atMentionTargets =
       routingInput === null
         ? []
         : resolvePromptProviderTargets(routingInput).filter((target) => target.switchedByMention);
-    const dispatch =
-      routingInput === null || atMentionTargets.length > 0
+    const team =
+      split !== null || routingInput === null || atMentionTargets.length < 2
         ? null
-        : namedDispatch(typedMessageText, routingInput.instanceEntries);
+        : teamDispatch(typedMessageText, routingInput.instanceEntries);
+    const dispatch =
+      split?.dispatch ??
+      team ??
+      (routingInput === null || atMentionTargets.length > 0
+        ? null
+        : namedDispatch(typedMessageText, routingInput.instanceEntries));
     const messageTextForSend = dispatch
       ? `${typedMessageText}\n\n${dispatch.hint}`
       : typedMessageText;
-    const mentionedTargets = claudeLast(atMentionTargets, (selection) =>
+    const mentionedTargets = claudeLast(split || team ? [] : atMentionTargets, (selection) =>
       providerInstanceEntries.some(
         (entry) => entry.instanceId === selection.instanceId && entry.driverKind === "claudeAgent",
       ),
@@ -929,6 +1000,59 @@ export function useComposerSend(input: ComposerSendInput) {
     if (!postAsNote && !sendCtx.providerAvailable) {
       notifyDirectAnnotationAttached();
       return;
+    }
+    // The open note sheet's page joins agent turns when its ink changed since it last went.
+    const notePageThreadKey = scopedThreadKey(
+      scopeThreadRef(activeThread.environmentId, threadIdForSend),
+    );
+    const pendingNotePage =
+      postAsNote ||
+      multipleModelSelections !== null ||
+      directAnnotation !== undefined ||
+      approvalFeedbackTarget !== undefined ||
+      sendCtx.shownPendingApprovalIds.length > 0 ||
+      typedMessageText === "" ||
+      typedMessageText.startsWith("/") ||
+      composerAttachmentsSnapshot.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS
+        ? null
+        : noteSheetPageForSend(
+            notePageThreadKey,
+            composerAttachmentsSnapshot.map((attachment) => attachment.name),
+          );
+    let sentNotePageFingerprint: string | null = null;
+    if (pendingNotePage) {
+      const draftBeforeNotePage = useComposerDraftStore
+        .getState()
+        .getComposerDraft(composerDraftTarget);
+      sendInFlightRef.current = true;
+      const notePage = await pendingNotePage;
+      sendInFlightRef.current = false;
+      if (
+        composerDraftContentChanged(
+          draftBeforeNotePage,
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+        )
+      ) {
+        setThreadError(
+          threadIdForSend,
+          "Draft changed while preparing this message. Review it and send again.",
+        );
+        return;
+      }
+      if (notePage && notePage.file.size <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        const image = {
+          type: "image",
+          id: randomUUID(),
+          name: notePage.file.name,
+          mimeType: notePage.file.type,
+          sizeBytes: notePage.file.size,
+          previewUrl: URL.createObjectURL(notePage.file),
+          file: notePage.file,
+        } satisfies ComposerImageAttachment;
+        sendSnapshot.images.push(image);
+        composerAttachmentsSnapshot.push(image);
+        sentNotePageFingerprint = notePage.fingerprint;
+      }
     }
     const {
       missingWorktreeBaseBranch,
@@ -1545,7 +1669,8 @@ export function useComposerSend(input: ComposerSendInput) {
           titleSeed: title,
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
-          dispatchMode: postAsNote ? "note" : turnDispatchMode,
+          // A run may have started while the split was on screen; the lead must not steer it.
+          dispatchMode: postAsNote ? "note" : split !== null ? "queue" : turnDispatchMode,
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -1579,6 +1704,9 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (sentNotePageFingerprint !== null) {
+          markNoteSheetPageSent(notePageThreadKey, sentNotePageFingerprint);
+        }
         if (!postAsNote) {
           for (const modelSelection of queuedAgentSelections) {
             const queued = await startThreadTurn({
@@ -1601,6 +1729,7 @@ export function useComposerSend(input: ComposerSendInput) {
             if (queued._tag === "Failure") failure = queued;
           }
         }
+        if (split !== null && !postAsNote) void split.start(threadIdForSend, messageIdForSend);
         if (checkoutPullRequestUrl) {
           linkCheckoutPullRequest(
             scopeThreadRef(environmentId, threadIdForSend),

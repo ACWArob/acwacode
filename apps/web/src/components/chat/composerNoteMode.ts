@@ -1,4 +1,4 @@
-import type { ModelSelection, OrchestrationV2Run } from "@t3tools/contracts";
+import type { ModelSelection, OrchestrationV2Run, TaskTier } from "@t3tools/contracts";
 import { create } from "zustand";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -50,7 +50,7 @@ export function foldGroupTurns<T extends { readonly text: string }>(
 }
 
 export const TEAM_HINT =
-  "(Team: this is a task. Each agent gives its view from its role: Codex as engineer, Gemini as researcher, others as reviewers. Claude speaks last as the lead, writes the agreed next steps with an owner and skill for each, and starts them.)";
+  "(Team: this is a task. Claude leads: splits it into parts, runs them on the agents at the same time, and merges the results.)";
 
 export const COUNCIL_HINT =
   "(Council: answer in turn and respond to the earlier answers. Claude speaks last and sums up what the group decided.)";
@@ -66,13 +66,41 @@ export function claudeLast<T extends { readonly modelSelection: ModelSelection }
   ];
 }
 
+type RunOutcome = Pick<OrchestrationV2Run, "ordinal" | "modelSelection"> &
+  Partial<Pick<OrchestrationV2Run, "status">>;
+
+const sameSelection = (a: ModelSelection, b: ModelSelection) =>
+  a.instanceId === b.instanceId && a.model === b.model;
+
+/** A selection whose run failed in this thread and has not completed a run since, e.g. a model the provider rejects. */
+export function isFailedSelection(runs: ReadonlyArray<RunOutcome>, selection: ModelSelection) {
+  let failedAt = -1;
+  let completedAt = -1;
+  for (const run of runs) {
+    if (!sameSelection(run.modelSelection, selection)) continue;
+    if (run.status === "failed") failedAt = Math.max(failedAt, run.ordinal);
+    else if (run.status === "completed") completedAt = Math.max(completedAt, run.ordinal);
+  }
+  return failedAt > completedAt;
+}
+
+/** The selection of the thread's latest run that didn't fail and whose selection isn't failing. */
+export function lastWorkingSelection(runs: ReadonlyArray<RunOutcome>): ModelSelection | null {
+  let latest: RunOutcome | null = null;
+  for (const run of runs) {
+    if (run.status === "failed" || isFailedSelection(runs, run.modelSelection)) continue;
+    if (latest === null || run.ordinal > latest.ordinal) latest = run;
+  }
+  return latest?.modelSelection ?? null;
+}
+
 /**
- * Who a message without an @mention goes to, unless the user switched to notes (null posts a
- * note): the agent the user picked, else a clear topic picks its paid agent, a follow-up stays with the channel's last agent, and
- * anything else goes to the general pick (Opus).
+ * Who a message without an @mention goes to (null posts a note): the user's pick, even after it
+ * failed; else a topic's agent; else the last agent that worked; else the general pick (Opus).
+ * A topic or last agent whose model just failed here is skipped, so it doesn't fail every retry.
  */
 export function resolveLastAgentSelection(input: {
-  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "ordinal" | "modelSelection">>;
+  readonly runs: ReadonlyArray<RunOutcome>;
   readonly noteMode: boolean;
   readonly isRoutable: (selection: ModelSelection) => boolean;
   readonly route: AutoRoute;
@@ -83,20 +111,33 @@ export function resolveLastAgentSelection(input: {
   readonly canContinue?: (selection: ModelSelection) => boolean;
 }): ModelSelection | null {
   if (input.noteMode) return null;
-  if (input.pick && input.isRoutable(input.pick)) return input.pick;
-  if (input.route.topic) return input.route.topic.selection;
-  const latest = input.runs.reduce<(typeof input.runs)[number] | null>(
-    (best, run) => (best === null || run.ordinal > best.ordinal ? run : best),
-    null,
-  );
+  const usable = (selection: ModelSelection | null): selection is ModelSelection =>
+    selection !== null && input.isRoutable(selection) && !isFailedSelection(input.runs, selection);
+  if (input.pick !== null && input.isRoutable(input.pick)) return input.pick;
+  const topic = input.route.topic?.selection ?? null;
+  if (usable(topic)) return topic;
+  const latest = lastWorkingSelection(input.runs);
   if (
-    latest !== null &&
-    input.isRoutable(latest.modelSelection) &&
-    (input.canContinue === undefined || input.canContinue(latest.modelSelection)) &&
-    (input.isPrepaid === undefined || !input.isPrepaid(latest.modelSelection))
+    usable(latest) &&
+    (input.canContinue === undefined || input.canContinue(latest)) &&
+    (input.isPrepaid === undefined || !input.isPrepaid(latest))
   )
-    return latest.modelSelection;
-  return input.route.general;
+    return latest;
+  // When the general route is a model that failed here, or shares a provider with one that did
+  // (a plan that rejects one large model tends to reject its siblings), stay with the last agent
+  // that worked, even if it is low on usage: a chat that can't continue is worse.
+  const general = input.route.general;
+  const suspect =
+    general !== null &&
+    input.runs.some(
+      (run) =>
+        run.modelSelection.instanceId === general.instanceId &&
+        isFailedSelection(input.runs, run.modelSelection),
+    );
+  if (suspect && usable(latest) && (input.isPrepaid === undefined || !input.isPrepaid(latest)))
+    return latest;
+  // Otherwise the last resort even when it failed too: a visible failure beats silently posting notes.
+  return general;
 }
 
 type RouteEntry = Pick<ProviderInstanceEntry, "instanceId" | "driverKind" | "isAvailable"> & {
@@ -118,9 +159,12 @@ const addressed = (names: string) =>
     "i",
   );
 
+// Antigravity rejects its larger models on some plans, which fails the run; Flash is always accepted.
+const GEMINI_FLASH = /flash/i;
+
 const NAMED_AGENTS = [
   { label: "Claude", driver: "claudeAgent", model: /opus/i, names: addressed("claude|opus") },
-  { label: "Gemini", driver: "antigravity", model: null, names: addressed("gemini") },
+  { label: "Gemini", driver: "antigravity", model: GEMINI_FLASH, names: addressed("gemini") },
   { label: "ChatGPT", driver: "codex", model: /\bsol\b/i, names: addressed("chat ?gpt|gpt|codex") },
 ] as const;
 
@@ -144,7 +188,7 @@ const TOPIC_ROUTES: ReadonlyArray<{
   {
     reason: "research",
     driver: "antigravity",
-    model: null,
+    model: GEMINI_FLASH,
     matches: (prompt) =>
       /\b(research|latest|news|search|look up|find out|compare|sources|papers?|summari[sz]e)\b/i.test(
         prompt,
@@ -152,10 +196,13 @@ const TOPIC_ROUTES: ReadonlyArray<{
   },
 ];
 
-const pickModel = (entries: ReadonlyArray<RouteEntry>, driver: string, model: RegExp | null) => {
-  const entry = entries.find(
-    (candidate) => candidate.driverKind === driver && candidate.isAvailable,
-  );
+const pickModel = (
+  entries: ReadonlyArray<RouteEntry>,
+  driver: string | ((entry: RouteEntry) => boolean),
+  model: RegExp | null,
+) => {
+  const matches = typeof driver === "string" ? (e: RouteEntry) => e.driverKind === driver : driver;
+  const entry = entries.find((candidate) => matches(candidate) && candidate.isAvailable);
   const slug =
     (model ? entry?.models.find((candidate) => model.test(candidate.slug)) : undefined) ??
     entry?.models.find((candidate) => candidate.isDefault) ??
@@ -197,6 +244,120 @@ export function namedDispatch(
   };
 }
 
+const OPEN_MODEL = /deepseek.*flash.*free/i;
+const NEMOTRON_FREE = /nemotron.*ultra.*free/i;
+
+// Strongest reasoning first, then the cheap agents that can take several parts at once.
+const TEAM_POOL: ReadonlyArray<{
+  readonly label: string;
+  readonly role: string;
+  readonly matches: (entry: RouteEntry) => boolean;
+  readonly model: RegExp | null;
+}> = [
+  {
+    label: "ChatGPT Sol",
+    role: "deep reasoning, design, hard bugs; limited usage, one part",
+    matches: (entry) => entry.driverKind === "codex",
+    model: /\bsol\b/i,
+  },
+  {
+    label: "Claude Sonnet",
+    role: "solid coding parts",
+    matches: (entry) => entry.driverKind === "claudeAgent",
+    model: /sonnet/i,
+  },
+  {
+    label: "Gemini Flash",
+    role: "fast and cheap: research, reading, bulk parts; several at once",
+    matches: (entry) => entry.driverKind === "antigravity",
+    model: /flash/i,
+  },
+  {
+    label: "Open model",
+    role: "free and fast; default for non-private drafts, bulk and repetitive parts, several at once; never private code or research (free hosted models may train on prompts)",
+    // Only the benchmarked fast free model: the other free ones are slow and time out.
+    matches: (entry) =>
+      /opencode/i.test(entry.instanceId) && entry.models.some((m) => OPEN_MODEL.test(m.slug)),
+    model: OPEN_MODEL,
+  },
+];
+
+/**
+ * A Team task goes to Claude alone, who splits it and runs the parts on the agents at the same
+ * time, instead of each agent waiting its turn in the channel.
+ */
+export function teamDispatch(
+  prompt: string,
+  entries: ReadonlyArray<RouteEntry>,
+): NamedDispatch | null {
+  const lead = pickModel(entries, "claudeAgent", /opus/i);
+  if (!prompt.includes(TEAM_HINT) || !lead) return null;
+  const crew = TEAM_POOL.flatMap((agent) => {
+    const selection = pickModel(entries, agent.matches, agent.model);
+    return selection
+      ? [
+          `${agent.label} (${agent.role}) {providerInstanceId:"${selection.instanceId}", model:"${selection.model}"}`,
+        ]
+      : [];
+  });
+  return {
+    lead,
+    hint: `(Run this as parallel work, not turns. Split it into independent parts and start them all at once, one delegate_task call per part, waiting for none. Agents: ${crew.join("; ")}. Give cheap agents the bulk and as many parts as fit; keep Sol for the hardest part. Pure reading, summarizing and extraction go to local_ask FIRST if you have it; check its result. Coordinate and do any part that needs this conversation yourself. Say in one line who is on what, post each result here as it lands starting with its name, then merge them into one answer with next steps.)`,
+  };
+}
+
+const TIER_ROUTES: ReadonlyArray<{
+  readonly tier: TaskTier;
+  readonly reason: string;
+  readonly matches: (entry: RouteEntry) => boolean;
+  readonly model: RegExp;
+}> = [
+  {
+    tier: "trivial",
+    reason: "quick task",
+    matches: (entry) => entry.models.some((m) => m.slug === "gemma-basic"),
+    model: /^gemma-basic$/,
+  },
+  {
+    tier: "small_code",
+    reason: "small code change",
+    matches: (entry) => entry.models.some((m) => NEMOTRON_FREE.test(m.slug)),
+    model: NEMOTRON_FREE,
+  },
+  {
+    tier: "normal",
+    reason: "everyday task",
+    matches: (entry) =>
+      entry.driverKind === "claudeAgent" && entry.models.some((m) => /sonnet/i.test(m.slug)),
+    model: /sonnet/i,
+  },
+  {
+    tier: "hard",
+    reason: "hard task",
+    matches: (entry) =>
+      entry.driverKind === "claudeAgent" && entry.models.some((m) => /opus/i.test(m.slug)),
+    model: /opus/i,
+  },
+];
+
+/**
+ * A new chat's route once the local model has sized the task. An agent asked for by name still
+ * wins; a tier with no model available moves up to the next one.
+ */
+export function withTaskTier(
+  route: AutoRoute,
+  tier: TaskTier | null,
+  entries: ReadonlyArray<RouteEntry>,
+): AutoRoute {
+  if (tier === null || route.topic?.reason.startsWith("asked for")) return route;
+  const from = TIER_ROUTES.findIndex((candidate) => candidate.tier === tier);
+  for (const candidate of TIER_ROUTES.slice(from)) {
+    const selection = pickModel(entries, candidate.matches, candidate.model);
+    if (selection) return { ...route, topic: { reason: candidate.reason, selection } };
+  }
+  return route;
+}
+
 /** Picks an agent from what the message says, so the user doesn't have to @ one each time. */
 export function autoRoute(
   prompt: string,
@@ -226,5 +387,17 @@ export function autoRoute(
 const generalRoute = (entries: ReadonlyArray<RouteEntry>, fallback: ModelSelection) =>
   pickModel(entries, "claudeAgent", /opus/i) ??
   (entries.some((entry) => entry.instanceId === fallback.instanceId && entry.isAvailable)
-    ? fallback
+    ? (flashOn(entries, fallback) ?? fallback)
     : null);
+
+/** The thread's Antigravity instance on a Flash model, never its default large one. */
+const flashOn = (entries: ReadonlyArray<RouteEntry>, fallback: ModelSelection) => {
+  const entry = entries.find(
+    (candidate) =>
+      candidate.instanceId === fallback.instanceId &&
+      candidate.driverKind === "antigravity" &&
+      candidate.isAvailable,
+  );
+  const flash = entry?.models.find((model) => GEMINI_FLASH.test(model.slug));
+  return entry && flash ? { instanceId: entry.instanceId, model: flash.slug } : null;
+};

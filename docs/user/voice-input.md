@@ -15,7 +15,9 @@ to a named environment on that phone, open **Settings → Voice → Transcribe o
 On web and desktop, you choose where transcription runs.
 Nothing is sent until you choose one: open **Settings → Voice** and set
 **Transcribe with** to the environment that should transcribe for you.
-On a new device, the microphone or dictation shortcut opens that setting from the composer.
+On a new device, the microphone or dictation shortcut asks once: when exactly one environment
+can transcribe, confirm **Transcribe and start** and recording begins; with several, it opens that
+setting.
 Microphone audio recorded on this device is sent to that environment over your
 authenticated connection, transcribed there, and discarded. The choice is saved
 on this device only, so every computer and browser you use asks for it once.
@@ -79,7 +81,9 @@ while you record; models with built-in long-form support transcribe when you sto
 ## Dictate
 
 Press the microphone in the composer, or `mod+shift+d` (`mod` is Command on
-macOS and Ctrl elsewhere). Press again, or the check mark, to finish; `Esc`
+macOS and Ctrl elsewhere). For hold-to-talk, hold `alt+d` (Option+D on a Mac or iPad keyboard):
+recording runs while the keys are down and the transcript is inserted when you let go. Press
+again, or the check mark, to finish; `Esc`
 discards the recording and leaves your draft unchanged. Recordings last up to
 five minutes. Text is inserted at the cursor or replaces the selection you had
 when recording started, and the editor is read-only while dictation runs.
@@ -98,6 +102,35 @@ sees the recording, which runs in T3 Code itself.
 **Auto** tap-toggles or records while held, **Hold** records only while the keys
 are down, and **Toggle** always needs a second press. Change the chord itself in
 [Keybindings settings](./keybindings.md).
+
+## Voice commands
+
+In the composer, a recording that is only a command phrase runs it instead of inserting text.
+A phrase inside a longer sentence is always dictation. Turn this off with **Settings → Voice →
+Voice commands**.
+
+- **send** or **send it** sends the draft; **clear** or **scratch that** removes the text you
+  just dictated.
+- **open notes** or **start study mode** opens the note sheet; **close notes** hides it.
+- **focus mode** hides the sidebar and top bar on this device; **exit focus mode** brings them
+  back.
+- **next page**, **previous page** (or **page back**), **new page**, **undo**, **redo**,
+  **ask about this page**, and **save PDF** act on the open note sheet.
+- Study requests are sent to the agent as a message: **give me an example**, **work it out**,
+  **worksheet**, **tell me the answer**, **help** or **I'm stuck**, **hint**, **my turn** (a
+  similar problem), **easier**, **harder**, and **check my work**. The agent answers in the chat.
+  To get the answer on the note sheet instead, add **on the sheet** (or **on my notes**, **on
+  paper**, **on a new page**) to **example**, **work it out**, **worksheet**, **hint**, or **my
+  turn**, as in "work it out on the sheet".
+
+### Commands reach your other devices
+
+Page and notes commands go to wherever the chat's note sheet is open. Say **next page** on your
+phone during a call while your iPad shows the sheet, and the iPad turns the page. A device that
+has the sheet open acts on it alone; one without it passes the command to your other devices
+that show the same chat. **Open notes** opens the sheet on those devices and on the one you
+spoke to, unless its call screen is showing. Commands that take more than a few seconds to arrive are dropped,
+so a device that wakes up later does not replay them.
 
 ## Voice calls
 
@@ -125,6 +158,24 @@ by itself when you start a call, and it stays open as you switch chats in that t
 - **Switch chats** by tapping the chat name at the top, then searching chats across all your
   projects by chat or project name.
 
+### Gemini Live calls
+
+A call can instead go speech to speech through Google's Gemini Live, which answers faster and can
+be interrupted mid-sentence. It is off until you turn on **Gemini Live calls** in
+**Settings** → **Voice**, and Google then receives your microphone audio and whatever the call
+reads from your threads. On Google's free tier it may use that to improve its products.
+
+Create a key in Google AI Studio and save it in the Keychain of the Mac that runs the chat:
+`security add-generic-password -s kotrai-gemini -a kotrai -w`, which asks for the key.
+
+In a Gemini Live call you can ask what's new in your threads, hear a thread's latest reply, send
+a message to a thread, start a thread, or be quizzed on your note sheet. It is told to read
+messages back to you before sending them. What you and Gemini say isn't saved in the chat.
+
+A **Gemini Live** label shows while it is answering. If you run out of quota, no key is saved, or
+the connection drops (Google ends one after about ten minutes), the call carries on with the usual
+voice. Team calls always use the usual voice.
+
 A browser only allows the microphone on `https://` addresses and on the same machine, so calls
 from a phone browser need an HTTPS route; see
 [phone access](./kotrai.md#phone-browser). Voice calls and the call screen are in the web and
@@ -143,14 +194,17 @@ desktop clients, not the T3 Code mobile app.
   project at the top of Settings to edit it; with an environment selected, the
   entries apply to every project there. Project spellings win when they overlap
   your personal dictionary. Each recording carries up to 100 entries from the
-  two combined.
+  two combined. When an environment transcribes locally, spare room in the composer is filled
+  with the chat's title, agent names, and names and subject terms from the latest messages.
 - **Silence filtering** is on by default. Your chosen environment skips non-speech
   audio before transcription. Turn it off to keep those sections. Filtering happens
   after upload: it does not grant permission to send audio or reduce how much is sent.
 - **Remove filler words** drops hesitation sounds from finished transcripts.
+- Say **new line** or **new paragraph** as its own phrase to break the line. Words repeated
+  back to back where a long recording was split are dropped.
 
 Language and these preferences travel with each recording to the chosen
-environment; nothing else about the project is sent.
+environment; nothing else about the project or chat is sent.
 
 ## Clean up transcripts
 

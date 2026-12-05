@@ -7,6 +7,14 @@
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
     },
+    "./chatOnlyModel": {
+      "types": "./src/chatOnlyModel.ts",
+      "import": "./src/chatOnlyModel.ts"
+    },
+    "./browserOwnership": {
+      "types": "./src/browserOwnership.ts",
+      "import": "./src/browserOwnership.ts"
+    },
     "./changedFileKind": {
       "types": "./src/changedFileKind.ts",
       "import": "./src/changedFileKind.ts"
@@ -62,6 +70,10 @@
     "./advertisedEndpoint": {
       "types": "./src/advertisedEndpoint.ts",
       "import": "./src/advertisedEndpoint.ts"
+    },
+    "./threadNotificationTag": {
+      "types": "./src/threadNotificationTag.ts",
+      "import": "./src/threadNotificationTag.ts"
     },
     "./agentAwareness": {
       "types": "./src/agentAwareness.ts",
@@ -150,6 +162,18 @@
     "./htmlRender": {
       "types": "./src/htmlRender.ts",
       "import": "./src/htmlRender.ts"
+    },
+    "./noteMath": {
+      "types": "./src/noteMath.ts",
+      "import": "./src/noteMath.ts"
+    },
+    "./noteCheatSheet": {
+      "types": "./src/noteCheatSheet.ts",
+      "import": "./src/noteCheatSheet.ts"
+    },
+    "./noteSheetCompose": {
+      "types": "./src/noteSheetCompose.ts",
+      "import": "./src/noteSheetCompose.ts"
     },
     "./favicon": {
       "types": "./src/favicon.ts",
@@ -270,6 +294,18 @@
     "./threadPullRequests": {
       "types": "./src/threadPullRequests.ts",
       "import": "./src/threadPullRequests.ts"
+    },
+    "./localHandoff": {
+      "types": "./src/localHandoff.ts",
+      "import": "./src/localHandoff.ts"
+    },
+    "./sharedPage": {
+      "types": "./src/sharedPage.ts",
+      "import": "./src/sharedPage.ts"
+    },
+    "./actionRequest": {
+      "types": "./src/actionRequest.ts",
+      "import": "./src/actionRequest.ts"
     },
     "./composerTrigger": {
       "types": "./src/composerTrigger.ts",

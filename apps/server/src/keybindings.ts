@@ -112,6 +112,11 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
       when: "composerFocus && draftThreadRoute",
     },
   },
+  {
+    id: "composer.dictation:alt+d",
+    alongside: { key: "mod+shift+d", command: "composer.dictation", when: "!terminalFocus" },
+    rule: { key: "alt+d", command: "composer.dictation", when: "!terminalFocus" },
+  },
 ];
 
 function keybindingShortcutContext(rule: KeybindingRule): string | null {

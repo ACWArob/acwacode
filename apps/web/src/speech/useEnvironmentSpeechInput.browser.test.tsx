@@ -62,6 +62,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../state/session", () => ({
   useEnvironmentScope: (id: string) => mocks.canDictate.has(id),
+  readEnvironmentScope: (id: string) => mocks.canDictate.has(id),
   usePreparedConnection: (environmentId: string | null) => {
     if (!environmentId || !mocks.connected.has(environmentId)) return Option.none();
     let prepared = mocks.prepared.get(environmentId);
@@ -74,6 +75,16 @@ vi.mock("../state/session", () => ({
 }));
 vi.mock("../state/environments", () => ({
   usePrimaryEnvironmentId: () => mocks.primaryEnvironmentId,
+  readEnvironments: () =>
+    [...mocks.connected].map((environmentId) => ({
+      environmentId,
+      label: `Label ${environmentId}`,
+      serverConfig: {
+        environment: {
+          capabilities: { voiceTranscription: mocks.voiceCapable.has(environmentId) },
+        },
+      },
+    })),
   useEnvironment: (environmentId: string | null) =>
     environmentId && mocks.connected.has(environmentId)
       ? {
@@ -234,7 +245,7 @@ function setup(options: { readonly destination?: string | null } = {}) {
   mocks.recordingOptions = [];
   mocks.projectWords = {};
   mocks.transcripts = [];
-  mocks.committed.mockClear();
+  mocks.committed.mockReset();
   mocks.draft = "";
 }
 
@@ -249,12 +260,14 @@ function Probe(props: {
   readonly projectName?: string;
   readonly cleanup?: boolean;
   readonly showWizard?: boolean;
+  readonly onTranscript?: Parameters<typeof useEnvironmentSpeechInput>[0]["onTranscript"];
 }) {
   const value = useEnvironmentSpeechInput({
     environmentId: THREAD_ENV as EnvironmentId,
     projectId: props.projectId as ProjectId | undefined,
     projectName: props.projectName,
     cleanup: props.cleanup,
+    onTranscript: props.onTranscript,
     ownerKey: "draft",
     readDraft: () => ({
       text: mocks.draft,
@@ -306,6 +319,57 @@ it.each([
   expect(mocks.voice.state.phase).toBe("idle");
   expect(mocks.voice.transcriptionEnvironmentId).toBeNull();
   expect(localStorage.getItem("t3code:voice-audio-grant:v1")).toBeNull();
+});
+
+it("asks once to transcribe on the only capable environment, then records there", async () => {
+  setup();
+  mocks.voiceCapable = new Set(["env-a"]);
+  mocks.canDictate = new Set(["env-a", "env-b"]);
+  await using screen = await render(<Probe />);
+  await act(() => mocks.voice.start());
+  expect(screen.router?.state.location.pathname).not.toBe("/settings/voice");
+  expect(mocks.voice.setup).toMatchObject({
+    open: true,
+    step: -1,
+    consent: { environmentId: "env-a", label: "Label env-a" },
+  });
+  expectNoAudioSent();
+  expect(localStorage.getItem("t3code:voice-audio-grant:v1")).toBeNull();
+
+  await act(() => mocks.voice.setup.startRecording());
+  await vi.waitFor(() => expect(mocks.voice.state.phase).toBe("recording"));
+  expect(mocks.voice.transcriptionEnvironmentId).toBe("env-a");
+  await act(() => mocks.voice.stop());
+  expect(mocks.transcribeCalls).toEqual(["env-a"]);
+  expect(mocks.committed).toHaveBeenCalledExactlyOnceWith("dictated", expect.anything());
+});
+
+it("runs a spoken command instead of inserting it, and undoes the last dictation", async () => {
+  setup({ destination: "env-a" });
+  mocks.transcripts = ["first part. new line. second part", "Scratch that."];
+  const ran: string[] = [];
+  await using _screen = await render(
+    <Probe
+      onTranscript={(transcript) =>
+        transcript === "Scratch that."
+          ? ({ undoLastDictation }) => ran.push(`undo:${undoLastDictation()}`)
+          : null
+      }
+    />,
+  );
+  mocks.committed.mockImplementation((text: string) => {
+    mocks.draft = text;
+  });
+  mocks.draft = "Note: ";
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(mocks.draft).toBe("Note: first part.\nSecond part");
+
+  await act(() => mocks.voice.start());
+  await act(() => mocks.voice.stop());
+  expect(ran).toEqual(["undo:true"]);
+  expect(mocks.draft).toBe("Note: ");
+  expect(mocks.voice.state.phase).toBe("idle");
 });
 
 it.each([true, false])(

@@ -208,3 +208,30 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 ## Additional tips
 
 - Security is important, but should not be over-indexed on, especially for dev mode/maintainer-only features.
+
+## Lessons
+
+- 2026-12-02 — Browser tests loaded production React and lost `act` — unset an inherited `NODE_ENV=production` before running Vitest browser checks.
+- 2026-12-03 — `check:changed` on `new-features` compared 300 files against `origin/main` and a knip pass hit its 900s timeout on a swapping Mac — pass `HEAD` to check only uncommitted work.
+- 2026-12-03 — `vp run dev` in the main checkout (not a worktree) defaults to the shared `~/.t3` home — pass `--home-dir "$PWD/.t3"` there.
+- 2026-12-03 — `check:changed` ran the whole suite because untracked `.kotrai/` history counted as changed — exclude it for that run with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.excludesFile GIT_CONFIG_VALUE_0=<file listing .kotrai/>`.
+- 2026-12-03 — Finished chats could interrupt the user — keep completions in the Finished list and sidebar badge, and reserve notifications for requests and failures.
+- 2026-12-03 — The Seen slide-out was invisible although the code had it — easing on a whole multi-step `element.animate` rushes the first keyframes, so ease each keyframe and sample the real values.
+- 2026-12-03 — Arrow shortcuts in a full-screen dialog did nothing from a window listener — Base UI's dialog popup stops arrow-key propagation; listen in the capture phase.
+- 2026-12-03 — On phones, tapping a button beside a focused textarea did nothing in a bottom-anchored layout — blur brings the tab bar back and moves the button before the click; prevent default on its mousedown.
+- 2026-12-03 — A new settings patch key with no matching setting saved nowhere on web — add patch-only keys to `SERVER_SETTINGS_KEYS` in `useSettings.ts`, or they route to client settings.
+- 2026-12-03 — Action requests reached chat-only local models because only `message.dispatch` was rerouted and new chats go through `launchThread` — apply send-time routing to both paths.
+- 2026-12-03 — A commit carried a "Made with…" line, copying the PR rule above — never put AI attribution in commit messages or PR bodies here; this overrides "End with the model and harness".
+- 2026-12-04 — OpenCode models in `opencode.json` were missing from the picker although OpenCode advertised them — the ACP probe keeps only 256 models, so pin what must show.
+- 2026-12-04 — A 75% swap limit kept blocking the deep local model with RAM free — macOS shrinks the swap file as it empties, so judge by `memory_pressure`, not swap percent.
+- 2026-12-04 — The local agent died on E4B with "context size exceeded" — LM Studio auto-loads an expired model at 8192 shared by 4 slots, so re-check the loaded context before every agent step, not once per task.
+- 2026-12-04 — Agents saw only the tag of a browser tool failure, not its sentence — a `Schema.TaggedError` `message` getter is not encoded; give MCP failures a real `message` field.
+- 2026-12-04 — The Chrome extension's thread list emptied seconds after connecting (Tasks, pings and Stop all lost running threads) — `subscribeShell` follows up with project-only `snapshot` items; merge them with `mergeShellSnapshotProjects`, never assign.
+- 2026-12-04 — The extension's panel-open check passed every unit test and would have refused everything — Chrome reports side panel contexts with window id -1, so track panels by the port each one holds.
+- 2026-12-04 — The extension panel's text rendered at three quarters size — Chrome gives extension pages `body { font-size: 75% }`; set it back before judging sizes.
+- 2026-12-04 — A popover inside a list row picked up the row's borders and input colors — the top layer moves its painting, not its place in the tree, so scope row styles with `>`.
+- 2026-12-04 — Groq's gpt-oss-120b failed every turn — its free tier caps a request near 8k tokens and OpenCode sends 14k; a lean OpenCode agent must allow `t3-code_browser_*` only, because without `execute` every allowed MCP tool is offered directly.
+- 2026-12-04 — "Local agent (tools)" never touched the browser in the installed app — `~/bin/local-chat-acp.mjs` was a copy older than the feature; diff the installed copy before debugging the script.
+- 2026-12-04 — An extension fix did not show in a headless re-run — a persisted Chrome profile keeps the old service worker, so start from a fresh profile.
+- 2026-12-05 — The shared tab hid every form value though only password, code and card fields were asked for, so agents could not check a filled form — add privacy limits only where the plan or Adam asks.
+- 2026-12-05 — Matching the extension's pairing by client label missed a real one — a pairing link's label replaces the client's own name on its session, so match by scopes.

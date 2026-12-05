@@ -6,7 +6,7 @@ also lists the command IDs and defaults available in your version.
 ## Composer controls
 
 `mod+shift+d` starts dictation in the focused editor, or the composer, and finishes it on the next press;
-`Esc` discards the recording. Change the chord under **Composer: Start or Finish
+holding `alt+d` records only while held. `Esc` discards the recording. Change the chord under **Composer: Start or Finish
 Dictation**, and the hold or toggle behavior in **Settings → Voice**. See
 [Voice input](./voice-input.md).
 
@@ -181,6 +181,9 @@ actions of the same kind undo together. The notice remains available for five
 seconds after the latest action. Right after an action, the shortcut works even
 in a text field such as the composer. Once you type or press another key, the
 field gets its own undo back. Terminals always keep their native shortcut.
+
+`focusMode.toggle` (`mod+shift+.` by default) hides or shows the sidebar and top bar in a
+thread so the chat and the right panel get more room. Escape does not leave focus mode.
 
 `navigation.back` (`mod+[` by default) and `navigation.forward` (`mod+]`) move
 through the pages you have visited, like a browser's back and forward buttons.

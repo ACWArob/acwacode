@@ -78,7 +78,7 @@ function SearchBox() {
   );
 }
 
-function DashboardButton(props: { readonly current: boolean }) {
+export function DashboardButton(props: { readonly current: boolean }) {
   const gt = useGT();
   const navigate = useNavigate();
   return (

@@ -9,6 +9,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import {
@@ -18,6 +19,7 @@ import {
   councilToggle,
   OPEN_EXECUTOR_HINT,
   planCouncil,
+  toolModelFor,
 } from "./CouncilMode.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 
@@ -65,12 +67,19 @@ const send = (text: string, extra = {}) =>
     ...extra,
   }) as const;
 
+// Only a loosely worded hand-off asks the local classifier; none of these do.
+const noLocalModel = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make(() => Effect.die("no local model request expected")),
+);
+
 const layer = (messages: ReadonlyArray<{ readonly role: string; readonly text: string }>) =>
   Layer.mergeAll(
     Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadSnapshotWindow: () => Effect.succeed({ projection: { messages } } as never),
     }),
     Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(providers) }),
+    noLocalModel,
   );
 
 it("reads council and solo as switches and nothing else", () => {
@@ -223,6 +232,7 @@ it.effect("switch open prefers OpenCode's default open model, free ones included
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
+        noLocalModel,
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadSnapshotWindow: () => Effect.succeed({ projection: { messages: [] } } as never),
         }),
@@ -237,4 +247,126 @@ it.effect("switch open prefers OpenCode's default open model, free ones included
       ),
     ),
   ),
+);
+
+const localProviders = [
+  ...providers,
+  provider("localChat", "acpRegistry", ["gemma-basic", "local-agent"]),
+];
+
+it.effect("hands the proposed steps to the local agent, then returns to the earlier model", () => {
+  const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+  const local = { instanceId: ProviderInstanceId.make("localChat"), model: "local-agent" };
+  const messages: Array<{ role: string; text: string }> = [
+    { role: "assistant", text: "Run:\n```sh\nls -l\n```" },
+  ];
+  const services = Layer.mergeAll(
+    layer([]),
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadSnapshotWindow: () =>
+        Effect.succeed({
+          projection: { messages, runs: [{ ordinal: 1, modelSelection: claude }] },
+        } as never),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed(localProviders) }),
+  );
+  return Effect.gen(function* () {
+    const handed = yield* planCouncil(send("let open weight do that", { modelSelection: claude }));
+    assert.strictEqual(handed.type, "reroute");
+    if (handed.type !== "reroute") return;
+    assert.deepStrictEqual(handed.command.modelSelection, local);
+    assert.include(handed.command.text, "```sh\nls -l\n```");
+    messages.push({ role: "user", text: handed.command.text });
+    const next = yield* planCouncil(send("thanks, now explain it", { modelSelection: local }));
+    assert.deepStrictEqual(next.type === "reroute" && next.command.modelSelection, claude);
+  }).pipe(Effect.provide(services));
+});
+
+const chatOnly = (model: string) => ({ instanceId: ProviderInstanceId.make("localChat"), model });
+
+const routing = (options: { readonly localUp: boolean; readonly threadModel?: string }) =>
+  Layer.mergeAll(
+    Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadSnapshotWindow: () =>
+        Effect.succeed({
+          projection: {
+            messages: [],
+            runs: [],
+            thread: { modelSelection: chatOnly(options.threadModel ?? "gemma-assisted") },
+          },
+        } as never),
+    }),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({
+      getProviders: Effect.succeed([
+        provider("claudeAgent", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+        provider("localChat", "acpRegistry", ["gemma-basic", "gemma-assisted", "local-agent"]),
+      ]),
+    }),
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            options.localUp
+              ? Response.json({ data: [{ id: "gemma-4-e4b-it" }] })
+              : new Response(null, { status: 503 }),
+          ),
+        ),
+      ),
+    ),
+  );
+
+const REPORTED_MESSAGES = [
+  "get this skill for anything claude and codex related pls  https://github.com/guillaumemeyer/watermarks-remover",
+  "ok do it",
+  "continue",
+];
+
+it.effect("moves action messages off chat-only local models onto the local agent", () =>
+  Effect.gen(function* () {
+    for (const model of ["qwen-deep", "gemma-assisted", "gemma-basic"]) {
+      for (const text of REPORTED_MESSAGES) {
+        const plan = yield* planCouncil(send(text, { modelSelection: chatOnly(model) }));
+        assert.deepStrictEqual(
+          plan.type === "reroute" && plan.command.modelSelection,
+          chatOnly("local-agent"),
+          `${model}: ${text}`,
+        );
+      }
+    }
+    // A follow-up that keeps the thread's model escalates too, and questions stay put.
+    const followUp = yield* planCouncil(send("continue"));
+    assert.deepStrictEqual(
+      followUp.type === "reroute" && followUp.command.modelSelection,
+      chatOnly("local-agent"),
+    );
+    assert.strictEqual((yield* planCouncil(send("what is a watermark?"))).type, "pass");
+    const claude = { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-opus-5-5" };
+    assert.strictEqual(
+      (yield* planCouncil(send("do it", { modelSelection: claude }))).type,
+      "pass",
+    );
+  }).pipe(Effect.provide(routing({ localUp: true }))),
+);
+
+it.effect("sends an action with a picture to Sonnet, since the local agent reads text only", () =>
+  Effect.gen(function* () {
+    const tool = yield* toolModelFor(chatOnly("gemma-basic"), "fix the code in this file", [
+      { type: "image" },
+    ]);
+    assert.strictEqual(tool?.model, "claude-sonnet-5-5");
+  }).pipe(Effect.provide(routing({ localUp: true }))),
+);
+
+it.effect("sends actions to Claude Sonnet when the local model server is down", () =>
+  Effect.gen(function* () {
+    for (const text of REPORTED_MESSAGES) {
+      assert.deepStrictEqual(yield* toolModelFor(chatOnly("qwen-deep"), text), {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-sonnet-5-5",
+      });
+    }
+    assert.isNull(yield* toolModelFor(chatOnly("qwen-deep"), "what is a watermark?"));
+  }).pipe(Effect.provide(routing({ localUp: false }))),
 );

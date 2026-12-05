@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { createSoftwareKeyboardStore } from "./softwareKeyboard";
+import { createSoftwareKeyboardStore, keyboardViewportHeight } from "./softwareKeyboard";
 
 function fixture(options: { native?: boolean; overlay?: boolean; desktop?: boolean } = {}) {
   const viewport = Object.assign(new EventTarget(), { width: 390, height: 844, scale: 1 });
@@ -26,6 +26,16 @@ function fixture(options: { native?: boolean; overlay?: boolean; desktop?: boole
 }
 
 describe("software keyboard detection", () => {
+  it("reports the height left above a covering keyboard, but not for pinch zoom", () => {
+    const { win, resize } = fixture();
+    const read = () => keyboardViewportHeight(win as unknown as Window);
+    expect(read()).toBeNull();
+    resize(500);
+    expect(read()).toBe(500);
+    resize(422, 195, 2);
+    expect(read()).toBeNull();
+  });
+
   it("follows native keyboard geometry even when the viewport does not resize", () => {
     const { store, geometry } = fixture({ native: true, overlay: true });
     const observed: boolean[] = [];

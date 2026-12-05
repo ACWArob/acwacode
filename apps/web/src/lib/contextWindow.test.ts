@@ -5,6 +5,7 @@ import * as Schema from "effect/Schema";
 import { formatContextWindowCompactionMessage } from "../components/chat/compaction.logic";
 import * as DateTime from "effect/DateTime";
 import {
+  ContextHandoffId,
   ContextTransferId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -50,6 +51,49 @@ describe("V2 context window presentation", () => {
     const snapshot = deriveLatestContextWindowSnapshot([compactionEntry(null)]);
     expect(snapshot?.usedTokens).toBe(2_000);
     expect(snapshot?.totalProcessedTokens).toBe(10_000);
+  });
+
+  it("does not show retired usage after an automatic context rollover", () => {
+    const providerThreadId = ProviderThreadId.make("provider-thread");
+    const rolloverAt = DateTime.makeUnsafe("2026-06-21T00:00:00.000Z");
+    const rollover = {
+      item: {
+        ...compactionEntry(providerThreadId).item,
+        type: "handoff",
+        title: "Earlier context saved",
+        startedAt: rolloverAt,
+        updatedAt: rolloverAt,
+        contextHandoffId: ContextHandoffId.make("saved-context"),
+        fromProviderInstanceIds: [ProviderInstanceId.make("codex")],
+        toProviderInstanceId: ProviderInstanceId.make("codex"),
+        fromProviderThreadIds: [providerThreadId],
+        toProviderThreadId: providerThreadId,
+        strategy: "full_thread_summary",
+        summary: "/project/.kotrai/history/thread-4.md",
+      },
+    } as const satisfies { item: ThreadStructureTurnItem };
+    const oldUsage = decodeTokenUsage({
+      usedTokens: 384_000,
+      updatedAt: "2026-06-20T12:00:00.000Z",
+    });
+    const providerThread = {
+      id: providerThreadId,
+      contextUsage: { usedTokens: 0 },
+      updatedAt: rolloverAt,
+    };
+    expect(
+      deriveLatestContextWindowSnapshot([rollover], oldUsage, providerThread)?.usedTokens,
+    ).toBe(0);
+    expect(
+      deriveLatestContextWindowSnapshot(
+        [rollover],
+        {
+          usedTokens: 900,
+          updatedAt: "2026-06-21T00:01:00.000Z",
+        },
+        providerThread,
+      )?.usedTokens,
+    ).toBe(900);
   });
 
   it("ignores a retired provider thread's compaction after a provider switch", () => {

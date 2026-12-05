@@ -449,6 +449,11 @@ export interface AcpAdapterV2Flavor {
    * `reasoningEffort` is its `effortLevel`).
    */
   readonly ownedModelOptionIds?: ReadonlyArray<string>;
+  /**
+   * The session mode a model needs, applied unless the selection names one. `current` is the
+   * mode the session is in, so a flavor can put it back after a model that needed its own.
+   */
+  readonly sessionModeForModel?: (model: string, current: string) => string | undefined;
   readonly sessionModeForPolicy?: (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
   ) => string | undefined;
@@ -2134,6 +2139,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           new Map<string, OrchestrationV2ProviderThread>(),
         );
         const nativeBuildConfigurationBySessionId = new Map<string, AcpNativeBuildConfiguration>();
+        // The mode a session was in before a model needed another.
+        const modeBeforeModelBySessionId = new Map<string, { from: string; set: string }>();
         const plansBySessionId = new Map<string, ActiveAcpTurn["plans"]>();
         const initialSessionActivationFailure = yield* Ref.make<{
           readonly sessionId: string;
@@ -4432,7 +4439,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ),
           });
           let turnItem: OrchestrationV2TurnItem;
-          if (toolCall.toolCallId.startsWith("acp-compaction:")) {
+          if (toolCall.toolCallId.startsWith("kotrai-notice:")) {
+            // The local chat agent's own remarks stay visible instead of folding into the work.
+            turnItem = {
+              ...base,
+              title: null,
+              type: "system_notice",
+              message: nonEmptyText(toolCall.data.title, title ?? "Local chat notice"),
+              level: "info",
+            };
+          } else if (toolCall.toolCallId.startsWith("acp-compaction:")) {
             const summary = textFromUnknown(rawOutput);
             turnItem = {
               ...base,
@@ -7947,6 +7963,39 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 }
               }
               nativeBuildConfigurationBySessionId.delete(startResult.sessionId);
+            }
+          }
+          // After plan handling, which would otherwise put the previous model's mode back.
+          if (
+            flavor.sessionModeForModel !== undefined &&
+            runtimePolicy.interactionMode !== "plan" &&
+            !explicitSelections.some((selection) => isModeChoice(selection.id))
+          ) {
+            const option = (yield* runtime.getConfigOptions).find(
+              (candidate) => candidate.category === "mode",
+            );
+            if (option?.type === "select" && typeof option.currentValue === "string") {
+              const current = option.currentValue;
+              const target = flavor.sessionModeForModel(requestedModel, current);
+              const before = modeBeforeModelBySessionId.get(startResult.sessionId);
+              // Leaving a mode set here goes back to the user's own, not to the flavor's guess.
+              const wanted = target !== undefined && before?.set === current ? before.from : target;
+              if (
+                wanted !== undefined &&
+                wanted !== current &&
+                withinCeiling({ id: option.id, value: wanted }) &&
+                flattenSelectChoices(option.options).some((choice) => choice.value === wanted)
+              ) {
+                yield* runtime.setConfigOption(option.id, wanted);
+                if (before?.set === current) {
+                  modeBeforeModelBySessionId.delete(startResult.sessionId);
+                } else {
+                  modeBeforeModelBySessionId.set(startResult.sessionId, {
+                    from: current,
+                    set: wanted,
+                  });
+                }
+              }
             }
           }
           yield* validateModelSelection(modelSelection);

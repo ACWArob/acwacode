@@ -81,6 +81,7 @@ export const CabinetPinnedCard = memo(function CabinetPinnedCard(props: {
             if (event.detail > 1) return;
             props.onNavigate(threadRef);
           }}
+          data-long-press=""
           onContextMenu={handleContextMenu}
         >
           <span

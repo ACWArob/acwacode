@@ -70,10 +70,16 @@ export const DEFAULT_KEYBINDINGS: ReadonlyArray<KeybindingRule> = [
   { key: "mod+d", command: "terminal.split", when: "terminalFocus" },
   { key: "mod+shift+d", command: "terminal.splitVertical", when: "terminalFocus" },
   { key: "mod+shift+d", command: "composer.dictation", when: "!terminalFocus" },
+  // One hand, held: Option+D on Mac and iPad keyboards records while down (Auto shortcut mode).
+  { key: "alt+d", command: "composer.dictation", when: "!terminalFocus" },
   { key: "mod+n", command: "terminal.new", when: "terminalFocus" },
   { key: "mod+w", command: "terminal.close", when: "terminalFocus" },
   { key: "mod+w", command: "rightPanel.close", when: "!terminalFocus" },
+  { key: "mod+shift+u", command: "view.openUpdates", when: "!terminalFocus && !editableFocus" },
+  // Only acts on the Updates page.
+  { key: "f", command: "updates.focus", when: "!terminalFocus && !editableFocus" },
   { key: "mod+shift+t", command: "view.reopenClosed" },
+  { key: "mod+shift+.", command: "focusMode.toggle", when: "!terminalFocus" },
   { key: "mod+d", command: "diff.toggle", when: "!terminalFocus" },
   { key: "mod+shift+j", command: "preview.toggle" },
   { key: "mod+r", command: "preview.refresh", when: "previewFocus" },

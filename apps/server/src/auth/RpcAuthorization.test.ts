@@ -2,6 +2,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
@@ -95,6 +96,21 @@ describe("RPC authorization scopes", () => {
     }
     expect(requiredScopeForRpcMethod(WS_METHODS.cabinetTestConnection)).toBe(
       AuthSettingsWriteScope,
+    );
+  });
+
+  it("lets thread readers load a note sheet, operators save it, and file writers export its PDF", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.noteSheetsGet)).toBe(AuthOrchestrationReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.noteSheetsSave)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.noteSheetsSavePdf)).toBe(AuthFilesystemWriteScope);
+  });
+
+  it("lets thread operators send view commands to other devices and readers receive them", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.uiSendCommand)).toBe(AuthOrchestrationOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.uiSubscribeCommands)).toBe(
+      AuthOrchestrationReadScope,
     );
   });
 

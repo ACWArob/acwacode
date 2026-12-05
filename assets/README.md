@@ -1,12 +1,8 @@
 # Brand icons
 
-The three Icon Composer projects are the source of truth for full application icons:
+All three channels use the kotrai north star, `kotrai/north-star.svg`. `kotrai/north-star-small.svg` is its 16–32px form: no faint background stars, heavier lines. The tracked PNG and ICO files, including the macOS ones, were rendered directly from those two SVGs.
 
-- `dev/app-icon.icon`
-- `nightly/app-icon.icon`
-- `prod/app-icon.icon`
-
-Each project uses `text.svg` for the T3 mark and `background.svg` when the background is a vector layer. Additional layers use semantic names that describe their role and placement.
+Each Icon Composer project layers the same art as `text.svg`. A fresh Icon Composer export would add its own effects and keep the faint stars at small sizes, so re-render from the SVGs instead when the mark changes.
 
 Run `vp run icons:export` from the repository root to regenerate the tracked iOS, Linux, Windows, and web assets. The development web exports are also copied to `apps/web/public` for the browser favicon, web app manifest icons, and splash screen. Run `vp run icons:check` to verify that the generated assets and public copies match their sources without changing files.
 

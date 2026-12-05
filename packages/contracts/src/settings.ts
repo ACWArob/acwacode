@@ -15,6 +15,7 @@ import {
   EnvironmentId,
   ForwardCompatibleNullable,
   ForwardCompatibleOptional,
+  IsoDateTime,
   OmittedWhenNull,
   ProjectId,
   ThreadId,
@@ -371,6 +372,10 @@ export type ModelPreferences = {
   readonly providerModelPreferences: typeof ProviderModelPreferences.Type;
 };
 
+/** What answers a voice call: transcribe, text model, then speech; or Gemini Live end to end. */
+export const VoiceCallEngine = Schema.Literals(["classic", "gemini-live"]);
+export type VoiceCallEngine = typeof VoiceCallEngine.Type;
+
 export const VoiceShortcutMode = Schema.Literals(["auto", "hold", "toggle"]);
 export type VoiceShortcutMode = typeof VoiceShortcutMode.Type;
 
@@ -405,6 +410,8 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** System banners for finished runs and usage limits, on top of needs-you and failed. */
+  completionBannersEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -571,6 +578,9 @@ export const ClientSettingsSchema = Schema.Struct({
   speechCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   speechSilenceFiltering: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   speechRemoveFillerWords: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // Whole-utterance phrases such as "send it" or "next page" run as commands in the composer.
+  speechVoiceCommands: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  voiceCallEngine: VoiceCallEngine.pipe(Schema.withDecodingDefault(Effect.succeed("classic"))),
   speechPostProcessingPrompt: SpeechPostProcessingPromptSettings.pipe(
     Schema.withDecodingDefault(
       Effect.succeed({ mode: "default" as const, customInstructions: "" }),
@@ -1385,7 +1395,23 @@ export function cabinetAgentToolsOffReason(
   return reachable ? null : "offline";
 }
 
+/** A banked ChatGPT rate-limit reset, tracked by hand because only ChatGPT can redeem it. */
+export const SpareReset = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  label: TrimmedString,
+  expiresAt: Schema.optionalKey(IsoDateTime),
+});
+export type SpareReset = typeof SpareReset.Type;
+
+const DEFAULT_SPARE_RESETS: ReadonlyArray<SpareReset> = [
+  { id: "reset-1", label: "Full reset", expiresAt: "2026-12-12T20:03:00.000Z" },
+  { id: "reset-2", label: "Full reset" },
+];
+
 export const ServerSettings = Schema.Struct({
+  spareResets: Schema.Array(SpareReset).pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPARE_RESETS)),
+  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1514,6 +1540,9 @@ export const ServerSettings = Schema.Struct({
   sidebarAutoSettleKeepPullRequests: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  autoArchiveThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  // Long tool output reaches a paid agent as a local model's summary plus a file with the rest.
+  tokenMinimizer: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   sidebarAutoSettleOnMerge: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   backgroundActivity: BackgroundActivitySettings,
 
@@ -1823,6 +1852,15 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  // Edits one reset at a time, so a save built from a stale list can't undo the one before it.
+  editSpareReset: Schema.optionalKey(
+    Schema.Struct({
+      id: TrimmedNonEmptyString,
+      label: Schema.optionalKey(TrimmedString),
+      expiresAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+    }),
+  ),
+  removeSpareReset: Schema.optionalKey(TrimmedNonEmptyString),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),
@@ -1933,6 +1971,8 @@ export const ServerSettingsPatch = Schema.Struct({
   compactIdleThreads: Schema.optionalKey(LegacyCompactIdleThreads),
   idleCompaction: Schema.optionalKey(IdleCompactionMode),
   sidebarAutoSettleKeepPullRequests: Schema.optionalKey(Schema.Boolean),
+  autoArchiveThreads: Schema.optionalKey(Schema.Boolean),
+  tokenMinimizer: Schema.optionalKey(Schema.Boolean),
   sidebarAutoSettleOnMerge: Schema.optionalKey(Schema.Boolean),
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   switchModelOnUsageLimit: Schema.optionalKey(Schema.Boolean),
@@ -2070,6 +2110,7 @@ export function requiredScopesForProjectMutation(
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
+  completionBannersEnabled: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   effortDisplay: Schema.optionalKey(EffortDisplay),
@@ -2143,6 +2184,8 @@ export const ClientSettingsPatch = Schema.Struct({
   speechCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechSilenceFiltering: Schema.optionalKey(Schema.Boolean),
   speechRemoveFillerWords: Schema.optionalKey(Schema.Boolean),
+  speechVoiceCommands: Schema.optionalKey(Schema.Boolean),
+  voiceCallEngine: Schema.optionalKey(VoiceCallEngine),
   speechPostProcessingPrompt: Schema.optionalKey(SpeechPostProcessingPromptSettings),
   speechCorrectionWord: Schema.optionalKey(SpeechCorrectionCue),
   language: Schema.optionalKey(Schema.String),

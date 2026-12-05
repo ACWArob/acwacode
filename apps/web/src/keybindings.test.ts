@@ -830,6 +830,15 @@ describe("composer and pull request shortcuts", () => {
       }),
       "terminal.splitVertical",
     );
+    // Option+D types "∂" on a Mac layout; the physical key still matches while typing in the composer.
+    const optionD = event({ key: "∂", code: "KeyD", altKey: true });
+    assert.strictEqual(
+      resolveShortcutCommand(optionD, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { terminalFocus: false, composerFocus: true, editableFocus: true },
+      }),
+      "composer.dictation",
+    );
   });
   it("fills missing number shortcuts without replacing the saved URL binding", () => {
     const olderServerBindings = DEFAULT_RESOLVED_KEYBINDINGS.filter(

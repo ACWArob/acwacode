@@ -24,6 +24,7 @@ import {
   turnItemNeedsDetailFetch,
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { claudeSkillInvocation } from "@t3tools/shared/toolActivity";
+import { noteSheetPagesFromToolItem } from "@t3tools/shared/toolOutput";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import {
   workEntryDisplayIndicatesToolFailure,
@@ -49,6 +50,7 @@ import { cn } from "~/lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
+import { NoteSheetPagesChip } from "./NoteSheetPagesChip";
 import {
   TimelineRowCtx,
   TimelineRowActivityCtx,
@@ -212,7 +214,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
   const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
+  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation, failedRunRetry } = ctx;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -221,6 +223,11 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const notifiedSubagentThreadId =
     workEntry.projectedItem?.item.type === "notification"
       ? notificationChildThreadId(workEntry.projectedItem.item.source)
+      : undefined;
+  const toolItem = workEntry.projectedItem?.item;
+  const noteSheetPages =
+    toolItem?.type === "dynamic_tool" && toolItem.status === "completed"
+      ? noteSheetPagesFromToolItem(toolItem)
       : undefined;
   const groupView = use(WorkGroupViewCtx);
   const [expanded, setExpanded] = useState(
@@ -265,6 +272,8 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE
         ? failureItem.runId
         : null;
+    const retryElsewhere =
+      failedRunRetry !== null && failureItem.runId === failedRunRetry.runId ? failedRunRetry : null;
     return (
       <WorkLogRow
         data-v2-item-type="error"
@@ -305,6 +314,20 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
             >
               <RotateCcwIcon aria-hidden />
               Retry
+            </Button>
+          </div>
+        ) : null}
+        {retryElsewhere !== null ? (
+          <div className="ms-7 pb-1">
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={retryElsewhere.disabled}
+              onClick={retryElsewhere.onRetry}
+            >
+              <RotateCcwIcon aria-hidden />
+              Retry with {retryElsewhere.label}
             </Button>
           </div>
         ) : null}
@@ -517,6 +540,12 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       }
       trailing={
         <>
+          {noteSheetPages ? (
+            <NoteSheetPagesChip
+              environmentId={ctx.activeThreadEnvironmentId}
+              pages={noteSheetPages}
+            />
+          ) : null}
           {createdThread ? (
             <button
               type="button"

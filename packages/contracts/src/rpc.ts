@@ -1,4 +1,10 @@
 import {
+  WebPushError,
+  WebPushKeyResult,
+  WebPushSubscribeInput,
+  WebPushUnsubscribeInput,
+} from "./webPush.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -232,6 +238,7 @@ import {
   OrchestrationV2GetNativeChildWorkError,
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
+  OrchestrationV2StartDispatchError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
@@ -337,6 +344,7 @@ import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
+  ServerProviderUsageLimits,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
@@ -350,6 +358,38 @@ import {
   ListTextGeneratorModelsResult,
   TextGeneratorError,
 } from "./settings.ts";
+import {
+  NoteSheetConflictError,
+  NoteSheetGetInput,
+  NoteSheetGetResult,
+  NoteSheetInvalidPdfError,
+  NoteSheetListError,
+  NoteSheetListRecentInput,
+  NoteSheetListRecentResult,
+  NoteSheetPathRefusedError,
+  NoteSheetSaveInput,
+  NoteSheetSavePdfInput,
+  NoteSheetSearchInput,
+  NoteSheetSearchResult,
+  NoteSheetSavePdfResult,
+  NoteSheetSaveResult,
+  NoteSheetStorageError,
+  NoteSheetTooLargeError,
+  NoteSheetWorkspaceNotFoundError,
+  RemoteUiCommand,
+  RemoteUiCommandsSubscribeInput,
+} from "./noteSheet.ts";
+import {
+  AgentBrowserConnectInput,
+  AgentBrowserRequestError,
+  AgentBrowserResponse,
+  AgentBrowserStartPlanInput,
+  AgentBrowserStartResult,
+  AgentBrowserStartTaskInput,
+  AgentBrowserState,
+  AgentBrowserStreamEvent,
+  BrowserPlan,
+} from "./agentBrowser.ts";
 import {
   CabinetAddToProjectInput,
   CabinetApproveProposalInput,
@@ -553,6 +593,20 @@ export const WS_METHODS = {
   cabinetApproveProposal: "cabinet.approveProposal",
   cabinetRejectProposal: "cabinet.rejectProposal",
   cabinetSubscribeEvents: "cabinet.subscribeEvents",
+  agentBrowserConnect: "agentBrowser.connect",
+  agentBrowserRespond: "agentBrowser.respond",
+  agentBrowserGetState: "agentBrowser.getState",
+  agentBrowserSavePlan: "agentBrowser.savePlan",
+  agentBrowserDeletePlan: "agentBrowser.deletePlan",
+  agentBrowserStartTask: "agentBrowser.startTask",
+  agentBrowserStartPlan: "agentBrowser.startPlan",
+  noteSheetsGet: "noteSheets.get",
+  noteSheetsListRecent: "noteSheets.listRecent",
+  noteSheetsSearch: "noteSheets.search",
+  noteSheetsSave: "noteSheets.save",
+  noteSheetsSavePdf: "noteSheets.savePdf",
+  uiSendCommand: "ui.sendCommand",
+  uiSubscribeCommands: "ui.subscribeCommands",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverDiscoverSourceControl: "server.discoverSourceControl",
@@ -576,11 +630,16 @@ export const WS_METHODS = {
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
+  serverSummarizeUpdate: "server.summarizeUpdate",
+  serverGetPushKey: "server.getPushKey",
+  serverSubscribePush: "server.subscribePush",
+  serverUnsubscribePush: "server.unsubscribePush",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
+  serverGetCodexPlanUsage: "server.getCodexPlanUsage",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -994,6 +1053,104 @@ const WsCabinetSubscribeEventsRpc = Rpc.make(WS_METHODS.cabinetSubscribeEvents, 
   stream: true,
 });
 
+const agentBrowserError = Schema.Union([AgentBrowserRequestError, EnvironmentAuthorizationError]);
+
+const WsAgentBrowserConnectRpc = Rpc.make(WS_METHODS.agentBrowserConnect, {
+  payload: AgentBrowserConnectInput,
+  success: AgentBrowserStreamEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsAgentBrowserRespondRpc = Rpc.make(WS_METHODS.agentBrowserRespond, {
+  payload: AgentBrowserResponse,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsAgentBrowserGetStateRpc = Rpc.make(WS_METHODS.agentBrowserGetState, {
+  payload: Schema.Struct({}),
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserSavePlanRpc = Rpc.make(WS_METHODS.agentBrowserSavePlan, {
+  payload: BrowserPlan,
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserDeletePlanRpc = Rpc.make(WS_METHODS.agentBrowserDeletePlan, {
+  payload: Schema.Struct({ planId: TrimmedNonEmptyString }),
+  success: AgentBrowserState,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserStartTaskRpc = Rpc.make(WS_METHODS.agentBrowserStartTask, {
+  payload: AgentBrowserStartTaskInput,
+  success: AgentBrowserStartResult,
+  error: agentBrowserError,
+});
+
+const WsAgentBrowserStartPlanRpc = Rpc.make(WS_METHODS.agentBrowserStartPlan, {
+  payload: AgentBrowserStartPlanInput,
+  success: AgentBrowserStartResult,
+  error: agentBrowserError,
+});
+
+const WsNoteSheetsGetRpc = Rpc.make(WS_METHODS.noteSheetsGet, {
+  payload: NoteSheetGetInput,
+  success: NoteSheetGetResult,
+  error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsUiSendCommandRpc = Rpc.make(WS_METHODS.uiSendCommand, {
+  payload: RemoteUiCommand,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsUiSubscribeCommandsRpc = Rpc.make(WS_METHODS.uiSubscribeCommands, {
+  payload: RemoteUiCommandsSubscribeInput,
+  success: RemoteUiCommand,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsNoteSheetsListRecentRpc = Rpc.make(WS_METHODS.noteSheetsListRecent, {
+  payload: NoteSheetListRecentInput,
+  success: NoteSheetListRecentResult,
+  error: Schema.Union([NoteSheetListError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsSearchRpc = Rpc.make(WS_METHODS.noteSheetsSearch, {
+  payload: NoteSheetSearchInput,
+  success: NoteSheetSearchResult,
+  error: Schema.Union([NoteSheetListError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
+  payload: NoteSheetSaveInput,
+  success: NoteSheetSaveResult,
+  error: Schema.Union([
+    NoteSheetConflictError,
+    NoteSheetTooLargeError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsNoteSheetsSavePdfRpc = Rpc.make(WS_METHODS.noteSheetsSavePdf, {
+  payload: NoteSheetSavePdfInput,
+  success: NoteSheetSavePdfResult,
+  error: Schema.Union([
+    NoteSheetTooLargeError,
+    NoteSheetInvalidPdfError,
+    NoteSheetPathRefusedError,
+    NoteSheetWorkspaceNotFoundError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
   payload: Schema.Struct({}),
   success: Schema.Struct({ links: Schema.Array(PeerLinkSummary) }),
@@ -1162,6 +1319,34 @@ const WsServerCheckOtlpEndpointRpc = Rpc.make(WS_METHODS.serverCheckOtlpEndpoint
   error: EnvironmentAuthorizationError,
 });
 
+const WsServerSummarizeUpdateRpc = Rpc.make(WS_METHODS.serverSummarizeUpdate, {
+  payload: Schema.Struct({
+    messageKey: Schema.String.check(Schema.isMaxLength(256)),
+    text: Schema.String.check(Schema.isMaxLength(6000)),
+    action: Schema.String.check(Schema.isMaxLength(500)),
+  }),
+  success: Schema.NullOr(Schema.String),
+  error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetPushKeyRpc = Rpc.make(WS_METHODS.serverGetPushKey, {
+  payload: Schema.Struct({}),
+  success: WebPushKeyResult,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsServerSubscribePushRpc = Rpc.make(WS_METHODS.serverSubscribePush, {
+  payload: WebPushSubscribeInput,
+  success: Schema.Void,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
+const WsServerUnsubscribePushRpc = Rpc.make(WS_METHODS.serverUnsubscribePush, {
+  payload: WebPushUnsubscribeInput,
+  success: Schema.Void,
+  error: Schema.Union([WebPushError, EnvironmentAuthorizationError]),
+});
+
 const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGeneratorModels, {
   payload: ListTextGeneratorModelsInput,
   success: ListTextGeneratorModelsResult,
@@ -1178,6 +1363,12 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
+});
+
+const WsServerGetCodexPlanUsageRpc = Rpc.make(WS_METHODS.serverGetCodexPlanUsage, {
+  payload: Schema.Struct({}),
+  success: Schema.NullOr(ServerProviderUsageLimits),
+  error: EnvironmentAuthorizationError,
 });
 
 const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
@@ -2007,6 +2198,30 @@ const WsOrchestrationV2StopWorkflowRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.st
   error: Schema.Union([OrchestrationV2StopWorkflowError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2ClassifyTaskRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.classifyTask, {
+  payload: OrchestrationV2RpcSchemas.classifyTask.input,
+  success: OrchestrationV2RpcSchemas.classifyTask.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2FindLoggedRunsRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.findLoggedRuns, {
+  payload: OrchestrationV2RpcSchemas.findLoggedRuns.input,
+  success: OrchestrationV2RpcSchemas.findLoggedRuns.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2PlanDispatchRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.planDispatch, {
+  payload: OrchestrationV2RpcSchemas.planDispatch.input,
+  success: OrchestrationV2RpcSchemas.planDispatch.output,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsOrchestrationV2StartDispatchRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.startDispatch, {
+  payload: OrchestrationV2RpcSchemas.startDispatch.input,
+  success: OrchestrationV2RpcSchemas.startDispatch.output,
+  error: Schema.Union([OrchestrationV2StartDispatchError, EnvironmentAuthorizationError]),
+});
+
 const WsOrchestrationV2ForceStopThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.forceStopThread, {
   payload: OrchestrationV2RpcSchemas.forceStopThread.input,
   success: OrchestrationV2RpcSchemas.forceStopThread.output,
@@ -2257,6 +2472,20 @@ export const WsRpcGroup = RpcGroup.make(
   WsCabinetApproveProposalRpc,
   WsCabinetRejectProposalRpc,
   WsCabinetSubscribeEventsRpc,
+  WsAgentBrowserConnectRpc,
+  WsAgentBrowserRespondRpc,
+  WsAgentBrowserGetStateRpc,
+  WsAgentBrowserSavePlanRpc,
+  WsAgentBrowserDeletePlanRpc,
+  WsAgentBrowserStartTaskRpc,
+  WsAgentBrowserStartPlanRpc,
+  WsNoteSheetsGetRpc,
+  WsNoteSheetsListRecentRpc,
+  WsNoteSheetsSearchRpc,
+  WsNoteSheetsSaveRpc,
+  WsNoteSheetsSavePdfRpc,
+  WsUiSendCommandRpc,
+  WsUiSubscribeCommandsRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
@@ -2281,9 +2510,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRetryResourceTelemetryRpc,
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
+  WsServerSummarizeUpdateRpc,
+  WsServerGetPushKeyRpc,
+  WsServerSubscribePushRpc,
+  WsServerUnsubscribePushRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
+  WsServerGetCodexPlanUsageRpc,
   WsServerSignalProcessRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
@@ -2416,6 +2650,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,
   WsOrchestrationV2StopWorkflowRpc,
+  WsOrchestrationV2ClassifyTaskRpc,
+  WsOrchestrationV2FindLoggedRunsRpc,
+  WsOrchestrationV2PlanDispatchRpc,
+  WsOrchestrationV2StartDispatchRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,

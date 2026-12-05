@@ -81,10 +81,11 @@ export const CabinetProjectRow = memo(function CabinetProjectRow(props: {
   const canOpenTerminal =
     useEnvironmentsWithScope(group.memberProjects, AuthTerminalOperateScope).size > 0;
   return (
-    <div className="group/project mx-1.5 flex h-[26px] items-center rounded-md hover:bg-sidebar-row-hover">
+    <div className="group/project mx-1.5 flex h-[26px] items-center rounded-md hover:bg-sidebar-row-hover pointer-coarse:h-11">
       <button
         type="button"
         data-sidebar-row={group.projectKey}
+        data-long-press=""
         aria-expanded={expanded}
         className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
         onClick={() => props.onToggle(group)}

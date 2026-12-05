@@ -28,6 +28,8 @@ import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { PeerLinkRequests } from "../peer/PeerLinkRequests.ts";
 import { PeerLinks } from "../peer/PeerLinks.ts";
 import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
+import { AgentBrowser } from "../agentBrowser/AgentBrowser.ts";
+import { NoteSheets } from "../noteSheets/NoteSheets.ts";
 import { PreviewManager } from "../preview/Manager.ts";
 import { PreviewBrowser } from "../preview/PreviewBrowser.ts";
 import { ManagedProjectFolders } from "../project/ManagedProjectFolders.ts";
@@ -59,6 +61,8 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(GitWorkflowService)({}),
   Layer.mock(ManagedProjectFolders)({ namedProjectsRoot: "" }),
   Layer.mock(McpProviderSessions)({}),
+  Layer.mock(NoteSheets)({}),
+  Layer.mock(AgentBrowser)({}),
   Layer.mock(OrchestratorV2)({}),
   Layer.mock(PeerForwarding)({}),
   Layer.mock(PeerLinkRequests)({}),
@@ -130,6 +134,33 @@ it.effect("only request_secret and send_to_user ask Claude Code to load them up 
       ["request_secret", { "anthropic/alwaysLoad": true }],
       ["send_to_user", { "anthropic/alwaysLoad": true }],
     ]);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+const arraysWithoutItems = (schema: unknown, path: string): ReadonlyArray<string> => {
+  if (Array.isArray(schema)) {
+    return schema.flatMap((child, index) => arraysWithoutItems(child, `${path}[${index}]`));
+  }
+  if (typeof schema !== "object" || schema === null) return [];
+  const node = schema as Record<string, unknown>;
+  const here =
+    node["type"] === "array" && (typeof node["items"] !== "object" || node["items"] === null)
+      ? [path]
+      : [];
+  return [
+    ...here,
+    ...Object.entries(node).flatMap(([key, child]) => arraysWithoutItems(child, `${path}.${key}`)),
+  ];
+};
+
+// Gemini rejects the whole request, every tool included, when one array schema lacks `items`
+// (a tuple does), so a single tool can break every Antigravity turn.
+it.effect("every array in a tool's input schema declares its items", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    expect(
+      mcp.tools.flatMap(({ tool }) => arraysWithoutItems(tool.inputSchema, tool.name)),
+    ).toEqual([]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );
 

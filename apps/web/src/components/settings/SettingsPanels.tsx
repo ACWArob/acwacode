@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { NotificationSettings } from "./NotificationSettings";
+import { NotificationSettings, PushNotificationSettings } from "./NotificationSettings";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -809,6 +809,7 @@ export function GeneralSettingsPanel() {
     <SettingsPageContainer>
       <SettingsSection id="notifications" title={gt("Notifications")}>
         <NotificationSettings />
+        <PushNotificationSettings />
         <SettingsRow
           {...setting("in-app-notifications")}
           description={
@@ -1867,6 +1868,40 @@ export function ThreadsSettingsPanel() {
             />
           }
         />
+        {!isProjectScope && (
+          <SettingsRow
+            serverScoped
+            title="Shorten long tool output"
+            description="Claude gets command output, web pages and logs over about 2,000 tokens as a summary from a local model, with the full text saved to a file."
+            settingKeys={["tokenMinimizer"]}
+            control={
+              <ScopedSwitch
+                settingKeys={["tokenMinimizer"]}
+                checked={settings.tokenMinimizer}
+                onCheckedChange={(checked) => updateSettings({ tokenMinimizer: Boolean(checked) })}
+                aria-label="Shorten long tool output"
+              />
+            }
+          />
+        )}
+        {!isProjectScope && (
+          <SettingsRow
+            serverScoped
+            title="Automatically archive threads"
+            description="Archive cross-project originals and finished chats with two turns or fewer after a day of inactivity."
+            settingKeys={["autoArchiveThreads"]}
+            control={
+              <ScopedSwitch
+                settingKeys={["autoArchiveThreads"]}
+                checked={settings.autoArchiveThreads}
+                onCheckedChange={(checked) =>
+                  updateSettings({ autoArchiveThreads: Boolean(checked) })
+                }
+                aria-label="Automatically archive threads"
+              />
+            }
+          />
+        )}
         <SettingsRow
           serverScoped
           {...searchableSetting("snooze-limited-threads")}

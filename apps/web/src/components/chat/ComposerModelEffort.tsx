@@ -698,7 +698,7 @@ function PermissionsMenu(props: {
         }
       >
         <CurrentIcon aria-hidden="true" className="size-3.5" />
-        {current.label}
+        <span className="in-data-[device-layout=phone]:sr-only">{current.label}</span>
         <ChevronUpIcon aria-hidden="true" className="size-3" />
       </MenuTrigger>
       <MenuPopup side="top" align="end" {...composerFloatingLayerProps}>

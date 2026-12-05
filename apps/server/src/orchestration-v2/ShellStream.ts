@@ -802,6 +802,11 @@ export function shellStreamItemFromThreadShell(input: {
         sequence: input.stored.sequence,
         location: "active",
         threadId: input.shell.id,
+        ...(input.shell.autoArchivedAt != null &&
+        DateTime.toEpochMillis(input.shell.autoArchivedAt) ===
+          DateTime.toEpochMillis(input.shell.archivedAt)
+          ? { autoArchivedAt: input.shell.autoArchivedAt }
+          : {}),
       };
     }
     return {

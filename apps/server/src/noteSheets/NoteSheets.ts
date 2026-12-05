@@ -1,0 +1,540 @@
+import {
+  IsoDateTime,
+  NOTE_SHEET_DOCUMENT_MAX_BYTES,
+  NOTE_SHEET_PDF_MAX_BYTES,
+  NOTE_SHEET_RECENT_LIMIT,
+  NOTE_SHEET_SEARCH_LIMIT,
+  type NoteSheetSearchInput,
+  type NoteSheetSearchResult,
+  NonNegativeInt,
+  NoteSheetConflictError,
+  type NoteSheetGetInput,
+  type NoteSheetGetResult,
+  NoteSheetInvalidPdfError,
+  NoteSheetListError,
+  type NoteSheetListRecentResult,
+  NoteSheetPathRefusedError,
+  type NoteSheetSaveInput,
+  type NoteSheetSavePdfInput,
+  type NoteSheetSavePdfResult,
+  type NoteSheetSaveResult,
+  NoteSheetStorageError,
+  NoteSheetTooLargeError,
+  NoteSheetWorkspaceNotFoundError,
+  ThreadId,
+} from "@t3tools/contracts";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { NOTE_SHEET_MAX_PAGES, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+
+import * as ServerConfig from "../config.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
+import * as RemoteUiCommands from "./RemoteUiCommands.ts";
+import {
+  appendToSheet,
+  deletePagesFromSheet,
+  emptyStoredSheet,
+  type NoteSheetSummary,
+  parseStoredSheet,
+  replacePageInSheet,
+  searchSheet,
+  summarizeSheet,
+} from "./noteSheetDocument.ts";
+
+export class NoteSheetMalformedError extends Schema.TaggedError<NoteSheetMalformedError>()(
+  "NoteSheetMalformedError",
+  { threadId: ThreadId },
+) {
+  override get message(): string {
+    return "The stored note sheet is not in a format this server can change.";
+  }
+}
+
+export class NoteSheetFullError extends Schema.TaggedError<NoteSheetFullError>()(
+  "NoteSheetFullError",
+  { threadId: ThreadId, limit: Schema.Literals(["pages", "size"]) },
+) {
+  override get message(): string {
+    return this.limit === "pages"
+      ? `The note sheet would pass its ${NOTE_SHEET_MAX_PAGES}-page limit.`
+      : "The note sheet would pass its size limit.";
+  }
+}
+
+class NoteSheetPageRangeError extends Schema.TaggedError<NoteSheetPageRangeError>()(
+  "NoteSheetPageRangeError",
+  { threadId: ThreadId, pageCount: Schema.Number },
+) {
+  override get message(): string {
+    return `Page numbers must be 0-based indexes below ${this.pageCount}; read the sheet first.`;
+  }
+}
+
+const StoredNoteSheet = Schema.Struct({
+  revision: NonNegativeInt,
+  updatedAt: IsoDateTime,
+  document: Schema.String,
+});
+const StoredNoteSheetJson = Schema.fromJsonString(StoredNoteSheet);
+const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
+const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
+
+/** The names `sheetPath` writes; anything else in the folder is a temporary file. */
+const SHEET_FILE_NAME = /^(?:[0-9a-f]{2})+\.json$/;
+const PDF_MAGIC = "%PDF-";
+const PDF_NAME_MAX_LENGTH = 120;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i;
+
+/** Null when the name tries to leave the notes folder. */
+const notePdfStem = (fileName: string): string | null => {
+  if (/[/\\]/.test(fileName) || fileName === "." || fileName === "..") return null;
+  const stem = fileName
+    .normalize("NFC")
+    .replace(/\.pdf$/i, "")
+    .replace(/[^\p{L}\p{N} ._-]+/gu, "-")
+    .replace(/\s+/g, " ")
+    .replace(/-{2,}/g, "-")
+    .replace(/^[\s.-]+/, "")
+    .slice(0, PDF_NAME_MAX_LENGTH)
+    .replace(/[\s.-]+$/, "");
+  if (stem === "") return "notes";
+  return WINDOWS_RESERVED_NAME.test(stem) ? `${stem}-notes` : stem;
+};
+
+const decodedBase64Length = (value: string) =>
+  Math.max(0, Math.floor((value.length * 3) / 4) - (value.match(/=+$/)?.[0].length ?? 0));
+
+export class NoteSheets extends Context.Service<
+  NoteSheets,
+  {
+    readonly get: (
+      input: NoteSheetGetInput,
+    ) => Effect.Effect<NoteSheetGetResult, NoteSheetStorageError>;
+    /** The last saved sheets by file time, without reading any document. */
+    readonly listRecent: () => Effect.Effect<NoteSheetListRecentResult, NoteSheetListError>;
+    /** Reads every saved sheet for pages whose title or typed text matches. */
+    readonly search: (
+      input: NoteSheetSearchInput,
+    ) => Effect.Effect<NoteSheetSearchResult, NoteSheetListError>;
+    /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
+    readonly save: (
+      input: NoteSheetSaveInput,
+    ) => Effect.Effect<
+      NoteSheetSaveResult,
+      NoteSheetConflictError | NoteSheetTooLargeError | NoteSheetStorageError
+    >;
+    /** Writes `notes/<name>.pdf` in the thread's worktree, or its project folder. */
+    readonly savePdf: (
+      input: NoteSheetSavePdfInput,
+    ) => Effect.Effect<
+      NoteSheetSavePdfResult,
+      | NoteSheetTooLargeError
+      | NoteSheetInvalidPdfError
+      | NoteSheetPathRefusedError
+      | NoteSheetWorkspaceNotFoundError
+      | NoteSheetStorageError
+    >;
+    /**
+     * Appends pages after the last one and bumps the revision, so an open client's next save
+     * conflicts and reloads. `focus` makes the first new page current.
+     */
+    readonly appendPages: (input: {
+      readonly threadId: ThreadId;
+      readonly pages: ReadonlyArray<NotePageJson>;
+      readonly focus: boolean;
+    }) => Effect.Effect<
+      { readonly firstPageIndex: number; readonly pageCount: number; readonly revision: number },
+      NoteSheetMalformedError | NoteSheetFullError | NoteSheetStorageError
+    >;
+    /** Removes 0-based pages and bumps the revision, so an open client reloads. */
+    readonly deletePages: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndexes: ReadonlyArray<number>;
+    }) => Effect.Effect<
+      {
+        readonly removed: number;
+        readonly pageCount: number;
+        readonly currentPage: number;
+        readonly revision: number;
+      },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
+    >;
+    /**
+     * Rewrites one page's agent content, keeping the user's, makes it current and bumps the
+     * revision, so an open client reloads.
+     */
+    readonly replacePage: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndex: number;
+      readonly page: NotePageJson;
+    }) => Effect.Effect<
+      { readonly revision: number },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetFullError | NoteSheetStorageError
+    >;
+    /** Asks every device with the thread's sheet to turn to a 0-based page; stores nothing. */
+    readonly showPage: (input: {
+      readonly threadId: ThreadId;
+      readonly pageIndex: number;
+    }) => Effect.Effect<
+      { readonly pageCount: number },
+      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
+    >;
+    /** What is on each page without images: titles, typed text, and stroke counts. */
+    readonly summarize: (input: {
+      readonly threadId: ThreadId;
+    }) => Effect.Effect<NoteSheetSummary, NoteSheetMalformedError | NoteSheetStorageError>;
+  }
+>()("t3/noteSheets/NoteSheets") {}
+
+const make = Effect.gen(function* () {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const projects = yield* ProjectService.ProjectService;
+  const workspaceFiles = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+  const remoteUi = yield* RemoteUiCommands.RemoteUiCommands;
+  // One writer at a time keeps the revision check and the write together.
+  const writeLock = yield* Semaphore.make(1);
+
+  const sheetsDir = path.join(config.stateDir, "note-sheets");
+  // Hex keeps any thread id a portable file name, even on case-insensitive disks.
+  const sheetPath = (threadId: ThreadId) =>
+    path.join(sheetsDir, `${Buffer.from(threadId, "utf8").toString("hex")}.json`);
+
+  const readStored = Effect.fn("NoteSheets.readStored")(function* (threadId: ThreadId) {
+    const raw = yield* fileSystem.readFileString(sheetPath(threadId)).pipe(
+      Effect.asSome,
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.succeedNone
+            : Effect.fail(new NoteSheetStorageError({ threadId, operation: "read", cause })),
+      }),
+    );
+    if (Option.isNone(raw)) return Option.none();
+    return Option.some(
+      yield* decodeStoredNoteSheet(raw.value).pipe(
+        Effect.mapError(
+          (cause) => new NoteSheetStorageError({ threadId, operation: "decode", cause }),
+        ),
+      ),
+    );
+  });
+
+  const writeStored = Effect.fn("NoteSheets.writeStored")(function* (
+    threadId: ThreadId,
+    revision: number,
+    document: string,
+  ) {
+    const next = { revision, updatedAt: DateTime.formatIso(yield* DateTime.now), document };
+    const writeError = (cause: unknown) =>
+      new NoteSheetStorageError({ threadId, operation: "write", cause });
+    const contents = yield* encodeStoredNoteSheet(next).pipe(Effect.mapError(writeError));
+    yield* writeFileStringAtomically({ filePath: sheetPath(threadId), contents }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.mapError(writeError),
+    );
+    return { revision: next.revision, updatedAt: next.updatedAt };
+  });
+
+  const get: NoteSheets["Service"]["get"] = Effect.fn("NoteSheets.get")(function* (input) {
+    const stored = yield* readStored(input.threadId);
+    return Option.match(stored, {
+      onNone: () => ({ document: null, revision: 0, updatedAt: null }),
+      onSome: (sheet) => sheet,
+    });
+  });
+
+  /** Every saved sheet's thread and file time, newest first. */
+  const listSheetFiles = Effect.fnUntraced(function* () {
+    const listError = (cause: unknown) => new NoteSheetListError({ cause });
+    const names = yield* fileSystem.readDirectory(sheetsDir).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          cause.reason._tag === "NotFound" ? Effect.succeed([]) : Effect.fail(listError(cause)),
+      }),
+    );
+    const files = yield* Effect.forEach(
+      names.filter((name) => SHEET_FILE_NAME.test(name)),
+      (name) =>
+        fileSystem.stat(path.join(sheetsDir, name)).pipe(
+          Effect.map((info) => ({ name, modified: Option.getOrUndefined(info.mtime) })),
+          Effect.mapError(listError),
+        ),
+      { concurrency: 16 },
+    );
+    return files
+      .flatMap(({ name, modified }) => (modified ? [{ name, modified }] : []))
+      .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+      .map(({ name, modified }) => ({
+        threadId: ThreadId.make(Buffer.from(name.slice(0, -5), "hex").toString("utf8")),
+        updatedAt: modified.toISOString(),
+      }));
+  });
+
+  const listRecent: NoteSheets["Service"]["listRecent"] = Effect.fn("NoteSheets.listRecent")(
+    function* () {
+      const files = yield* listSheetFiles();
+      return { sheets: files.slice(0, NOTE_SHEET_RECENT_LIMIT) };
+    },
+  );
+
+  const search: NoteSheets["Service"]["search"] = Effect.fn("NoteSheets.search")(function* (input) {
+    const hits: Array<NoteSheetSearchResult["hits"][number]> = [];
+    for (const { threadId } of yield* listSheetFiles()) {
+      // One unreadable sheet must not hide the matches in all the others.
+      const stored = yield* readStored(threadId).pipe(
+        Effect.catchTags({ NoteSheetStorageError: () => Effect.succeedNone }),
+      );
+      const sheet = Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+      const found = sheet === null ? [] : searchSheet(sheet, input.query);
+      if (found.length === 0) continue;
+      // A deleted chat's sheet stays on disk, and its matches must not crowd out the others.
+      const thread = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError((cause) => new NoteSheetListError({ cause })));
+      if (thread === null) continue;
+      hits.push(...found.map((hit) => ({ threadId, ...hit })));
+      if (hits.length > NOTE_SHEET_SEARCH_LIMIT) break;
+    }
+    return {
+      hits: hits.slice(0, NOTE_SHEET_SEARCH_LIMIT),
+      truncated: hits.length > NOTE_SHEET_SEARCH_LIMIT,
+    };
+  });
+
+  const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(function* (input) {
+    const byteLength = Buffer.byteLength(input.document, "utf8");
+    if (byteLength > NOTE_SHEET_DOCUMENT_MAX_BYTES) {
+      return yield* new NoteSheetTooLargeError({
+        byteLength,
+        limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
+      });
+    }
+    return yield* writeLock.withPermits(1)(
+      Effect.gen(function* () {
+        const stored = yield* readStored(input.threadId);
+        const currentRevision = Option.match(stored, {
+          onNone: () => 0,
+          onSome: (sheet) => sheet.revision,
+        });
+        if (input.baseRevision !== currentRevision) {
+          return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
+        }
+        return yield* writeStored(input.threadId, currentRevision + 1, input.document);
+      }),
+    );
+  });
+
+  const appendPages: NoteSheets["Service"]["appendPages"] = Effect.fn("NoteSheets.appendPages")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          const sheet = Option.match(stored, {
+            onNone: emptyStoredSheet,
+            onSome: (current) => parseStoredSheet(current.document),
+          });
+          if (sheet === null) {
+            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+          }
+          const outcome = appendToSheet(sheet, input.pages, input.focus);
+          if (outcome._tag === "Full") {
+            return yield* new NoteSheetFullError({
+              threadId: input.threadId,
+              limit: outcome.limit,
+            });
+          }
+          const revision = Option.match(stored, {
+            onNone: () => 1,
+            onSome: (current) => current.revision + 1,
+          });
+          yield* writeStored(input.threadId, revision, outcome.document);
+          return {
+            firstPageIndex: outcome.firstPageIndex,
+            pageCount: input.pages.length,
+            revision,
+          };
+        }),
+      );
+    },
+  );
+
+  const deletePages: NoteSheets["Service"]["deletePages"] = Effect.fn("NoteSheets.deletePages")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          if (Option.isNone(stored)) {
+            return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
+          }
+          const sheet = parseStoredSheet(stored.value.document);
+          if (sheet === null) {
+            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+          }
+          const outcome = deletePagesFromSheet(sheet, input.pageIndexes);
+          if (outcome._tag === "OutOfRange") {
+            return yield* new NoteSheetPageRangeError({
+              threadId: input.threadId,
+              pageCount: outcome.pageCount,
+            });
+          }
+          const revision = stored.value.revision + 1;
+          yield* writeStored(input.threadId, revision, outcome.document);
+          return {
+            removed: outcome.removed,
+            pageCount: outcome.pageCount,
+            currentPage: outcome.current,
+            revision,
+          };
+        }),
+      );
+    },
+  );
+
+  const replacePage: NoteSheets["Service"]["replacePage"] = Effect.fn("NoteSheets.replacePage")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          if (Option.isNone(stored)) {
+            return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
+          }
+          const sheet = parseStoredSheet(stored.value.document);
+          if (sheet === null) {
+            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+          }
+          const outcome = replacePageInSheet(sheet, input.pageIndex, input.page);
+          if (outcome._tag === "OutOfRange") {
+            return yield* new NoteSheetPageRangeError({
+              threadId: input.threadId,
+              pageCount: outcome.pageCount,
+            });
+          }
+          if (outcome._tag === "Full") {
+            return yield* new NoteSheetFullError({ threadId: input.threadId, limit: "size" });
+          }
+          const revision = stored.value.revision + 1;
+          yield* writeStored(input.threadId, revision, outcome.document);
+          return { revision };
+        }),
+      );
+    },
+  );
+
+  const summarize: NoteSheets["Service"]["summarize"] = Effect.fn("NoteSheets.summarize")(
+    function* (input) {
+      const stored = yield* readStored(input.threadId);
+      if (Option.isNone(stored)) return summarizeSheet(emptyStoredSheet());
+      const sheet = parseStoredSheet(stored.value.document);
+      if (sheet === null) return yield* new NoteSheetMalformedError({ threadId: input.threadId });
+      return summarizeSheet(sheet);
+    },
+  );
+
+  const showPage: NoteSheets["Service"]["showPage"] = Effect.fn("NoteSheets.showPage")(
+    function* (input) {
+      const { pageCount } = yield* summarize({ threadId: input.threadId });
+      if (!Number.isSafeInteger(input.pageIndex) || input.pageIndex < 0) {
+        return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount });
+      }
+      if (input.pageIndex >= pageCount) {
+        return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount });
+      }
+      yield* remoteUi.publish({
+        threadId: input.threadId,
+        command: "go-to-page",
+        pageIndex: input.pageIndex,
+        originClientId: "server",
+        issuedAt: DateTime.toEpochMillis(yield* DateTime.now),
+      });
+      return { pageCount };
+    },
+  );
+
+  const resolveWorkspaceRoot = Effect.fn("NoteSheets.resolveWorkspaceRoot")(function* (
+    threadId: ThreadId,
+  ) {
+    const resolveError = (cause: unknown) =>
+      new NoteSheetStorageError({ threadId, operation: "resolve-workspace", cause });
+    const thread = yield* threads.getThreadShell(threadId).pipe(Effect.mapError(resolveError));
+    if (thread === null) return yield* new NoteSheetWorkspaceNotFoundError({ threadId });
+    if (thread.worktreePath !== null) return thread.worktreePath;
+    const project = yield* projects.getById(thread.projectId).pipe(Effect.mapError(resolveError));
+    if (Option.isNone(project)) return yield* new NoteSheetWorkspaceNotFoundError({ threadId });
+    return project.value.workspaceRoot;
+  });
+
+  const savePdf: NoteSheets["Service"]["savePdf"] = Effect.fn("NoteSheets.savePdf")(
+    function* (input) {
+      const stem = notePdfStem(input.fileName);
+      if (stem === null) return yield* new NoteSheetPathRefusedError({});
+      const base64 = input.pdfBase64.replace(/\s+/g, "");
+      const estimatedLength = decodedBase64Length(base64);
+      if (estimatedLength > NOTE_SHEET_PDF_MAX_BYTES) {
+        return yield* new NoteSheetTooLargeError({
+          byteLength: estimatedLength,
+          limitBytes: NOTE_SHEET_PDF_MAX_BYTES,
+        });
+      }
+      if (base64.length % 4 !== 0 || !BASE64.test(base64)) {
+        return yield* new NoteSheetInvalidPdfError({});
+      }
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.subarray(0, PDF_MAGIC.length).toString("latin1") !== PDF_MAGIC) {
+        return yield* new NoteSheetInvalidPdfError({});
+      }
+
+      const workspaceRoot = yield* resolveWorkspaceRoot(input.threadId);
+      const refused = (cause: unknown) => Effect.fail(new NoteSheetPathRefusedError({ cause }));
+      const written = yield* workspaceFiles
+        .writeFile({ cwd: workspaceRoot, relativePath: `notes/${stem}.pdf`, contents: bytes })
+        .pipe(
+          Effect.catchTags({
+            WorkspaceFilePathEscapeError: refused,
+            WorkspacePathOutsideRootError: refused,
+            WorkspacePathNotFileError: refused,
+            UnknownWorkspaceError: () =>
+              Effect.fail(new NoteSheetWorkspaceNotFoundError({ threadId: input.threadId })),
+            WorkspaceFileSystemOperationError: (cause) =>
+              Effect.fail(
+                new NoteSheetStorageError({ threadId: input.threadId, operation: "write", cause }),
+              ),
+            WorkspaceBinaryFileError: (cause) =>
+              Effect.fail(
+                new NoteSheetStorageError({ threadId: input.threadId, operation: "write", cause }),
+              ),
+          }),
+        );
+      return { path: written.relativePath };
+    },
+  );
+
+  return NoteSheets.of({
+    get,
+    listRecent,
+    search,
+    save,
+    savePdf,
+    appendPages,
+    deletePages,
+    replacePage,
+    showPage,
+    summarize,
+  });
+});
+
+export const layer = Layer.effect(NoteSheets, make);

@@ -1,4 +1,10 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  InboxIcon,
+  ChartNoAxesColumnIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { memo } from "react";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -19,6 +25,7 @@ import {
   SidebarStageBackdrop,
   useEnvironmentStageLabel,
 } from "../SidebarStageBackdrop";
+import { useUpdates } from "../updates/useUpdates";
 import { Button } from "../ui/button";
 import {
   SidebarFooter,
@@ -31,6 +38,8 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+import { SidebarKeepWorking } from "./SidebarKeepWorking";
+import { SidebarPlanUsage } from "./SidebarPlanUsage";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarProviderUpdatePill } from "./SidebarProviderUpdatePill";
 import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUpdatePill";
@@ -176,6 +185,26 @@ function SidebarUtilityItem({
   );
 }
 
+function SidebarUpdatesItem({ onOpen }: { onOpen: () => void }) {
+  const count = useUpdates().filter((update) => update.status !== "Logged").length;
+  return (
+    <SidebarUtilityItem
+      label={count ? `Updates (${count} unread)` : "Updates"}
+      onClick={onOpen}
+      icon={
+        <span className="relative">
+          <InboxIcon className="size-4" />
+          {count > 0 && (
+            <span className="absolute -right-2 -top-2 rounded-full bg-primary px-1 text-3xs leading-4 text-primary-foreground">
+              {count}
+            </span>
+          )}
+        </span>
+      }
+    />
+  );
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -224,6 +253,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </SidebarMenuItem>
       ) : (
         <>
+          <SidebarUpdatesItem
+            onOpen={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/updates" });
+            }}
+          />
           <SidebarUtilityItem
             icon={<SettingsIcon />}
             label="Settings"
@@ -254,6 +289,8 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
     <SidebarFooter>
       <SidebarProviderUpdatePill />
       <SidebarUpdateArchitectureWarning />
+      <SidebarKeepWorking />
+      <SidebarPlanUsage />
       <SidebarUtilityMenu />
     </SidebarFooter>
   );

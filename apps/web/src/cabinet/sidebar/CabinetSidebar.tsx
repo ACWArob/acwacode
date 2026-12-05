@@ -26,6 +26,7 @@ import { canShareWithGuestAtom } from "~/components/chat/guestShareAvailability"
 import { SidebarChromeFooter, SidebarChromeHeader } from "~/components/sidebar/SidebarChrome";
 import { SidebarFolderDrop } from "~/components/sidebar/SidebarFolderDrop";
 import { useActiveRowReveal, type SidebarRouteReveal } from "~/components/sidebar/routeReveal";
+import { useDeviceLayout } from "~/hooks/useDeviceLayout";
 import {
   folderTerminalRouteParams,
   useFolderTerminalActions,
@@ -226,7 +227,7 @@ function ParkedGroupHeader(props: {
       type="button"
       data-sidebar-row={PARKED_ROW_KEY}
       aria-expanded={props.expanded}
-      className="mx-1.5 mt-2 flex h-7 w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-md pl-2 text-left text-10_5 font-semibold tracking-label text-sidebar-muted-foreground uppercase outline-none hover:bg-sidebar-row-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className="mx-1.5 mt-2 flex h-7 pointer-coarse:h-11 w-[calc(100%-0.75rem)] items-center gap-1.5 rounded-md pl-2 text-left text-10_5 font-semibold tracking-label text-sidebar-muted-foreground uppercase outline-none hover:bg-sidebar-row-hover focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
       onClick={props.onToggle}
     >
       <ChevronRightIcon
@@ -279,6 +280,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
   const model = useCabinetSidebarModel({ query, routeThreadRef });
   const { routeRowThreadKey } = model;
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRowThreadKey);
+  const phone = useDeviceLayout() === "phone";
 
   const [renamingKey, setRenamingKey] = useState<string | null>(null);
   const renamingOriginalTitleRef = useRef("");
@@ -664,7 +666,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
 
   return (
     <SidebarFolderDrop>
-      <SidebarChromeHeader isElectron={isElectron} />
+      {phone ? null : <SidebarChromeHeader isElectron={isElectron} />}
       <SidebarContent
         fixedHeader={
           <CabinetSidebarHeader
@@ -734,7 +736,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
                 onNewChannel={startGeneralChannel}
               />
               {model.generalSection.threads.length > 0 ? (
-                <ul className="flex flex-col gap-px">
+                <ul className="flex max-h-64 flex-col gap-px overflow-y-auto [&>li]:shrink-0">
                   {model.generalSection.threads.map((thread) =>
                     renderThreadRow(thread, model.generalSection.key),
                   )}
@@ -763,7 +765,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
                   onTogglePin={toggleProjectGroupPin}
                 />
                 {terminals.length > 0 || section.threads.length > 0 ? (
-                  <ul className="flex flex-col gap-px">
+                  <ul className="flex max-h-64 flex-col gap-px overflow-y-auto [&>li]:shrink-0">
                     {section.threads.map((thread) =>
                       renderThreadRow(thread, section.group.projectKey),
                     )}
@@ -809,7 +811,7 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
               {model.hiddenSettledCount > 0 ? (
                 <button
                   type="button"
-                  className="mx-1.5 mt-0.5 flex h-7 w-[calc(100%-0.75rem)] items-center rounded-md pl-7 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
+                  className="mx-1.5 mt-0.5 flex h-7 pointer-coarse:h-11 w-[calc(100%-0.75rem)] items-center rounded-md pl-7 text-left text-xs text-sidebar-muted-foreground outline-none hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/70"
                   onClick={model.showMoreSettled}
                 >
                   {model.settledLoading ? gt("Loading") : gt("Show more")}
@@ -819,7 +821,8 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
           ) : null}
         </div>
       </SidebarContent>
-      <FilesDrawer target={drawerTarget} />
+      {/* A phone's list is for finding chats; files live in the side panel. */}
+      {phone ? null : <FilesDrawer target={drawerTarget} />}
       <SidebarChromeFooter />
       {menuRequest ? (
         <ThreadMenuLauncher

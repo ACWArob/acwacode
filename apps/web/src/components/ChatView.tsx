@@ -8,6 +8,8 @@ import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-e
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
+import { useNoteSheetAgentPages } from "./notes/noteSheetAgentPages";
+import { useRemoteUiCommands } from "../speech/remoteUiCommands";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import {
   announcedRun,
@@ -33,6 +35,8 @@ import {
 import { useTimelineRewind } from "./chat/useTimelineRewind";
 import { useThreadLifecycle } from "./chat/useThreadLifecycle";
 import { useRightPanelActions } from "./chat/useRightPanelActions";
+import { useDeviceLayout } from "../hooks/useDeviceLayout";
+import { RightPanelNotes } from "./chat/RightPanelNotes";
 import { type TerminalLaunchContext, useChatTerminalActions } from "./chat/useChatTerminalActions";
 import { useComposerSend } from "./chat/useComposerSend";
 import { useComposerResume } from "./chat/useComposerResume";
@@ -47,6 +51,8 @@ import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnviron
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import { NOTE_SHEET_DEFAULT_PROMPT } from "./notes/NoteSheet.logic";
+import type { NoteSheetAttachOptions } from "./notes/noteStudy.logic";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -211,6 +217,7 @@ import { shortcutLabelForCommand } from "../keybindings";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
+import { buildAskLocalPrompt, findLocalModelEntry } from "./chat/askLocal.logic";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import {
@@ -219,6 +226,7 @@ import {
   type SideChatParentPanel,
 } from "~/lib/sideChatPane";
 import {
+  isProviderInstancePickerReady,
   NO_PROVIDER_MODEL_SELECTION,
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
@@ -302,7 +310,9 @@ import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
-import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+import { getDisplayModelName, getTriggerDisplayModelName } from "./chat/providerIconUtils";
+import { autoRoute, isFailedSelection, useComposerAgentPickStore } from "./chat/composerNoteMode";
+import { resolveFailedRunRetry } from "./chat/failedRunRetry.logic";
 import { resolveScrollToEndClearance } from "./composerFooterLayout";
 import { ChatHeader } from "./chat/ChatHeader";
 import { useSideChat } from "./chat/useSideChat";
@@ -562,6 +572,8 @@ export default function ChatView(props: ChatViewProps) {
     activeProviderThread,
   );
   const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
+  useNoteSheetAgentPages(routeThreadDetailRef, serverProjection !== null, serverVisibleTurnItems);
+  useRemoteUiCommands(routeThreadDetailRef);
   const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
   const threadHistoryControls = (() => {
     if (routeThreadDetailRef === null || !shouldShowLoadEarlierControl(serverThreadHistory)) {
@@ -735,6 +747,7 @@ export default function ChatView(props: ChatViewProps) {
     return () => window.removeEventListener("dragend", clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
   const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  const deviceLayout = useDeviceLayout();
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -1097,7 +1110,8 @@ export default function ChatView(props: ChatViewProps) {
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
   const shouldUsePlanSidebarSheet = shouldUseRightPanelSheet({
-    viewportNarrow: prefersPlanSidebarSheet,
+    // Phones and iPads slide the panel over the chat even where it would fit beside it.
+    viewportNarrow: prefersPlanSidebarSheet || deviceLayout !== "desktop",
     layoutTooNarrow: workspaceLayoutTooNarrow,
     maximized: rightPanelState.maximized === true,
   });
@@ -1374,6 +1388,36 @@ export default function ChatView(props: ChatViewProps) {
     activeProject?.id ?? null,
   );
   const activeThreadModelInstanceId = activeThread?.modelSelection.instanceId;
+  const localModelEntry = findLocalModelEntry(providerInstanceEntries);
+  const askLocal = useStableCallback((text: string) => {
+    if (!localModelEntry) return;
+    const store = useComposerDraftStore.getState();
+    const draft = store.getComposerDraft(composerDraftTarget)?.prompt.trim() ?? "";
+    const place = () => {
+      store.setPrompt(composerDraftTarget, buildAskLocalPrompt(localModelEntry.instanceId, text));
+      composerRef.current?.focusAtEnd();
+    };
+    if (draft.length === 0) {
+      place();
+      return;
+    }
+    const id = toastManager.add({
+      type: "info",
+      title: `Ask ${localModelEntry.displayName}?`,
+      description: "This replaces your draft with that message.",
+      actionProps: {
+        children: "Replace draft",
+        onClick: () => {
+          toastManager.close(id);
+          place();
+        },
+      },
+    });
+  });
+  const onAskLocal =
+    localModelEntry && localModelEntry.instanceId !== activeThreadModelInstanceId
+      ? askLocal
+      : undefined;
   const { selectedProviderEntry, requestedDriverKind } = resolveComposerProviderSelection({
     entries: providerInstanceEntries,
     candidateInstanceIds: [
@@ -2550,12 +2594,56 @@ export default function ChatView(props: ChatViewProps) {
   const pendingHandoffSelection =
     (composerModelSelectionApplies ? composerSelectedModelSelection : null) ??
     activeThread?.modelSelection;
-  const pendingHandoffSelectionUsable = providerInstanceEntries.some(
-    (entry) =>
-      entry.instanceId === pendingHandoffSelection?.instanceId &&
-      entry.enabled &&
-      entry.isAvailable,
+  const serverRuns = serverProjection?.runs ?? EMPTY_RUNS;
+  // A model whose run just failed won't get the next message, so no handoff to it is pending.
+  const pendingHandoffSelectionUsable =
+    pendingHandoffSelection !== undefined &&
+    !isFailedSelection(serverRuns, pendingHandoffSelection) &&
+    providerInstanceEntries.some(
+      (entry) =>
+        entry.instanceId === pendingHandoffSelection.instanceId &&
+        entry.enabled &&
+        entry.isAvailable,
+    );
+  const failedRunRetryTarget = activeThread
+    ? resolveFailedRunRetry(
+        serverRuns,
+        autoRoute(
+          "",
+          providerInstanceEntries.filter(isProviderInstancePickerReady),
+          activeThread.modelSelection,
+        ).general,
+      )
+    : null;
+  const failedRunRetryEntry = failedRunRetryTarget
+    ? providerInstanceEntries.find(
+        (entry) => entry.instanceId === failedRunRetryTarget.selection.instanceId,
+      )
+    : undefined;
+  const failedRunRetryModel = failedRunRetryEntry?.models.find(
+    (model) => model.slug === failedRunRetryTarget?.selection.model,
   );
+  const retryFailedRun = useStableCallback(() => {
+    const composer = composerRef.current;
+    const text = serverProjection?.messages.find(
+      (message) => message.id === failedRunRetryTarget?.userMessageId,
+    )?.text;
+    if (!composer || !failedRunRetryTarget || text === undefined) return;
+    // The pick keeps follow-ups on this agent; the send then goes out the normal way.
+    useComposerAgentPickStore.getState().set(routeThreadKey, failedRunRetryTarget.selection);
+    void composer.appendAndSend(text, []);
+  });
+  const failedRunRetry =
+    failedRunRetryTarget && canOperateThread
+      ? {
+          runId: failedRunRetryTarget.runId,
+          label: failedRunRetryModel
+            ? getDisplayModelName(failedRunRetryModel)
+            : failedRunRetryTarget.selection.model,
+          disabled: isSendBusy,
+          onRetry: retryFailedRun,
+        }
+      : null;
   const pendingHandoff = resolvePendingHandoff(
     serverProjection,
     pendingHandoffSelectionUsable ? pendingHandoffSelection : null,
@@ -3289,6 +3377,18 @@ export default function ChatView(props: ChatViewProps) {
     (files: Parameters<ChatComposerHandle["addDroppedFiles"]>[0]) =>
       composerRef.current?.addDroppedFiles(files),
   );
+  const attachNotePagesToComposer = useStableCallback(
+    (files: File[], prompt?: string, options?: NoteSheetAttachOptions) => {
+      const composer = composerRef.current;
+      if (!composer) return;
+      if (options?.send) return composer.appendAndSend(prompt ?? NOTE_SHEET_DEFAULT_PROMPT, files);
+      if (composer.readSnapshot().value.trim() === "") {
+        composer.insertTextAtEnd(prompt ?? NOTE_SHEET_DEFAULT_PROMPT);
+      }
+      composer.addDroppedFiles(files);
+      composer.focusAtEnd();
+    },
+  );
   const addDroppedFoldersToComposer = useStableCallback(
     (folders: Parameters<ChatComposerHandle["addDroppedFolders"]>[0]) =>
       composerRef.current?.addDroppedFolders(folders),
@@ -3318,6 +3418,7 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
+      notes={{ threadTitle: activeThread.title, onAttachPages: attachNotePagesToComposer }}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
         keybindings,
@@ -3537,6 +3638,8 @@ export default function ChatView(props: ChatViewProps) {
                   onCancelWorktreeSetup={onCancelWorktreeSetupStable}
                   retryableWorkspacePreparationRunIds={retryableWorkspacePreparationRunIds}
                   onRetryWorkspacePreparation={onRetryWorkspacePreparationStable}
+                  failedRunRetry={failedRunRetry}
+                  onAskLocal={onAskLocal}
                   {...(draftId
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
@@ -3931,7 +4034,7 @@ export default function ChatView(props: ChatViewProps) {
                     </div>
                     <div
                       aria-hidden
-                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)] in-data-[device-layout=phone]:h-2"
                     />
                   </div>
                 </div>
@@ -4069,6 +4172,7 @@ export default function ChatView(props: ChatViewProps) {
           keybindings={keybindings}
           getShortcutContext={getShortcutContextStable}
           maximized={rightPanelMaximized}
+          topSection={rightPanelOpen ? <RightPanelNotes threadRef={activeThreadRef} /> : null}
           layoutControls={
             rightPanelOpen ? (
               <div className="mr-px flex items-center gap-1">

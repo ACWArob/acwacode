@@ -1,3 +1,6 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { refreshArchivedThreadsForEnvironment } from "../lib/archivedThreadsState";
+import { threadEnvironment } from "../state/threads";
 import {
   type EnvironmentThreadShell,
   type PendingSubagentRequest,
@@ -8,18 +11,13 @@ import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { threadNotificationTag } from "@t3tools/shared/threadNotificationTag";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
-import {
-  CircleAlertIcon,
-  CircleCheckIcon,
-  MessageCircleQuestionIcon,
-  ShieldQuestionIcon,
-} from "lucide-react";
+import { CircleAlertIcon, MessageCircleQuestionIcon, ShieldQuestionIcon } from "lucide-react";
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
-import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -28,7 +26,6 @@ import {
   hasNotificationSound,
   playNotificationSound,
   setNotificationBadge,
-  threadNotificationTag,
   unlockNotificationAudio,
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
@@ -141,20 +138,19 @@ export function startThreadNotifications(
         .has(threadKey({ environmentId, threadId: thread.id }))
     )
       return;
+    if (kind === "completion") return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
     const title =
-      kind === "completion"
-        ? "Thread completed"
-        : status === "approval"
-          ? "Approval needed"
-          : status === "limited"
-            ? "Usage limit reached"
-            : status === "failed"
-              ? "Thread failed"
-              : status === "request"
-                ? "Guest request"
-                : "Input needed";
+      status === "approval"
+        ? "Approval needed"
+        : status === "limited"
+          ? "Usage limit reached"
+          : status === "failed"
+            ? "Thread failed"
+            : status === "request"
+              ? "Guest request"
+              : "Input needed";
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -165,6 +161,7 @@ export function startThreadNotifications(
       focused,
       viewingThread: active.environmentId === environmentId && active.threadId === thread.id,
       systemBanners:
+        status !== "limited" &&
         hasDesktopNotifications(mode) &&
         typeof Notification !== "undefined" &&
         Notification.permission === "granted",
@@ -174,15 +171,13 @@ export function startThreadNotifications(
       const toastKey = threadKey({ environmentId, threadId: thread.id });
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(toastKey, toastId),
-        type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
+        type: status === "failed" ? "error" : "warning",
         title,
         description: thread.title,
         data: {
           hideCopyButton: true,
           leadingIcon:
-            kind === "completion" ? (
-              <CircleCheckIcon aria-hidden className="size-4 text-success-foreground" />
-            ) : status === "approval" ? (
+            status === "approval" ? (
               <ShieldQuestionIcon aria-hidden className="size-4 text-warning-foreground" />
             ) : status === "limited" ? (
               <CircleAlertIcon aria-hidden className="size-4 text-warning-foreground" />
@@ -212,8 +207,6 @@ export function startThreadNotifications(
         body: thread.title,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
-        // Windows drops clicks after a toast moves into Notification Center.
-        requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
       trackNotification(environmentId, thread.id, notification);
       notification.addEventListener("click", () => {
@@ -322,6 +315,7 @@ export function startThreadNotifications(
       }),
     };
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
+    let lastAutoArchiveSequence = 0;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
       (shell) => {
@@ -330,6 +324,39 @@ export function startThreadNotifications(
             ? shell.snapshot.value.threads
             : null;
         if (threads !== null) {
+          const archives =
+            shell.autoArchives?.filter((item) => item.sequence > lastAutoArchiveSequence) ?? [];
+          if (archives.length > 0) {
+            lastAutoArchiveSequence = archives.at(-1)!.sequence;
+            refreshArchivedThreadsForEnvironment(environmentId);
+            const recent = archives.filter((item) => Date.now() - item.archivedAt < 10_000);
+            if (
+              recent.length > 0 &&
+              document.visibilityState === "visible" &&
+              document.hasFocus()
+            ) {
+              const toastId = toastManager.add({
+                title:
+                  recent.length === 1
+                    ? "Thread archived automatically"
+                    : `${recent.length} threads archived automatically`,
+                actionProps: {
+                  children: "Undo",
+                  onClick: () => {
+                    toastManager.close(toastId);
+                    void Promise.all(
+                      recent.map(({ threadId }) =>
+                        runAtomCommand(registry, threadEnvironment.unarchive, {
+                          environmentId,
+                          input: { threadId },
+                        }),
+                      ),
+                    ).then(() => refreshArchivedThreadsForEnvironment(environmentId));
+                  },
+                },
+              });
+            }
+          }
           observeThreads(environmentId, entry, threads);
           return;
         }

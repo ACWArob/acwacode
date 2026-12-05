@@ -1,4 +1,5 @@
 import { VoiceInputSetup } from "./VoiceInputSetup";
+import { useTaskTier } from "./useTaskTier";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
 import { insertAttachmentReferencesForDraft } from "./composerAttachmentReferences";
 import type { ComposerAttachmentInsertion } from "../composerAttachmentInsertion";
@@ -142,9 +143,13 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { useEnvironmentSpeechInput } from "../../speech/useEnvironmentSpeechInput";
+import { composerVoiceCommand } from "../../speech/composerVoiceCommands";
+import { AGENT_NAME_HINTS, speechContextTerms } from "../../speech/speechContext.logic";
 import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpeechButton";
 import { CallScreen } from "./CallScreen";
 import { ComposerCallButton } from "./ComposerCallButton";
+import { ComposerNotesButton, openNoteSheet } from "./ComposerNotesButton";
+import { isStudyModeLaunchPhrase } from "../notes/NoteSheet.logic";
 import { useVoiceCall } from "../../speech/useVoiceCall";
 import {
   callActivity,
@@ -156,6 +161,8 @@ import {
   VOICE_TEAM_HINT,
   writeCallScreenOpen,
 } from "../../speech/voiceCall.logic";
+import { LIVE_FALLBACK_COPY } from "../../speech/geminiLive.logic";
+import { useGeminiLiveCall } from "../../speech/useGeminiLiveCall";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -241,6 +248,7 @@ import {
 } from "./composerProviderState";
 import {
   autoRoute,
+  withTaskTier,
   COUNCIL_HINT,
   resolveLastAgentSelection,
   TEAM_HINT,
@@ -335,6 +343,8 @@ export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   addDroppedFiles: (files: File[]) => void;
+  /** Appends `text` after any unsent draft, adds the files, then sends like a spoken message. */
+  appendAndSend: (text: string, files: File[]) => Promise<void>;
   addDroppedFolders: (folders: File[]) => void;
   hasPendingAttachments: () => boolean;
   insertTextAtEnd: (
@@ -988,18 +998,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? undefined
       : clampManagedRuntimeMode(managedPolicy, compatibleRuntimeMode, compatibleRuntimeModes);
 
-  const providerSendBlockReason = getAntigravitySendBlockReason(
-    selectedProviderEntry?.snapshot,
-    selectedModel,
-  );
-  const baseSendDisabledReason =
-    externalSendDisabledReason ??
-    (multipleModelSelections?.length === 0 ? "Select at least one model." : null) ??
-    (activePendingProgress
-      ? attachmentBlockReason
-      : (attachmentBlockReason ??
-        runtimeModeCeilingDenial ??
-        (multipleModelSelections === null ? providerSendBlockReason : null)));
   const selectedProviderStatus = selectedProviderEntry?.snapshot ?? null;
   const selectedProviderSkills = selectedProviderStatus
     ? resolveProviderSkillsForCwd(selectedProviderStatus, gitCwd)
@@ -1058,21 +1056,36 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const toggleNoteMode = useComposerNoteModeStore((state) => state.toggle);
   const agentPick = useComposerAgentPickStore((state) => state.picks[noteThreadKey] ?? null);
   const setAgentPick = useComposerAgentPickStore((state) => state.set);
+  const autoRouteEntries = routableProviderInstanceEntries.flatMap((entry) => {
+    const usable = isProviderInstancePickerReady(entry)
+      ? withUsageLeft(entry, AUTO_ROUTE_USAGE_LIMIT)
+      : null;
+    return usable ? [usable] : [];
+  });
+  // A new chat with nobody picked or named: the local model sizes the task to choose who answers.
+  const taskTier = useTaskTier({
+    environmentId,
+    threadKey: noteThreadKey,
+    draft:
+      activeThreadRuns.length === 0 &&
+      multipleModelSelections === null &&
+      agentPick === null &&
+      !noteMode &&
+      promptProviderRouting?.switchedByMention !== true
+        ? prompt
+        : null,
+  });
+  const route = withTaskTier(
+    autoRoute(prompt, autoRouteEntries, selectedModelSelection),
+    taskTier,
+    autoRouteEntries,
+  );
   const lastAgentSelection =
     multipleModelSelections === null
       ? resolveLastAgentSelection({
           runs: activeThreadRuns,
           noteMode,
-          route: autoRoute(
-            prompt,
-            routableProviderInstanceEntries.flatMap((entry) => {
-              const usable = isProviderInstancePickerReady(entry)
-                ? withUsageLeft(entry, AUTO_ROUTE_USAGE_LIMIT)
-                : null;
-              return usable ? [usable] : [];
-            }),
-            selectedModelSelection,
-          ),
+          route,
           pick: agentPick,
           // OpenRouter models through OpenCode run on small prepaid credits.
           // Open models answer only when picked: prepaid credits or a free tier's daily cap.
@@ -1102,9 +1115,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const addressedEntry = addressedSelection
     ? providerInstanceEntries.find((entry) => entry.instanceId === addressedSelection.instanceId)
     : undefined;
+  const autoReason =
+    taskTier !== null && mentionSelection === null && lastAgentSelection === route.topic?.selection
+      ? route.topic.reason
+      : null;
   const mentionTarget =
     addressedSelection && addressedEntry
       ? {
+          autoReason,
           instanceId: addressedSelection.instanceId,
           model: addressedSelection.model,
           matchedHandle: mentionSelection ? (promptProviderRouting?.matchedHandle ?? null) : null,
@@ -1121,6 +1139,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             }) ?? (mentionSelection ? undefined : addressedSelection.options),
         }
       : null;
+  // The model that takes the message decides; a thread parked on a retired model still sends.
+  const providerSendBlockReason = mentionTarget
+    ? getAntigravitySendBlockReason(addressedEntry?.snapshot, mentionTarget.model)
+    : getAntigravitySendBlockReason(selectedProviderEntry?.snapshot, selectedModel);
+  const baseSendDisabledReason =
+    externalSendDisabledReason ??
+    (multipleModelSelections?.length === 0 ? "Select at least one model." : null) ??
+    (activePendingProgress
+      ? attachmentBlockReason
+      : (attachmentBlockReason ??
+        runtimeModeCeilingDenial ??
+        (multipleModelSelections === null ? providerSendBlockReason : null)));
   // No model is picked in the composer, so starting a new worktree waits for an @mention.
   const worktreeNeedsMention =
     props.createsWorktree &&
@@ -1392,11 +1422,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     iconOnlyBlockCount: restingControlsIconOnlyBlockCount,
     controlsVisible: restingControlsVisible,
   } = useRestingComposerControlsLayout(inlineRestingControlsHost);
+  const [footerExtras, setFooterExtras] = useState<HTMLDivElement | null>(null);
   const {
     attachControls: attachExpandedComposerControls,
     hiddenBlockCount: expandedControlsHiddenBlockCount,
     iconOnlyBlockCount: expandedControlsIconOnlyBlockCount,
-  } = useRestingComposerControlsLayout(null, true);
+    extrasFit: footerExtrasFit,
+  } = useRestingComposerControlsLayout(null, true, footerExtras);
   const pendingPrimaryAction = activePendingProgress
     ? {
         questionIndex: activePendingProgress.questionIndex,
@@ -2046,12 +2078,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isComposerApprovalState ||
     activePendingIsResponding ||
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
+  const submitComposerRef = useRef<
+    (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
+  >(() => {});
   const speechInput = useEnvironmentSpeechInput({
     environmentId,
     projectId: activeProjectId,
     projectName,
     ownerKey: questionAttachmentTarget ?? composerDraftTargetKey,
     disabled: dictationDisabled,
+    readContextHints: () => [
+      ...AGENT_NAME_HINTS,
+      ...speechContextTerms({ title: activeThread?.title, messages: callMessages }),
+    ],
+    onTranscript: (transcript) =>
+      settings.speechVoiceCommands && !activePendingProgress
+        ? composerVoiceCommand(transcript, {
+            threadRef: routeThreadRef,
+            readDraft: () => promptRef.current,
+            replaceDraft: (text) => applyPromptReplacement(0, promptRef.current.length, text),
+            send: () => submitComposerRef.current(),
+          })
+        : null,
     readDraft: () => {
       const snapshot = readComposerSnapshot();
       return {
@@ -2378,10 +2426,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return composerSendState.hasSendableContent;
   };
 
-  const submitComposerRef = useRef<
-    (dispatchMode?: ComposerDispatchMode, submissionIntent?: ComposerSubmissionIntent) => void
-  >(() => {});
-  const voiceCall = useVoiceCall({
+  const classicCall = useVoiceCall({
     speech: speechInput,
     running: phase === "running" || phase === "connecting",
     messages: callMessages,
@@ -2402,6 +2447,37 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     submit: () => submitComposerRef.current(),
     interrupt: () => void onInterrupt(),
   });
+  const draftAtLiveStart = useRef("");
+  const liveCall = useGeminiLiveCall({
+    threadRef: routeThreadRef,
+    threadTitle: activeThread?.title ?? "",
+    talkToCutIn: classicCall.talkToCutIn,
+    onFail: (reason) => {
+      // Starting the usual call replaces the draft, so keep anything typed during this one.
+      const typed = readComposerSnapshot().value !== draftAtLiveStart.current;
+      toastManager.add({
+        type: "warning",
+        title: LIVE_FALLBACK_COPY[reason],
+        description: typed
+          ? "Your draft is kept. Start the call again when you’ve sent it."
+          : "Carrying on with the usual voice.",
+      });
+      if (!typed) classicCall.startCall(false);
+    },
+  });
+  const live = liveCall.phase !== "off";
+  // Both engines drive the same call button and screen.
+  const voiceCall = live
+    ? {
+        ...classicCall,
+        phase: liveCall.phase,
+        council: false,
+        speaker: liveCall.phase === "speaking" ? "gemini" : null,
+        endCall: liveCall.endCall,
+        finishTurn: liveCall.finishTurn,
+        cutIn: liveCall.cutIn,
+      }
+    : classicCall;
   const [callScreenOpen, setCallScreenOpen] = useState(readCallScreenOpen);
   const showCallScreen = (open: boolean) => {
     writeCallScreenOpen(open);
@@ -2409,8 +2485,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
   const startCall = (council: boolean) => {
     if (window.matchMedia("(max-width: 640px)").matches) showCallScreen(true);
-    if (speechInput.transcriptionEnvironmentId === null) return;
-    voiceCall.startCall(council);
+    if (speechInput.transcriptionEnvironmentId === null || voiceCall.phase !== "off") return;
+    // Team calls need agents answering in turn, which only the usual voice does.
+    if (!council && settings.voiceCallEngine === "gemini-live") {
+      draftAtLiveStart.current = readComposerSnapshot().value;
+      liveCall.startCall();
+    } else classicCall.startCall(council);
   };
   const submitComposer = (
     event?: { preventDefault: () => void },
@@ -2420,6 +2500,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (voiceInputActive) {
       event?.preventDefault();
       submitAfterDictation(() => submitComposerRef.current(dispatchMode, submissionIntent));
+      return false;
+    }
+    // Saying "start study mode" opens the note sheet beside the chat instead of sending.
+    if (isStudyModeLaunchPhrase(promptRef.current)) {
+      event?.preventDefault();
+      applyPromptReplacement(0, promptRef.current.length, "");
+      openNoteSheet(routeThreadRef);
       return false;
     }
     if (submissionBlocked || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
@@ -3319,6 +3406,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           if (!inserted) focusComposer();
         });
       },
+      appendAndSend: async (text: string, files: File[]) => {
+        const draft = promptRef.current.trimEnd();
+        applyPromptReplacementStable(
+          0,
+          promptRef.current.length,
+          draft ? `${draft}\n\n${text}` : text,
+        );
+        if (files.length > 0) await addComposerAttachments(files);
+        // The replaced draft reaches the send path's state on the next commit.
+        window.setTimeout(() => submitComposerRef.current(), 0);
+      },
       addDroppedFolders: addComposerFoldersStable,
       hasPendingAttachments: () =>
         countPreparingComposerImages(attachmentTargetKey) > 0 ||
@@ -3660,25 +3758,59 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     unsupportedReason:
       speechInput.status && !speechInput.status.supported ? speechInput.status.reason : null,
   });
+  // Extras that do not fit move to a row of their own; an idle phone composer keeps its one row.
+  const footerExtrasPlacement = footerExtrasFit
+    ? "row"
+    : isMobileViewport && voiceCall.phase === "off"
+      ? "hidden"
+      : "stacked";
+  // The palette still opens the note sheet while hidden.
+  const footerExtrasElement = (
+    <div
+      ref={setFooterExtras}
+      data-footer-extras-placement={footerExtrasPlacement}
+      aria-hidden={footerExtrasPlacement === "hidden" ? true : undefined}
+      inert={footerExtrasPlacement === "hidden" ? true : undefined}
+      className={cn(
+        "flex shrink-0 items-center gap-2",
+        footerExtrasPlacement === "hidden" && "pointer-events-none invisible absolute",
+      )}
+    >
+      <ComposerNotesButton threadRef={routeThreadRef} />
+      <ComposerCallButton
+        live={live}
+        phase={voiceCall.phase}
+        council={voiceCall.council}
+        available={callScreenReadiness.kind === "ready"}
+        onStart={startCall}
+        onEnd={voiceCall.endCall}
+        onOpenScreen={() => showCallScreen(true)}
+        compact={isComposerFooterCompact && voiceCall.phase === "off"}
+      />
+    </div>
+  );
   // Rendered outside the composer footer (a collapsed phone composer hides it), and out of the
   // way while the voice setup dialog is open.
   const callScreenPortal =
     callScreenOpen && !speechInput.setup.open
       ? createPortal(
           <CallScreen
+            live={live}
             threadId={activeThread?.id ?? ""}
             threadTitle={activeThread?.title ?? ""}
             phase={voiceCall.phase}
             council={voiceCall.council}
             speaker={voiceCall.speaker}
             readiness={callScreenReadiness}
-            micRecording={speechInput.state.phase === "recording"}
-            micError={speechInput.state.error}
-            level={speechInput.level}
+            micRecording={live ? liveCall.micRecording : speechInput.state.phase === "recording"}
+            micError={live ? null : speechInput.state.error}
+            level={live ? liveCall.level : speechInput.level}
             heard={
-              speechInput.preview
-                ? `${speechInput.preview.committed}${speechInput.preview.tentative}`
-                : ""
+              live
+                ? liveCall.heard
+                : speechInput.preview
+                  ? `${speechInput.preview.committed}${speechInput.preview.tentative}`
+                  : ""
             }
             activity={callActivity(callTurnItems)}
             onStart={startCall}
@@ -4064,7 +4196,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible border-t border-border/60 px-2 py-1",
+                  "flex min-w-0 flex-nowrap items-center overflow-visible border-t border-border/60 px-2 py-1 in-data-[device-layout=phone]:items-start",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
@@ -4093,14 +4225,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   data-chat-composer-primary-actions-compact={
                     isComposerPrimaryActionsCompact ? "true" : "false"
                   }
-                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2"
+                  // A phone has no width for both: the controls take a second row.
+                  className="flex min-w-0 flex-1 flex-nowrap items-center justify-end gap-2 in-data-[device-layout=phone]:flex-wrap"
                 >
                   <div
                     ref={attachExpandedComposerControls}
                     data-chat-composer-controls="footer"
                     data-chat-composer-footer-controls="true"
                     className={cn(
-                      "relative flex min-w-0 flex-1 items-center justify-start gap-0.5",
+                      "relative flex min-w-0 flex-1 items-center justify-start gap-0.5 in-data-[device-layout=phone]:order-last in-data-[device-layout=phone]:basis-full",
                       dictationTakesFooter && "hidden",
                     )}
                   >
@@ -4181,19 +4314,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         />
                       </>
                     ) : null}
-                    <ComposerCallButton
-                      phase={voiceCall.phase}
-                      council={voiceCall.council}
-                      available={callScreenReadiness.kind === "ready"}
-                      onStart={startCall}
-                      onEnd={voiceCall.endCall}
-                      onOpenScreen={() => showCallScreen(true)}
-                      compact={isComposerFooterCompact && voiceCall.phase === "off"}
-                    />
+                    {footerExtrasPlacement === "stacked" ? null : footerExtrasElement}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}
                       step={speechInput.setup.step}
+                      consentLabel={speechInput.setup.consent?.label}
                       status={speechInput.status}
                       model={speechInput.setup.model}
                       language={speechInput.setup.language}
@@ -4209,6 +4335,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 </div>
               </div>
             )}
+            {footerExtrasPlacement === "stacked" &&
+            !(isComposerCollapsedMobile && speechInput.state.phase === "idle") ? (
+              <div
+                data-chat-composer-footer-extras-row="true"
+                className={cn(
+                  "flex min-w-0 items-center justify-end gap-2 px-2 pb-1",
+                  showMobilePendingAnswerActions &&
+                    speechInput.state.phase === "idle" &&
+                    "hidden sm:flex",
+                )}
+              >
+                {footerExtrasElement}
+              </div>
+            ) : null}
             {showInlineRestingControls ? (
               <div className="h-8">
                 <div

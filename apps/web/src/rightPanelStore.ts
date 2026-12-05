@@ -21,6 +21,7 @@ const RIGHT_PANEL_KINDS = [
   "pull-request",
   "pull-requests",
   "side-chat",
+  "notes",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -69,6 +70,7 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
+  | { id: "notes"; kind: "notes" }
   | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
@@ -121,6 +123,8 @@ interface RightPanelStoreState {
   openBrowser: (ref: ScopedThreadRef, tabId: string | null) => void;
   /** Like openBrowser, for a browser an agent opened: keyboard focus stays where it is. */
   revealBrowser: (ref: ScopedThreadRef, tabId: string) => void;
+  /** Shows the note sheet after an agent added pages to it, without moving keyboard focus. */
+  revealNotes: (ref: ScopedThreadRef) => void;
   openFile: (ref: ScopedThreadRef, relativePath: string, line?: number) => void;
   /** Moves in place; "" opens the root explorer. folderTrail keeps the return path; keepSource opens beside the source. */
   navigateFolder: (
@@ -213,6 +217,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "pull-requests":
       return { id: "pull-requests", kind };
+    case "notes":
+      return { id: "notes", kind };
   }
 };
 
@@ -698,6 +704,12 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               browserSurface(tabId),
             ),
+          ),
+        ),
+      revealNotes: (ref) =>
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, singletonSurface("notes")),
           ),
         ),
       openPullRequest: (ref, target) =>

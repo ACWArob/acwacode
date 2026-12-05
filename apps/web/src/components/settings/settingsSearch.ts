@@ -28,6 +28,7 @@ export type SettingsPath =
   | "/settings/keybindings"
   | "/settings/snap-shot"
   | "/settings/providers"
+  | "/settings/usage"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/scheduled-tasks"
@@ -103,6 +104,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
+  "/settings/usage": msg("Usage"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -142,6 +144,7 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     heading: msg("Agents"),
     paths: [
       "/settings/providers",
+      "/settings/usage",
       "/settings/threads",
       "/settings/browser",
       "/settings/scheduled-tasks",
@@ -654,6 +657,18 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["voice speech transcription hesitation um uh cleanup"],
   },
   {
+    id: "voice-call-engine",
+    title: "Gemini Live calls",
+    to: "/settings/voice",
+    searchTerms: ["voice call engine google speech to speech realtime talk"],
+  },
+  {
+    id: "speech-voice-commands",
+    title: "Voice commands",
+    to: "/settings/voice",
+    searchTerms: ["speech dictation send scratch that next page hint study notes spoken command"],
+  },
+  {
     id: "speech-post-processing",
     title: "Clean up transcripts",
     to: "/settings/voice",
@@ -731,6 +746,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: "Thread notifications",
     to: "/settings/general",
     searchTerms: ["notification sound alert completion input approval desktop"],
+  },
+  {
+    id: "push-notifications",
+    title: "Push notifications",
+    to: "/settings/general",
+    searchTerms: ["notification push phone ipad background closed approval input failed"],
   },
   {
     id: "in-app-notifications",
@@ -1375,6 +1396,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretsFeatureOnly: true,
   },
   {
+    id: "plan-usage",
+    title: "Plan usage",
+    to: "/settings/usage",
+    searchTerms: ["codex claude rate limit 5-hour weekly percent used agents ok stop quota"],
+    primaryEnvironmentOnly: true,
+  },
+  {
+    id: "spare-resets",
+    title: "Spare ChatGPT resets",
+    to: "/settings/usage",
+    searchTerms: ["use reset credit expiry codex weekly limit"],
+    primaryEnvironmentOnly: true,
+  },
+  {
     id: "archive",
     title: "Archived threads",
     to: "/settings/archived",
@@ -1397,6 +1432,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/snap-shot": null,
   "/settings/keybindings": null,
   "/settings/providers": null,
+  "/settings/usage": null,
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/source-control": "environment-defaults",

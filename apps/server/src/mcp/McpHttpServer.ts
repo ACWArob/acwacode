@@ -47,6 +47,13 @@ import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
 import { MCP_TOOL_EXPOSURE_HEADER } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import * as AgentBrowser from "../agentBrowser/AgentBrowser.ts";
+import * as AgentBrowserHandlers from "./toolkits/agentBrowser/handlers.ts";
+import {
+  AgentBrowserScreenshotToolkit,
+  AgentBrowserStandardToolkit,
+  BrowserScreenshotTool,
+} from "./toolkits/agentBrowser/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
@@ -82,6 +89,8 @@ import { PullRequestsToolkit } from "./toolkits/pullRequests/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import { NoteSheetToolkit } from "./toolkits/noteSheet/tools.ts";
+import * as NoteSheetHandlers from "./toolkits/noteSheet/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -866,6 +875,31 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   });
 });
 
+const registerBrowserScreenshot = Effect.fn("McpHttpServer.registerBrowserScreenshot")(
+  function* () {
+    const browser = yield* AgentBrowser.AgentBrowser;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const built = yield* decodeAsAdvertised(AgentBrowserScreenshotToolkit);
+    yield* registerImageTool(
+      BrowserScreenshotTool,
+      (payload) =>
+        built
+          .handle("browser_screenshot", payload)
+          .pipe(Stream.unwrap, Stream.run(Sink.last()), Effect.flatMap(Effect.fromOption)),
+      (effect) =>
+        effect.pipe(
+          Effect.provideService(AgentBrowser.AgentBrowser, browser),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+        ),
+      "screenshot",
+      (error) =>
+        isOrchestratorMcpFailure(error) || AiError.isAiError(error)
+          ? error.message
+          : "Browser screenshot failed.",
+    );
+  },
+);
+
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(function* () {
@@ -898,6 +932,7 @@ const registerHtmlPreview = Effect.fn("McpHttpServer.registerHtmlPreview")(funct
  */
 const HANDOFF_TOOLS: ReadonlySet<string> = new Set([
   "delegate_task",
+  "dispatch_tasks",
   "create_threads",
   "t3_thread_launch",
   "t3_thread_send",
@@ -1217,6 +1252,11 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewSnapshotRegistration,
 );
 
+const layerAgentBrowserToolkit = Layer.mergeAll(
+  toolkitRegistration(AgentBrowserStandardToolkit, AgentBrowserHandlers.layerStandard),
+  imageToolRegistration(registerBrowserScreenshot(), AgentBrowserHandlers.layerScreenshot),
+);
+
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1225,6 +1265,8 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 
 const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
+
+const layerNoteSheetToolkit = toolkitRegistration(NoteSheetToolkit, NoteSheetHandlers.layer);
 
 const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeToolkit,
@@ -1292,6 +1334,7 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 /** Every tool the T3 MCP server advertises. AgentContextBudget.test.ts measures this set. */
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
+  layerAgentBrowserToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerAttachmentToolkit,
@@ -1304,6 +1347,7 @@ export const layerTools = Layer.mergeAll(
   layerPullRequestsToolkit,
   layerHtmlToolkit,
   layerMessageToolkit,
+  layerNoteSheetToolkit,
 );
 
 const layerToolExposure = Layer.effect(

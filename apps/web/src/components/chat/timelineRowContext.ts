@@ -105,9 +105,20 @@ export interface TimelineRowSharedState {
   onCancelWorktreeSetup: (() => void) | null;
   retryableWorkspacePreparationRunIds: ReadonlySet<RunId>;
   onRetryWorkspacePreparation: ((runId: RunId) => void) | null;
+  /** Puts a user message in the composer addressed to the user's local model; unset hides it. */
+  onAskLocal?: ((text: string) => void) | undefined;
+  /** Resends the thread's latest failed run to the last agent that worked; null hides it. */
+  failedRunRetry: FailedRunRetryAction | null;
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+}
+
+export interface FailedRunRetryAction {
+  readonly runId: RunId;
+  readonly label: string;
+  readonly disabled: boolean;
+  readonly onRetry: () => void;
 }
 
 export interface TimelineRowActivityState {

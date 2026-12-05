@@ -227,6 +227,19 @@ describe("environment voice input", () => {
     ]);
     expect(onPostProcessingError).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ["inserts the rewritten transcript before cleanup", "NEW TEXT", ["hello NEW TEXT!"]],
+    ["leaves the draft alone when the transcript was handled", null, []],
+  ] as const)("%s", async (_name, intercepted, committed) => {
+    const postProcess = vi.fn(async (text: string) => `${text}!`);
+    const harness = createHarness({ interceptTranscript: () => intercepted, postProcess });
+    await harness.controller.start();
+    await harness.controller.stop();
+    expect(harness.commits.map(({ text }) => text)).toEqual(committed);
+    expect(postProcess).toHaveBeenCalledTimes(committed.length);
+    expect(harness.controller.currentState.phase).toBe("idle");
+  });
 });
 
 describe("resolveTranscriptCommit", () => {

@@ -39,6 +39,13 @@ function projectEnvironmentPresentation(
   };
 }
 
+/** A one-off read for event handlers; components subscribe with useEnvironments. */
+export function readEnvironments(): EnvironmentPresentation[] {
+  return [...appAtomRegistry.get(environmentPresentations.presentationsAtom).entries()].map(
+    ([environmentId, presentation]) => projectEnvironmentPresentation(environmentId, presentation),
+  );
+}
+
 export function useEnvironments() {
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);

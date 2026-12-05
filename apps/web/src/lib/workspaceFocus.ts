@@ -310,6 +310,8 @@ export function createWorkspaceFocusController(doc: Document) {
           !element.matches(":disabled"),
       );
       if (remounted) remounted.focus({ preventScroll: true });
+      // Moving focus into a text box on a touch screen raises the keyboard unasked.
+      else if (window.matchMedia("(pointer: coarse)").matches) return;
       else if (!recoveryArea || !focus(recoveryArea)) focus("content");
     });
   };

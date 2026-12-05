@@ -35,19 +35,27 @@ import {
   useClientSettingsHydrated,
   useEnvironmentSettings,
 } from "../hooks/useSettings";
-import { useEnvironment } from "../state/environments";
-import { useEnvironmentScope, usePreparedConnection } from "../state/session";
+import { readEnvironments, useEnvironment } from "../state/environments";
+import { readEnvironmentScope, useEnvironmentScope, usePreparedConnection } from "../state/session";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import { createBrowserVoiceInputPlatform } from "./browserVoiceInput";
 import { preferredSpeechLanguages } from "./preferredSpeechLanguages";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
-import { bindAudioGrant, readCleanupGrant, useAudioChoice } from "./voiceConsent";
+import { polishTranscript } from "./transcriptText.logic";
+import {
+  bindAudioGrant,
+  chooseAudioDestination,
+  readCleanupGrant,
+  useAudioChoice,
+} from "./voiceConsent";
 
 const INITIAL_STATE: VoiceInputState = { phase: "idle", error: null, errorAction: null };
 const WAITING_STATE: VoiceInputState = { phase: "preparing", error: null, errorAction: null };
 const INITIAL_SETUP = {
   open: false,
+  /** -1 asks to transcribe on the only environment that can, 0 downloads a model, 1 picks a microphone. */
   step: 0,
+  consent: null as { readonly environmentId: EnvironmentId; readonly label: string } | null,
   model: null as EnvironmentSpeechModel | null,
   language: null as string | null,
   downloading: false,
@@ -85,6 +93,8 @@ function cleanupContext({ text, selection }: DraftInput): DraftInput {
   };
 }
 
+type VoiceCommandAction = (helpers: { readonly undoLastDictation: () => boolean }) => void;
+
 type HookInput = {
   /** The draft's own environment. Optional transcript cleanup runs there, never on the audio destination. */
   readonly environmentId: EnvironmentId;
@@ -100,6 +110,13 @@ type HookInput = {
   readonly offerSetup?: boolean | undefined;
   /** False keeps the transcript off the cleanup provider even when cleanup is on; the model test uses it. */
   readonly cleanup?: boolean | undefined;
+  /** Terms from the conversation, read when a recording starts, that fill spare vocabulary room. */
+  readonly readContextHints?: (() => ReadonlyArray<string>) | undefined;
+  /**
+   * Sees each finished transcript first. Returning an action means it was a spoken command: the
+   * draft is left unchanged and the action runs once voice input is idle.
+   */
+  readonly onTranscript?: ((transcript: string) => VoiceCommandAction | null) | undefined;
   readonly readDraft: () => DraftInput;
   readonly commitDraft: (
     text: string,
@@ -206,11 +223,28 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     submit: (text: string) => void;
     text?: string;
   } | null>(null);
+  const afterIdleRef = useRef<VoiceCommandAction | null>(null);
+  const startAfterGrantRef = useRef(false);
+  const lastDictationRef = useRef<{
+    ownerKey: string;
+    before: DraftInput;
+    after: string;
+  } | null>(null);
   const latestRef = useRef({ input, clientSettings, cleanupPrepared, projectWords });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed props and settings to the asynchronous recording controller
   useEffect(() => {
     latestRef.current = { input, clientSettings, cleanupPrepared, projectWords };
   });
+  const undoLastDictation = useStableCallback(() => {
+    const last = lastDictationRef.current;
+    const current = latestRef.current.input;
+    if (!last || last.ownerKey !== current.ownerKey || current.readDraft().text !== last.after)
+      return false;
+    lastDictationRef.current = null;
+    current.commitDraft(last.before.text, last.before.selection);
+    return true;
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the recording controller bound to the consented destination; it is disposed with the consent
   useEffect(() => {
     if (!prepared || !grantId || typeof navigator === "undefined") return;
@@ -249,6 +283,8 @@ export function useEnvironmentSpeechInput(input: HookInput) {
           personal: settings.speechCustomWords,
           project,
           hints: [cue, current.projectName ?? ""],
+          // Conversation terms stay on your own environments, never a cloud provider.
+          context: cloudProvider ? [] : (current.readContextHints?.() ?? []),
         });
         recordingPreferences = {
           cleanupGrant,
@@ -319,6 +355,17 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       releaseRecording: async () => platform.cancelRecording(),
       deleteRecording: platform.deleteRecording,
       postProcess,
+      interceptTranscript: (transcript) => {
+        const polished = polishTranscript(
+          transcript,
+          latestRef.current.clientSettings.speechLanguage,
+        );
+        const action = latestRef.current.input.onTranscript?.(polished) ?? null;
+        if (!action) return polished;
+        pendingSubmissionRef.current = null;
+        afterIdleRef.current = action;
+        return null;
+      },
       onPostProcessingError: () =>
         toastManager.add({
           type: "warning",
@@ -327,8 +374,11 @@ export function useEnvironmentSpeechInput(input: HookInput) {
         }),
       readDraft,
       commitDraft: (text, selection) => {
-        if (latestRef.current.input.disabled) return;
-        latestRef.current.input.commitDraft(text, selection);
+        const current = latestRef.current.input;
+        if (current.disabled) return;
+        const before = current.readDraft();
+        current.commitDraft(text, selection);
+        lastDictationRef.current = { ownerKey: current.ownerKey, before, after: text };
         if (pendingSubmissionRef.current) pendingSubmissionRef.current.text = text;
       },
       onStateChange: (value) => {
@@ -402,14 +452,18 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     controllerRef.current?.ownerChanged();
   }, [input.ownerKey, input.disabled]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- delivers a queued submission only after the transcript has committed to the draft
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- delivers a queued submission or spoken command only after voice input is idle
   useEffect(() => {
+    if (state.phase !== "idle") return;
+    const action = afterIdleRef.current;
+    afterIdleRef.current = null;
+    if (action && !input.disabled) action({ undoLastDictation });
     const pending = pendingSubmissionRef.current;
-    if (state.phase !== "idle" || !pending) return;
+    if (!pending) return;
     pendingSubmissionRef.current = null;
     if (!input.disabled && pending.ownerKey === input.ownerKey && pending.text !== undefined)
       pending.submit(pending.text);
-  }, [state, input.ownerKey, input.disabled]);
+  }, [state, input.ownerKey, input.disabled, undoLastDictation]);
 
   const submitAfterDictation = useStableCallback((submit: (text: string) => void) => {
     if (latestRef.current.input.disabled || state.phase === "preparing") return;
@@ -452,8 +506,24 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const start = useStableCallback(async () => {
     if (latestRef.current.input.disabled || (setup.open && setup.downloading)) return;
     if (!grantId) {
-      if (destination.offerFirstRunSetup && latestRef.current.input.offerSetup !== false)
-        await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
+      if (!destination.offerFirstRunSetup || latestRef.current.input.offerSetup === false) return;
+      // With one environment able to transcribe, consent is a single tap instead of a trip to Settings.
+      const eligible = readEnvironments().filter(
+        (environment) =>
+          environment.serverConfig?.environment.capabilities.voiceTranscription === true &&
+          readEnvironmentScope(environment.environmentId, AuthOrchestrationOperateScope),
+      );
+      const only = eligible.length === 1 ? eligible[0] : undefined;
+      if (only) {
+        setSetup({
+          ...INITIAL_SETUP,
+          open: true,
+          step: -1,
+          consent: { environmentId: only.environmentId, label: only.label },
+        });
+        return;
+      }
+      await navigate({ to: "/settings/voice", hash: "voice-transcription-destination" });
       return;
     }
     const request = ++startRequestRef.current;
@@ -502,6 +572,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     setLevel(0);
     await controller.start();
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the recording the inline consent asked for once its controller exists
+  useEffect(() => {
+    if (!startAfterGrantRef.current || !grantId || !prepared) return;
+    startAfterGrantRef.current = false;
+    void start();
+  }, [grantId, prepared, start]);
 
   const downloadSetupModel = useStableCallback(async () => {
     if (!prepared || !currentStatus?.supported || !setupModelId || setup.downloading) return;
@@ -589,7 +666,13 @@ export function useEnvironmentSpeechInput(input: HookInput) {
       download: downloadSetupModel,
       cancelDownload: cancelSetupDownload,
       startRecording: async () => {
+        const consent = setup.consent;
         setSetup((current) => ({ ...current, open: false }));
+        if (consent) {
+          startAfterGrantRef.current = true;
+          chooseAudioDestination({ kind: "environment", environmentId: consent.environmentId });
+          return;
+        }
         await start();
       },
     },
@@ -604,11 +687,14 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     stop: useStableCallback(() => controllerRef.current?.stop() ?? Promise.resolve()),
     cancel: useStableCallback(() => {
       pendingSubmissionRef.current = null;
+      startAfterGrantRef.current = false;
       startRequestRef.current += 1;
       setQueuedStart(null);
       setSetup(INITIAL_SETUP);
       controllerRef.current?.cancel();
     }),
     skipPostProcessing: useStableCallback(() => controllerRef.current?.skipPostProcessing()),
+    /** Restores the draft from before the last dictated text, if nothing changed it since. */
+    undoLastDictation,
   };
 }

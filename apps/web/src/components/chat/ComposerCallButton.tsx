@@ -2,6 +2,7 @@ import { Maximize2Icon, PhoneIcon, PhoneOffIcon, UsersIcon } from "lucide-react"
 import type { PointerEvent, ReactNode } from "react";
 
 import type { VoiceCallPhase } from "~/speech/voiceCall.logic";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
@@ -17,6 +18,8 @@ const STATUS: Record<Exclude<VoiceCallPhase, "off">, string> = {
 export function ComposerCallButton(props: {
   phase: VoiceCallPhase;
   council: boolean;
+  /** Gemini Live is answering. */
+  live: boolean;
   available: boolean;
   onStart(council: boolean): void;
   onEnd(): void;
@@ -27,6 +30,7 @@ export function ComposerCallButton(props: {
   if (props.phase !== "off") {
     return (
       <div className="flex shrink-0 items-center gap-1.5" role="status" aria-live="polite">
+        {props.live ? <Badge variant="info">Gemini Live</Badge> : null}
         <span className="text-sm text-muted-foreground">
           {props.council ? "Team · " : ""}
           {STATUS[props.phase]}

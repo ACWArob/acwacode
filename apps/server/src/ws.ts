@@ -31,6 +31,7 @@ import {
   AcpRegistryOperationError,
   CommandId,
   authScopeResponse,
+  AgentBrowserRequestError,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
@@ -106,6 +107,7 @@ import {
   WsRpcGroup,
 } from "@t3tools/contracts";
 import {
+  FetchHttpClient,
   HttpRouter,
   HttpServerRequest,
   HttpServerRespondable,
@@ -125,6 +127,11 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
+import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
+import * as WebPush from "./notifications/WebPush.ts";
+import { findLoggedRuns } from "./orchestration-v2/UpdateVerdicts.ts";
+import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
+import { classifyTask } from "./textGeneration/taskClassifier.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
@@ -246,7 +253,12 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
+import { readCodexPlanUsage } from "./usage/codexPlanUsage.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
+import * as AgentBrowser from "./agentBrowser/AgentBrowser.ts";
+import * as AgentBrowserBroker from "./agentBrowser/AgentBrowserBroker.ts";
+import * as NoteSheets from "./noteSheets/NoteSheets.ts";
+import * as RemoteUiCommands from "./noteSheets/RemoteUiCommands.ts";
 import * as TriageService from "./triage/TriageService.ts";
 import * as PullRequestService from "./pullRequest/PullRequestService.ts";
 import * as PullRequestReviewGuideService from "./pullRequest/PullRequestReviewGuideService.ts";
@@ -1582,6 +1594,7 @@ export const layerWsRpc = (
       const secretCheck = yield* SecretCheck.SecretCheck;
       const otlpEndpointCheck = yield* OtlpEndpointCheck.OtlpEndpointCheck;
       const textGenerators = yield* TextGenerators.TextGenerators;
+      const webPush = yield* WebPush.WebPush;
       const sourceControlRepositories =
         yield* SourceControlRepositoryService.SourceControlRepositoryService;
       const sourceControlSignIn = yield* SourceControlSignIn.SourceControlSignIn;
@@ -1592,6 +1605,10 @@ export const layerWsRpc = (
       const sessions = yield* SessionStore.SessionStore;
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const triage = yield* TriageService.TriageService;
+      const noteSheets = yield* NoteSheets.NoteSheets;
+      const agentBrowser = yield* AgentBrowser.AgentBrowser;
+      const agentBrowserHosts = yield* AgentBrowserBroker.AgentBrowserBroker;
+      const remoteUiCommands = yield* RemoteUiCommands.RemoteUiCommands;
       const hostResources = yield* HostResources.HostResources;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
@@ -2005,6 +2022,7 @@ export const layerWsRpc = (
                         ThreadMessageIntake.dispatchCommand,
                       ).pipe(
                         Effect.provideService(ProviderRegistry.ProviderRegistry, providerRegistry),
+                        Effect.provide(FetchHttpClient.layer),
                       )
                   ).pipe(Effect.provide(intakeContext)),
                 )
@@ -2027,6 +2045,35 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: (input) => threadManagement.stopWorkflow(input),
+        [ORCHESTRATION_V2_WS_METHODS.classifyTask]: (input) =>
+          classifyTask(input.prompt).pipe(
+            Effect.map((tier) => ({ tier })),
+            Effect.provide(FetchHttpClient.layer),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.findLoggedRuns]: (input) =>
+          findLoggedRuns(input).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.provideService(TextGenerators.TextGenerators, textGenerators),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.planDispatch]: (input) =>
+          requestControllerDispatch(input.prompt, input.targets).pipe(
+            Effect.map((assignments) => ({ assignments })),
+            Effect.provide(FetchHttpClient.layer),
+          ),
+        [ORCHESTRATION_V2_WS_METHODS.startDispatch]: (input) =>
+          // Detached: the lead was told these tasks exist, so a dropped client must not stop them.
+          ControllerDispatch.startDispatch(input).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+            Effect.forkDetach,
+            Effect.flatMap(Fiber.join),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: (input) =>
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
@@ -2178,6 +2225,21 @@ export const layerWsRpc = (
                     })
                     .pipe(
                       Effect.andThen(
+                        input.initialMessage === undefined
+                          ? Effect.succeed(null)
+                          : CouncilMode.toolModelFor(
+                              input.modelSelection,
+                              input.initialMessage.text,
+                              input.initialMessage.attachments,
+                            ).pipe(
+                              Effect.provideService(
+                                ProviderRegistry.ProviderRegistry,
+                                providerRegistry,
+                              ),
+                              Effect.provide(FetchHttpClient.layer),
+                            ),
+                      ),
+                      Effect.flatMap((toolModel) =>
                         ThreadMessageIntake.launchThread({
                           commandId: input.commandId,
                           ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
@@ -2189,7 +2251,7 @@ export const layerWsRpc = (
                           ...(input.generateTitle === undefined
                             ? {}
                             : { generateTitle: input.generateTitle }),
-                          modelSelection: input.modelSelection,
+                          modelSelection: toolModel ?? input.modelSelection,
                           runtimeMode: input.runtimeMode,
                           interactionMode: input.interactionMode,
                           workspaceStrategy: input.workspaceStrategy,
@@ -2702,6 +2764,33 @@ export const layerWsRpc = (
         [WS_METHODS.cabinetIngestProject]: (input) => cabinetIngest.ingestProject(input),
         [WS_METHODS.cabinetUnlinkProject]: (input) => cabinetIngest.unlinkProject(input),
         [WS_METHODS.cabinetSubscribeEvents]: (_input) => cabinet.events,
+        [WS_METHODS.agentBrowserConnect]: (input) => agentBrowserHosts.connect(input.clientId),
+        [WS_METHODS.agentBrowserRespond]: (input) => agentBrowserHosts.respond(input),
+        [WS_METHODS.agentBrowserGetState]: () => agentBrowser.getState,
+        [WS_METHODS.agentBrowserSavePlan]: (input) => agentBrowser.savePlan(input),
+        [WS_METHODS.agentBrowserDeletePlan]: (input) => agentBrowser.deletePlan(input.planId),
+        [WS_METHODS.agentBrowserStartTask]: (input) =>
+          startup.enqueueCommand(agentBrowser.startTask(input)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (cause) =>
+                Effect.fail(new AgentBrowserRequestError({ explanation: cause.message, cause })),
+            }),
+          ),
+        [WS_METHODS.agentBrowserStartPlan]: (input) =>
+          startup.enqueueCommand(agentBrowser.startPlan(input)).pipe(
+            Effect.catchTags({
+              ServerRuntimeStartupError: (cause) =>
+                Effect.fail(new AgentBrowserRequestError({ explanation: cause.message, cause })),
+            }),
+          ),
+        [WS_METHODS.noteSheetsGet]: (input) => noteSheets.get(input),
+        [WS_METHODS.noteSheetsListRecent]: (_input) => noteSheets.listRecent(),
+        [WS_METHODS.noteSheetsSearch]: (input) => noteSheets.search(input),
+        [WS_METHODS.noteSheetsSave]: (input) => noteSheets.save(input),
+        [WS_METHODS.noteSheetsSavePdf]: (input) => noteSheets.savePdf(input),
+        [WS_METHODS.uiSendCommand]: (input) => remoteUiCommands.publish(input),
+        [WS_METHODS.uiSubscribeCommands]: (input) =>
+          Stream.unwrap(remoteUiCommands.subscribe(input)),
         [WS_METHODS.serverGetSettings]: (_input) =>
           Effect.map(serverSettings.getSettings, (settings) =>
             ServerSettings.redactServerSettingsForClient(settings, settingsClient),
@@ -2729,9 +2818,15 @@ export const layerWsRpc = (
           resourceTelemetry.readHistory(input),
         [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
         [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
+        [WS_METHODS.serverGetCodexPlanUsage]: (_input) => readCodexPlanUsage(),
         [WS_METHODS.serverRetryResourceTelemetry]: (_input) => resourceTelemetry.retry,
         [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
         [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
+        [WS_METHODS.serverSummarizeUpdate]: (input) => textGenerators.summarizeUpdate(input),
+        [WS_METHODS.serverGetPushKey]: () =>
+          webPush.publicKey.pipe(Effect.map((publicKey) => ({ publicKey }))),
+        [WS_METHODS.serverSubscribePush]: (input) => webPush.subscribe(currentSessionId, input),
+        [WS_METHODS.serverUnsubscribePush]: (input) => webPush.unsubscribe(input.endpoint),
         [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
         [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
         [WS_METHODS.serverReportClientActivity]: (input, metadata) =>

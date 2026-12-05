@@ -1173,6 +1173,7 @@ function TranscriptionTest(props: {
         environmentId={speech.transcriptionEnvironmentId}
         open={speech.setup.open}
         step={speech.setup.step}
+        consentLabel={speech.setup.consent?.label}
         status={speech.status}
         model={speech.setup.model}
         language={speech.setup.language}
@@ -1564,6 +1565,34 @@ export function VoiceSettingsPanel() {
               checked={settings.speechRemoveFillerWords}
               onCheckedChange={(checked) =>
                 void updateClientSettings({ speechRemoveFillerWords: checked })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("voice-call-engine")}
+          title="Gemini Live calls"
+          description="Calls go speech to speech through Google, which receives your mic audio. First save a key on that Mac: security add-generic-password -s kotrai-gemini -a kotrai -w"
+          control={
+            <Switch
+              aria-label="Gemini Live calls"
+              checked={settings.voiceCallEngine === "gemini-live"}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ voiceCallEngine: checked ? "gemini-live" : "classic" })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("speech-voice-commands")}
+          title="Voice commands"
+          description="Say “send it”, “scratch that”, “next page”, or “give me a hint” on its own to act instead of typing it."
+          control={
+            <Switch
+              aria-label="Voice commands"
+              checked={settings.speechVoiceCommands}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ speechVoiceCommands: checked })
               }
             />
           }

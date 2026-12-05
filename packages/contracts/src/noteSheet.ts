@@ -1,0 +1,192 @@
+import * as Schema from "effect/Schema";
+
+import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+
+/** UTF-8 bytes of the opaque document JSON. */
+export const NOTE_SHEET_DOCUMENT_MAX_BYTES = 8 * 1024 * 1024;
+/** Decoded bytes of an exported PDF. */
+export const NOTE_SHEET_PDF_MAX_BYTES = 40 * 1024 * 1024;
+
+export const NoteSheetGetInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type NoteSheetGetInput = typeof NoteSheetGetInput.Type;
+
+/** A thread with no saved sheet has revision 0 and a null document. */
+export const NoteSheetGetResult = Schema.Struct({
+  document: Schema.NullOr(Schema.String),
+  revision: NonNegativeInt,
+  updatedAt: Schema.NullOr(IsoDateTime),
+});
+export type NoteSheetGetResult = typeof NoteSheetGetResult.Type;
+
+/** Spare room, since clients drop sheets whose thread is gone. */
+export const NOTE_SHEET_RECENT_LIMIT = 30;
+
+export const NoteSheetListRecentInput = Schema.Struct({});
+export type NoteSheetListRecentInput = typeof NoteSheetListRecentInput.Type;
+
+/** Which threads have a saved sheet, newest first. Never carries a document. */
+export const NoteSheetListRecentResult = Schema.Struct({
+  sheets: Schema.Array(Schema.Struct({ threadId: ThreadId, updatedAt: IsoDateTime })),
+});
+export type NoteSheetListRecentResult = typeof NoteSheetListRecentResult.Type;
+
+export const NOTE_SHEET_SEARCH_LIMIT = 40;
+
+export const NoteSheetSearchInput = Schema.Struct({
+  query: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type NoteSheetSearchInput = typeof NoteSheetSearchInput.Type;
+
+/** Pages whose title or typed text holds every word, most recently saved sheets first. */
+export const NoteSheetSearchResult = Schema.Struct({
+  hits: Schema.Array(
+    Schema.Struct({
+      threadId: ThreadId,
+      pageIndex: NonNegativeInt,
+      title: Schema.optionalKey(Schema.String),
+      snippet: Schema.String,
+    }),
+  ),
+  /** More pages matched than were returned. */
+  truncated: Schema.Boolean,
+});
+export type NoteSheetSearchResult = typeof NoteSheetSearchResult.Type;
+
+export class NoteSheetListError extends Schema.TaggedError<NoteSheetListError>()(
+  "NoteSheetListError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Failed to list note sheets.";
+  }
+}
+
+export const NoteSheetSaveInput = Schema.Struct({
+  threadId: ThreadId,
+  /** Opaque JSON owned by the client. */
+  document: Schema.String,
+  /** The revision this edit started from; 0 when no sheet was saved yet. */
+  baseRevision: NonNegativeInt,
+});
+export type NoteSheetSaveInput = typeof NoteSheetSaveInput.Type;
+
+export const NoteSheetSaveResult = Schema.Struct({
+  revision: NonNegativeInt,
+  updatedAt: IsoDateTime,
+});
+export type NoteSheetSaveResult = typeof NoteSheetSaveResult.Type;
+
+export const NoteSheetSavePdfInput = Schema.Struct({
+  threadId: ThreadId,
+  fileName: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
+  pdfBase64: Schema.String,
+});
+export type NoteSheetSavePdfInput = typeof NoteSheetSavePdfInput.Type;
+
+export const NoteSheetSavePdfResult = Schema.Struct({
+  /** Workspace-relative, such as `notes/lecture-3.pdf`. */
+  path: Schema.String,
+});
+export type NoteSheetSavePdfResult = typeof NoteSheetSavePdfResult.Type;
+
+export class NoteSheetConflictError extends Schema.TaggedError<NoteSheetConflictError>()(
+  "NoteSheetConflictError",
+  {
+    threadId: ThreadId,
+    currentRevision: NonNegativeInt,
+  },
+) {
+  override get message(): string {
+    return "The note sheet changed on another device since it was loaded.";
+  }
+}
+
+export class NoteSheetTooLargeError extends Schema.TaggedError<NoteSheetTooLargeError>()(
+  "NoteSheetTooLargeError",
+  {
+    byteLength: NonNegativeInt,
+    limitBytes: NonNegativeInt,
+  },
+) {
+  override get message(): string {
+    return `The note sheet is too large to save (limit ${Math.floor(this.limitBytes / (1024 * 1024))} MiB).`;
+  }
+}
+
+export class NoteSheetInvalidPdfError extends Schema.TaggedError<NoteSheetInvalidPdfError>()(
+  "NoteSheetInvalidPdfError",
+  {},
+) {
+  override get message(): string {
+    return "The exported file is not a PDF.";
+  }
+}
+
+export class NoteSheetPathRefusedError extends Schema.TaggedError<NoteSheetPathRefusedError>()(
+  "NoteSheetPathRefusedError",
+  {
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Note PDFs can only be saved in the project's notes folder.";
+  }
+}
+
+export class NoteSheetWorkspaceNotFoundError extends Schema.TaggedError<NoteSheetWorkspaceNotFoundError>()(
+  "NoteSheetWorkspaceNotFoundError",
+  {
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return "The thread has no project folder to save the PDF into.";
+  }
+}
+
+export class NoteSheetStorageError extends Schema.TaggedError<NoteSheetStorageError>()(
+  "NoteSheetStorageError",
+  {
+    threadId: ThreadId,
+    operation: Schema.Literals(["read", "decode", "write", "resolve-workspace"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Failed to ${this.operation} the note sheet.`;
+  }
+}
+
+/** A view command another device of the same environment should carry out; never stored. */
+export const RemoteUiCommandKind = Schema.Literals([
+  "next-page",
+  "previous-page",
+  "new-page",
+  "undo",
+  "redo",
+  "ask-about-page",
+  "save-pdf",
+  "open-notes",
+  "close-notes",
+  "go-to-page",
+]);
+export type RemoteUiCommandKind = typeof RemoteUiCommandKind.Type;
+
+export const RemoteUiCommand = Schema.Struct({
+  threadId: ThreadId,
+  command: RemoteUiCommandKind,
+  /** The 0-based page "go-to-page" turns to. */
+  pageIndex: Schema.optionalKey(NonNegativeInt),
+  /** The sending client tab, which never receives its own command back. */
+  originClientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  /** Epoch milliseconds on the sender; receivers drop stale commands. */
+  issuedAt: NonNegativeInt,
+});
+export type RemoteUiCommand = typeof RemoteUiCommand.Type;
+
+export const RemoteUiCommandsSubscribeInput = Schema.Struct({
+  clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+});
+export type RemoteUiCommandsSubscribeInput = typeof RemoteUiCommandsSubscribeInput.Type;

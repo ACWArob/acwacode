@@ -10,6 +10,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -69,6 +70,17 @@ const setup = Effect.gen(function* () {
 });
 
 describe("command permissions", () => {
+  it.effect("requires the destination operate grant to subscribe a device to push", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const check = createCommandPermissions(runtime, WS_METHODS.serverSubscribePush);
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      expect(registry.get(check.permissionAtom(env))).toBe(false);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      yield* check.authorize(registry, env);
+    }),
+  );
+
   it.effect("requires the destination read grant to refresh providers", () =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -176,10 +188,12 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    WS_METHODS.serverCheckOtlpEndpoint,
-    WS_METHODS.serverCheckSecretSource,
-    WS_METHODS.cabinetTestConnection,
-  ])("requires the destination settings grant for %s", (method) =>
+    { method: WS_METHODS.serverCheckOtlpEndpoint, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverCheckSecretSource, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.cabinetTestConnection, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.noteSheetsSavePdf, scope: AuthFilesystemWriteScope },
+    { method: WS_METHODS.agentBrowserConnect, scope: AuthPreviewOperateScope },
+  ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
       const check = createCommandPermissions(runtime, method);
@@ -189,8 +203,8 @@ describe("command permissions", () => {
         sessions(env),
         AsyncResult.success({
           ...grant(false),
-          scopes: [AuthSettingsWriteScope],
-          permissions: [AuthSettingsWriteScope],
+          scopes: [scope],
+          permissions: [scope],
         }),
       );
       expect(registry.get(check.permissionAtom(env))).toBe(true);
@@ -209,6 +223,8 @@ describe("command permissions", () => {
     WS_METHODS.cabinetRejectProposal,
     WS_METHODS.cabinetIngestProject,
     WS_METHODS.cabinetUnlinkProject,
+    WS_METHODS.noteSheetsSave,
+    WS_METHODS.uiSendCommand,
   ])("uses the target grant for both availability and execution of %s", (method) =>
     Effect.gen(function* () {
       const registry = yield* setup;

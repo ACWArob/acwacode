@@ -378,7 +378,7 @@ export const T3_CHAT_THEME: ThemeDefinition = {
   sidebarArtwork: true,
 };
 
-const ACWA_THEME: ThemeDefinition = {
+export const ACWA_THEME: ThemeDefinition = {
   id: "acwa",
   label: "kotrai",
   appearance: "light",

@@ -1,4 +1,26 @@
-import type { RestingComposerControlsMeasurement } from "../composerFooterLayout";
+import {
+  resolveRestingComposerControlsNaturalWidth,
+  type RestingComposerControlsMeasurement,
+} from "../composerFooterLayout";
+
+const FOOTER_EXTRAS_SLACK_PX = 1;
+
+/**
+ * Whether the footer extras fit on the controls' row with every control at its natural width.
+ * `rowWidth` is the controls' host width plus the room the extras take while on the row, so it is
+ * the same whichever row the extras sit on; the slack keeps a boundary width from flapping.
+ */
+export function footerExtrasFitOnRow(input: {
+  measurement: RestingComposerControlsMeasurement;
+  extrasWidth: number;
+  rowWidth: number;
+  onRow: boolean;
+}): boolean {
+  return (
+    resolveRestingComposerControlsNaturalWidth(input.measurement) + input.extrasWidth <=
+    input.rowWidth - (input.onRow ? 0 : FOOTER_EXTRAS_SLACK_PX)
+  );
+}
 
 function elementOuterWidth(element: HTMLElement): number {
   const width = element.getBoundingClientRect().width;
@@ -74,29 +96,49 @@ function controlBlockWidths(block: HTMLElement): { natural: number; iconOnly: nu
   return { natural, iconOnly: Math.min(natural, iconOnly) };
 }
 
+/** Controls outside the blocks when there is no model picker: shrinkable ones count at their minimum. */
+function unblockedControlsWidth(controls: HTMLElement, gap: number): number {
+  let width = 0;
+  let count = 0;
+  for (const child of controls.children) {
+    if (!(child instanceof HTMLElement)) continue;
+    if (child.matches("[data-resting-block], [data-resting-controls-overflow]")) continue;
+    const style = getComputedStyle(child);
+    if (style.position === "absolute" || style.display === "none") continue;
+    const minWidth = Number.parseFloat(style.minWidth);
+    width +=
+      style.flexShrink !== "0" && Number.isFinite(minWidth)
+        ? minWidth + elementInlineMarginWidth(child)
+        : elementOuterWidth(child);
+    count += 1;
+  }
+  return width + gap * Math.max(0, count - 1);
+}
+
 /** Measure independently of controls hidden by the previous render. */
 export function measureRestingComposerControls(
   controls: HTMLElement,
-): RestingComposerControlsMeasurement | null {
+): RestingComposerControlsMeasurement {
   const gap = Number.parseFloat(getComputedStyle(controls).columnGap) || 0;
   const picker = controls.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
   const leadingControl =
     picker ?? controls.querySelector<HTMLElement>('[data-chat-provider-unavailable="true"]');
-  if (!leadingControl) return null;
   const separator = controls.querySelector<HTMLElement>("[data-resting-controls-separator]");
   const separatorWidth = separator ? elementOuterWidth(separator) : 0;
   const overflow = controls.querySelector<HTMLElement>("[data-resting-controls-overflow]");
   const separatorAndGapWidth = separatorWidth > 0 ? separatorWidth + gap : 0;
   const blocks = Array.from(controls.querySelectorAll<HTMLElement>("[data-resting-block]"));
   const widths = blocks.map(controlBlockWidths);
+  // Without a picker (messages route by @mention) the note toggle and routing badge lead.
+  const leadingWidth = leadingControl
+    ? elementOuterWidth(leadingControl)
+    : unblockedControlsWidth(controls, gap);
   return {
     gap,
     naturalFixedWidth:
-      (picker ? providerModelPickerNaturalWidth(picker) : elementOuterWidth(leadingControl)) +
-      separatorAndGapWidth,
+      (picker ? providerModelPickerNaturalWidth(picker) : leadingWidth) + separatorAndGapWidth,
     minimumFixedWidth:
-      (picker ? providerModelPickerMinimumWidth(picker) : elementOuterWidth(leadingControl)) +
-      separatorAndGapWidth,
+      (picker ? providerModelPickerMinimumWidth(picker) : leadingWidth) + separatorAndGapWidth,
     blockWidths: widths.map((width) => width.natural),
     iconOnlyBlockWidths: widths.map((width) => width.iconOnly),
     overflowWidth: overflow ? elementOuterWidth(overflow) : 0,

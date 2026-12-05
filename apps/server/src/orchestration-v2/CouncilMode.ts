@@ -6,9 +6,19 @@ import {
   type OrchestrationV2Command,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { isActionRequest } from "@t3tools/shared/actionRequest";
+import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
+import {
+  handoffTask,
+  readHandoffPhrase,
+  splitHandoffHint,
+  withHandoffHint,
+} from "@t3tools/shared/localHandoff";
 import { Effect } from "effect";
 
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { classifyHandoff } from "../textGeneration/handoffClassifier.ts";
+import { localGemmaReady } from "../textGeneration/localGemma.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
 type MessageDispatch = Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>;
@@ -136,6 +146,9 @@ function switchedOpenLast(
   return last !== undefined && isSwitchOpen(last.text);
 }
 
+// Starts the hint the web composer adds to a split message; its agents are already chosen.
+const CONTROLLER_HINT_START = "(kotrai split this message";
+
 /** Only a message the caller typed takes part: not steers, continuations, tasks or group turns. */
 function isPlainSend(command: MessageDispatch): boolean {
   return (
@@ -155,7 +168,85 @@ function isPlainSend(command: MessageDispatch): boolean {
     command.dispatchMode.type !== "steer_active" &&
     command.dispatchMode.type !== "restart_active" &&
     !command.text.trimStart().startsWith("@") &&
-    !command.text.startsWith("↳")
+    !command.text.startsWith("↳") &&
+    !command.text.includes(CONTROLLER_HINT_START)
+  );
+}
+
+// The local chat agent's tool-using model: it works in the thread's folder.
+const LOCAL_AGENT_MODEL = "local-agent";
+
+function localAgent(providers: ReadonlyArray<ServerProvider>): ModelSelection | null {
+  const provider = providers.find(
+    (candidate) =>
+      isReady(candidate) && candidate.models.some((model) => model.slug === LOCAL_AGENT_MODEL),
+  );
+  return provider ? { instanceId: provider.instanceId, model: LOCAL_AGENT_MODEL } : null;
+}
+
+/**
+ * The tool-using model a message should go to instead of `selection`, or null to leave it: the
+ * local agent while LM Studio answers, otherwise Claude Sonnet.
+ */
+export const toolModelFor = Effect.fn("CouncilMode.toolModelFor")(function* (
+  selection: ModelSelection,
+  text: string,
+  attachments: ReadonlyArray<{ readonly type: string }> = [],
+) {
+  if (!isChatOnlyModel(selection.model) || !isActionRequest(text)) return null;
+  const registry = yield* ProviderRegistry.ProviderRegistry;
+  const providers = yield* registry.getProviders;
+  const local = localAgent(providers);
+  // The local agent reads text only, so a picture goes to Sonnet.
+  const hasImage = attachments.some((attachment) => attachment.type === "image");
+  if (!hasImage && local !== null && (yield* localGemmaReady)) return local;
+  const sonnet = seatSelection(providers, { driver: "claudeAgent", model: /sonnet/i }, 100);
+  return sonnet !== null && /sonnet/i.test(sonnet.model) ? sonnet : local;
+});
+
+/** The message rewritten for the local agent, or null when it is not a hand-off. */
+const planHandoff = Effect.fn("CouncilMode.planHandoff")(function* (
+  command: MessageDispatch,
+  providers: ReadonlyArray<ServerProvider>,
+) {
+  const phrase = readHandoffPhrase(command.text);
+  if (phrase.type === "no") return null;
+  const executor = localAgent(providers);
+  if (executor === null) return null;
+  if (phrase.type === "maybe" && !(yield* classifyHandoff(command.text))) return null;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const { projection } = yield* threads.getThreadSnapshotWindow(command.threadId, {
+    rowLimit: 400,
+  });
+  const task = handoffTask({
+    pronoun: phrase.type === "yes" ? phrase.pronoun : "that",
+    rest: phrase.type === "yes" ? phrase.rest : command.text,
+    lastAgentMessage:
+      projection.messages.findLast((message) => message.role === "assistant")?.text ?? null,
+  });
+  return task === null
+    ? null
+    : { ...command, modelSelection: executor, text: withHandoffHint(command.text, task) };
+});
+
+/** The model to return to when the message before this one was handed to the local agent. */
+function modelBeforeHandoff(
+  command: MessageDispatch,
+  projection: {
+    readonly messages: ReadonlyArray<{ readonly role: string; readonly text: string }>;
+    readonly runs: ReadonlyArray<{
+      readonly ordinal: number;
+      readonly modelSelection: ModelSelection;
+    }>;
+  },
+): ModelSelection | null {
+  const last = projection.messages.findLast((message) => message.role === "user");
+  if (command.modelSelection?.model !== LOCAL_AGENT_MODEL || !last) return null;
+  if (!splitHandoffHint(last.text).sent) return null;
+  return (
+    projection.runs
+      .toSorted((left, right) => right.ordinal - left.ordinal)
+      .find((run) => run.modelSelection.model !== LOCAL_AGENT_MODEL)?.modelSelection ?? null
   );
 }
 
@@ -178,6 +269,8 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
 ) {
   if (!isPlainSend(command)) return { type: "pass" } satisfies CouncilPlan;
   const registry = yield* ProviderRegistry.ProviderRegistry;
+  const handoff = yield* planHandoff(command, yield* registry.getProviders);
+  if (handoff !== null) return { type: "reroute", command: handoff } satisfies CouncilPlan;
   if (isSwitchOpen(command.text)) {
     const executor = openExecutor(yield* registry.getProviders);
     if (!executor) return { type: "pass" } satisfies CouncilPlan;
@@ -209,18 +302,31 @@ export const planCouncil = Effect.fn("CouncilMode.planCouncil")(function* (
     rowLimit: 400,
   });
   const providers = yield* registry.getProviders;
-  if (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)) {
-    // Clients without a picker would keep sending to the open model; hand the thread back.
-    const lead = seatSelection(providers, COUNCIL_SEATS[2], 100);
-    if (lead) {
+  // Clients without a picker would keep sending to a one-off model; hand the thread back.
+  const back =
+    modelBeforeHandoff(command, projection) ??
+    (switchedOpenLast(projection.messages) && isOpenModel(command.modelSelection)
+      ? seatSelection(providers, COUNCIL_SEATS[2], 100)
+      : null);
+  const members =
+    back === null && councilActive(projection.messages) ? councilMembers(providers) : [];
+  const council = members.length > 1;
+  if (!council && isActionRequest(command.text)) {
+    const tool = yield* toolModelFor(
+      back ?? command.modelSelection ?? projection.thread.modelSelection,
+      command.text,
+      command.attachments,
+    );
+    if (tool !== null) {
       return {
         type: "reroute",
-        command: { ...command, modelSelection: lead },
+        command: { ...command, modelSelection: tool },
       } satisfies CouncilPlan;
     }
   }
-  if (!councilActive(projection.messages)) return { type: "pass" } satisfies CouncilPlan;
-  const members = councilMembers(providers);
+  if (back !== null) {
+    return { type: "reroute", command: { ...command, modelSelection: back } } satisfies CouncilPlan;
+  }
   const [first, ...rest] = members;
   if (!first || rest.length === 0) return { type: "pass" } satisfies CouncilPlan;
   const {

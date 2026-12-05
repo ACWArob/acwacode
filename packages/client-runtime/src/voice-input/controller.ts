@@ -89,6 +89,11 @@ export type VoiceInputControllerDependencies = {
       ) => Promise<string> | null)
     | undefined;
   readonly onPostProcessingError?: (error: unknown) => void;
+  /**
+   * Sees the raw transcript before cleanup: returns the text to insert, or null when it handled
+   * the transcript itself (a spoken command) and the draft must stay unchanged.
+   */
+  readonly interceptTranscript?: ((transcript: string) => string | null) | undefined;
   readonly readDraft: () => VoiceDraftSnapshot | null;
   readonly commitDraft: (
     text: string,
@@ -555,6 +560,14 @@ export class VoiceInputController {
         return;
       }
       if (!this.isCurrent(operationToken)) return;
+      if (this.dependencies.interceptTranscript && transcript.trim().length > 0) {
+        const intercepted = this.dependencies.interceptTranscript(transcript);
+        if (intercepted === null) {
+          this.setState(IDLE_STATE);
+          return;
+        }
+        transcript = intercepted;
+      }
 
       const postProcessingAbortController = new AbortController();
       const cleanup =

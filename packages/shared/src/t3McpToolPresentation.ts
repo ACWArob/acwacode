@@ -70,6 +70,12 @@ export type T3McpToolSummaryAction =
   | "browser"
   | "html-preview"
   | "html-render"
+  | "note-sheet-add-page"
+  | "note-sheet-read"
+  | "note-sheet-delete-pages"
+  | "note-sheet-go-to-page"
+  | "note-sheet-replace-page"
+  | "note-sheet-make-cheatsheet"
   | "send-to-user";
 
 export interface T3McpToolDefinition {
@@ -148,6 +154,7 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "capabilities",
   ),
   delegate_task: tool(["Delegate", "Delegating", "Delegated", "a child task"], "delegate"),
+  dispatch_tasks: tool(["Split", "Splitting", "Split", "a request among models"], "delegate"),
   task_status: tool(["Get", "Getting", "Got", "delegated task status"], "task-status"),
   task_cancel: tool(
     ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
@@ -190,6 +197,32 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   preview_status: tool(["Get", "Getting", "Got", "preview browser status"], "browser", "browser"),
   preview_open: tool(
     ["Open", "Opening", "Opened", "a page in the preview browser"],
+    "browser",
+    "browser",
+  ),
+  browser_open: tool(["Open", "Opening", "Opened", "a page in your Chrome"], "browser", "browser"),
+  browser_read: tool(["Read", "Reading", "Read", "the Chrome tab"], "browser", "browser"),
+  browser_click: tool(["Click", "Clicking", "Clicked", "in your Chrome"], "browser", "browser"),
+  browser_type: tool(["Type", "Typing", "Typed", "in your Chrome"], "browser", "browser"),
+  browser_select: tool(
+    ["Choose", "Choosing", "Chose", "an option in your Chrome"],
+    "browser",
+    "browser",
+  ),
+  browser_scroll: tool(["Scroll", "Scrolling", "Scrolled", "the Chrome tab"], "browser", "browser"),
+  browser_screenshot: tool(
+    ["Take a screenshot of", "Taking a screenshot of", "Took a screenshot of", "the Chrome tab"],
+    "browser",
+    "browser",
+  ),
+  browser_upload: tool(
+    ["Upload", "Uploading", "Uploaded", "a file in your Chrome"],
+    "browser",
+    "browser",
+  ),
+  browser_wait: tool(["Wait", "Waiting", "Waited", "for the Chrome tab"], "browser", "browser"),
+  browser_done: tool(
+    ["Finish", "Finishing", "Finished", "with the Chrome tab"],
     "browser",
     "browser",
   ),
@@ -364,6 +397,24 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  note_sheet_add_page: tool(["Add", "Adding", "Added", "note sheet pages"], "note-sheet-add-page"),
+  note_sheet_read: tool(["Read", "Reading", "Read", "the note sheet"], "note-sheet-read"),
+  note_sheet_delete_pages: tool(
+    ["Delete", "Deleting", "Deleted", "note sheet pages"],
+    "note-sheet-delete-pages",
+  ),
+  note_sheet_go_to_page: tool(
+    ["Turn", "Turning", "Turned", "the note sheet page"],
+    "note-sheet-go-to-page",
+  ),
+  note_sheet_replace_page: tool(
+    ["Rewrite", "Rewriting", "Rewrote", "a note sheet page"],
+    "note-sheet-replace-page",
+  ),
+  note_sheet_make_cheatsheet: tool(
+    ["Make", "Making", "Made", "a cheat sheet"],
+    "note-sheet-make-cheatsheet",
+  ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };
 

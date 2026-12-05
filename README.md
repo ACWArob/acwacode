@@ -1,10 +1,14 @@
+<p align="center">
+  <img src="./docs/assets/kotrai-logo.svg" width="120" alt="kotrai logo: a sea-green north star surrounded by small stars" />
+</p>
+
 <h1 align="center">kotrai</h1>
 <p align="center"><i>Knights of the Round Table AI</i></p>
 
 <p align="center">One app for all your coding and chat agents: Claude, Codex, Gemini, and open models like DeepSeek, Kimi and Qwen, with channels, a board for your docs, study mode, voice calls, and phone access.</p>
 
 <p align="center">
-  <img src="./docs/screenshots/board.png" width="100%" alt="kotrai board: the #clamp-helper channel as the main card with a note, an agent turn, and a later note in posting order, the README and a decisions note open as Markdown cards beside it, and the composer showing the Note toggle and Replying to the last agent" />
+  <img src="./docs/screenshots/board.png" width="100%" alt="The kotrai board on a demo robotics project: the #force-close channel with a note, a Claude Opus 5.5 reply with code and a table, and a later note, beside README and decisions notes opened as Markdown cards; the sidebar lists channels for three projects and the Codex plan usage" />
 </p>
 
 kotrai runs the agents already on your machine (Claude Code, Codex, Gemini through Antigravity, OpenCode, and other ACP agents) on your own subscriptions. Each project gets `#channels` where you just type: kotrai picks the right agent, or you `@` one, several, or all of them. A board beside the chat holds the project's notes, PDFs, and diffs, and you can reach all of it from your phone or by voice.
@@ -13,15 +17,36 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 ## What kotrai adds
 
-**No `@` needed, and one click to switch.** A message without an `@mention` goes to an agent picked from what it says: code to Codex, research to Gemini, and anything else to the channel's last agent, or Claude Opus in a new channel. Click **Replying to …** next to send to keep a chat on any model you choose, ask **Everyone** (they discuss and Claude sums up), or call the **Team** (each agent weighs in from its role, then Claude writes the next steps with owners and starts them). The **Note** toggle posts a message without running any agent. [Automatic agent routing](./docs/user/kotrai.md#automatic-agent-routing)
+**No `@` needed, and one click to switch.** A message without an `@mention` goes to an agent picked from what it says: code to Codex, research to Gemini, and anything else to the channel's last agent, or Claude Opus in a new channel. Click **Replying to …** next to send to keep a chat on any model you choose, ask **Everyone** (they discuss and Claude sums up), or call the **Team** (Claude splits the task and runs the parts on all the agents at the same time, then merges the results). The **Note** toggle posts a message without running any agent. [Automatic agent routing](./docs/user/kotrai.md#automatic-agent-routing)
+
+<p align="center">
+  <img src="./docs/screenshots/model-picker.png" width="80%" alt="The Replying to menu open over the composer, offering Auto, Everyone, Team, and individual Claude, Codex, and Gemini models" />
+</p>
 
 **Full force, with skills.** Claude Opus leads and hands research, code, and review to other agents in parallel through the `delegate_task` tool. A short "Full force" section in `~/.claude/CLAUDE.md` sets the rules: which plan carries most of the work, paid plans before open models, at most three helpers at once, and a task that hits a usage limit goes to another agent. Agents also get coding skills (systematic debugging, test-first coding, code review, checking work before calling it done), and the lead names the right one for each job. [Full force](./docs/user/kotrai.md#full-force)
 
 **Several agents, one message.** `@claude @codex review this` or `@all` sends to each agent in turn as one message, and later agents see the earlier answers.
 
+**Updates.** Every result and question from your agents in one feed, most urgent first. Press **Focus** to take them one at a time, full screen: **Seen**, **Reply**, or carry on, by swipe or arrow key.
+
+<p align="center">
+  <img src="./docs/screenshots/updates.png" width="49%" alt="The Updates feed with one chat under Needs you, asking which dark background a site should use, above a list of finished results" />
+  <img src="./docs/screenshots/focus.png" width="49%" alt="Focus mode showing that question full screen, with Seen, Reply, and Continue along the bottom and their arrow keys" />
+</p>
+
 **Voice calls.** On a phone, the browser version opens straight into a full-screen call screen; on the desktop, the phone button in the composer starts a hands-free call: talk, then pause or tap **Done talking**, and the agent answers out loud. The people button starts a **council call** where every agent answers in its own voice. The call screen shows agent bubbles that light up as each one speaks, a live "What they're doing" feed, and a chat picker that searches every project. [Voice calls](./docs/user/voice-input.md#voice-calls)
 
 **Phone access.** Pair the official T3 Code app, or add the browser version to your home screen, over Tailscale. The browser version has routing and voice calls, and its HTTPS route lets the phone use the microphone. [Phone access](./docs/user/kotrai.md#phone-access)
+
+<p align="center">
+  <img src="./docs/screenshots/phone.png" width="80%" alt="Three phone screens: a chat with the bottom bar for Chats, Projects, Tasks, and Settings; the Updates feed; and a Focus card with large Seen, Reply, and Continue buttons" />
+</p>
+
+**Chrome extension.** Chat with any kotrai agent from Chrome's side panel, or hand it a task that it works through in its own window of your Chrome, with your sign-ins. [Chrome extension](./apps/extension/README.md)
+
+<p align="center">
+  <img src="./docs/screenshots/extension.png" width="70%" alt="The kotrai Chrome side panel twice, with Chat, Tasks, and Plan tabs: the list of recent chats across projects, and the force-close chat with its steps, code, and table above the model picker and the This page button" />
+</p>
 
 **Open models.** Add OpenCode from the ACP Registry with an OpenRouter key to use DeepSeek, Kimi, Qwen, GLM, MiniMax, and more. [Open models through OpenCode](./docs/user/kotrai.md#open-models-through-opencode)
 
@@ -31,7 +56,24 @@ kotrai runs the agents already on your machine (Claude Code, Codex, Gemini throu
 
 **Bring your history.** Turn Claude, ChatGPT, and Gemini exports into Markdown folders you can open as a project. [Import chat history](./docs/user/kotrai.md#import-chat-history)
 
-**Study mode.** Agents can draw multiple-choice quizzes and flashcards right in the thread ("make 10 MCQs from this PDF").
+**Study mode.** Say "start study mode" and the screen splits: the chat on the left, a handwriting note sheet on the right, made for an iPad and Apple Pencil. [Study mode](./docs/user/kotrai.md#study-mode)
+
+- **Write:** pressure-sensitive pen, highlighter, eraser, a line tool that snaps to the grid, shapes that straighten when you hold, a lasso to move or resize anything, typed text boxes and images, on lined, grid, dot, Cornell or blank pages.
+- **Ask:** the page you are on goes with your message, so "check my work" needs no extra taps. Lasso one step and ask about just that.
+- **Agents write back:** "work it out", "give me an example" or "give me a worksheet on recurrences" puts a page on your sheet with numbered steps, typeset math, tables and simple diagrams, or exam-style problems with room to answer by hand, which the agent then grades.
+- **PDFs:** open slides or a problem set and write on top of each page; save your notes as a PDF into the project.
+- **Everywhere:** sheets sync between iPad, Mac and phone through your own kotrai server.
+- **Skills:** `teach-me` teaches a long PDF one chunk at a time, `worksheet` makes practice sets, `mock-exam` imitates a real exam; quizzes and flashcards still run in the thread.
+
+<p align="center">
+  <img src="./docs/screenshots/study.png" width="100%" alt="Study mode: a chat about a recurrence on the left and, on the right, page 1 of 2 of a grid-paper note sheet with typeset steps and a table written by the agent, the answer circled in red pen, and Hint, Check, and Solution buttons" />
+</p>
+
+**Voice.** Hold Option+D to dictate, with your chat's own terms fed to the transcriber running on your Mac. Whole-phrase commands work hands-free: "next page", "hint", "work it out", "send". [Voice input](./docs/user/voice-input.md)
+
+**Free local models.** Two models on your Mac through LM Studio: a fast one (Gemma 4, reads screenshots) and a deep one (Qwen 3.8 27B, for harder private work). Agents hand them reading and summarizing jobs and check the answers. [Local models](./docs/user/kotrai.md#local-models)
+
+**Long chats and retry.** Past about 300k tokens a notice offers a summary and a fresh chat, and a run that fails on a rejected model offers **Retry with …** on the last agent that worked. [Long chats](./docs/user/kotrai.md#long-chats)
 
 **Scheduled tasks.** Run a prompt on a schedule from **Settings → Scheduled tasks**, or ask an agent to set one up. [Scheduled tasks](./docs/user/kotrai.md#scheduled-tasks)
 
@@ -79,8 +121,7 @@ kotrai keeps everything nabilcode built on top of T3 Code:
 - **Settle what's done.** A finished channel shows a one-click **Settle**, and **Un-settle** brings it back. Auto-settle is off by default. When you turn it on, it never hides a channel with a result you haven't read.
 
 <p align="center">
-  <img src="./docs/screenshots/mention.png" width="49%" alt="The @ menu in the composer listing @codex, @claude, and @replay-dev, then individual models from each provider" />
-  <img src="./docs/screenshots/effort.png" width="49%" alt="A message addressed to Claude Opus 5.5 with its reasoning menu open: Low, Medium, High, Extra High, Max, and Standard or Fast" />
+  <img src="./docs/screenshots/mention.png" width="80%" alt="The @ menu open in a channel, listing @claude, @codex, and @gemini, then individual models from Claude, Codex, and Antigravity" />
 </p>
 
 ### The board
@@ -102,7 +143,7 @@ kotrai keeps everything nabilcode built on top of T3 Code:
 - **Memory proposals.** When an agent wants Cabinet to remember something, it proposes it instead of writing it. Approve, edit, or reject proposals in the dock under the board. Badges show which channels and projects have proposals waiting.
 
 <p align="center">
-  <img src="./docs/screenshots/cabinet-settings.png" width="80%" alt="Settings, Cabinet panel showing a connected Cabinet, agent tools active, the base URL, harness and agent tokens, MCP transport, and Test connection" />
+  <img src="./docs/screenshots/cabinet-settings.png" width="80%" alt="Settings, Cabinet panel showing a connected Cabinet with agent tools active, the base URL, both tokens stored, HTTP MCP transport, and Test connection" />
 </p>
 
 ### Agents and usage
@@ -110,11 +151,13 @@ kotrai keeps everything nabilcode built on top of T3 Code:
 - **Your subscriptions.** kotrai drives the agents you are already signed in to. It does not resell tokens.
 - **Limits at a glance.** **Usage → Plan left** shows session and weekly quota, with reset times, for Codex, Claude, and Antigravity. Antigravity's limits come from the `agy` CLI's own sign-in in your system keychain, so macOS asks for permission the first time.
 - **Antigravity subagents.** Antigravity's subagent activity streams into the channel, nested under the step that started it.
+- **Spare resets.** **Settings → Usage** shows the Codex and Claude limits, says whether agents may use Codex, and keeps your banked ChatGPT resets with their expiry times. [Plan usage and spare resets](./docs/user/usage.md#plan-usage-and-spare-resets)
 - **Bring your history.** The Welcome page imports Claude Code and Codex history, and Antigravity conversations started in Zed. Imported Antigravity threads continue with their full context.
 - **Private by default.** Usage telemetry is off unless you set `T3CODE_TELEMETRY_ENABLED=true`.
 
 <p align="center">
-  <img src="./docs/screenshots/usage.png" width="80%" alt="Usage, Limits tab with session and weekly quota bars and reset times for Codex and Claude" />
+  <img src="./docs/screenshots/usage.png" width="49%" alt="Usage, Plan left tab with session and weekly quota bars and reset times for Claude Code, Codex, and Gemini, and spare reset counts for Claude Code and Codex" />
+  <img src="./docs/screenshots/spare-resets.png" width="49%" alt="Settings, Usage panel with Codex and Claude limits, an OK badge for agents using Codex, and the Spare ChatGPT resets list" />
 </p>
 
 ## Develop

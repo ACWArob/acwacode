@@ -3,6 +3,7 @@ import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./gi
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -18,7 +19,15 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.providerAuthRemoveMethod]: AuthProvidersManageScope,
+  // Splitting a message for several agents is part of sending it.
+  [ORCHESTRATION_V2_WS_METHODS.classifyTask]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.planDispatch]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.startDispatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.previewClose]: AuthPreviewOperateScope,
+  // A subscribed device is told about every thread, so only those who can act on them.
+  [WS_METHODS.serverGetPushKey]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverSubscribePush]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverUnsubscribePush]: AuthOrchestrationOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
@@ -40,6 +49,21 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Writes Cabinet as the harness and the project's Cabinet link, which operating the project covers.
   [WS_METHODS.cabinetIngestProject]: AuthOrchestrationOperateScope,
   [WS_METHODS.cabinetUnlinkProject]: AuthOrchestrationOperateScope,
+  // Registering as the browser host receives every agent's browser call.
+  [WS_METHODS.agentBrowserConnect]: AuthPreviewOperateScope,
+  [WS_METHODS.agentBrowserRespond]: AuthPreviewOperateScope,
+  [WS_METHODS.agentBrowserGetState]: AuthOrchestrationReadScope,
+  // Plans and tasks start agents, as sending a message does.
+  [WS_METHODS.agentBrowserSavePlan]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserDeletePlan]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserStartTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.agentBrowserStartPlan]: AuthOrchestrationOperateScope,
+  // A note sheet belongs to its thread, so editing one is operating the thread.
+  [WS_METHODS.noteSheetsSave]: AuthOrchestrationOperateScope,
+  // Writes a file into the thread's project folder, as saving a file in the editor does.
+  [WS_METHODS.noteSheetsSavePdf]: AuthFilesystemWriteScope,
+  // Turns pages or opens notes on the thread's other devices, as operating it there would.
+  [WS_METHODS.uiSendCommand]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsUpdate]: AuthSourceControlWriteScope,

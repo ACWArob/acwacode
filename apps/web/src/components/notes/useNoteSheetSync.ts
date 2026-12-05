@@ -1,0 +1,359 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import type * as Cause from "effect/Cause";
+import type { AtomRegistry } from "effect/reactivity";
+import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
+
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { registerNoteSheetAgentReload } from "./noteSheetAgentPages";
+import {
+  noteSheetGet,
+  noteSheetRecent,
+  noteSheetSave,
+  noteSheetSavePdf,
+} from "../../state/noteSheets";
+import {
+  bytesToBase64,
+  initialSyncState,
+  landOnServerPage,
+  type NoteSheetSyncState,
+  onLocalEdit,
+  onSaveConflict,
+  onSaveOk,
+  onServerLoaded,
+  parseSyncMeta,
+  shouldPush,
+} from "./noteSheetSync.logic";
+
+export type NoteSheetSyncStatus = "local-only" | "syncing" | "synced" | "offline" | "no-permission";
+
+const QUIET = { reportFailure: false, reportDefect: false } as const;
+
+const metaKey = (threadKey: string) => `kotrai:note-sheet-sync:v1:${threadKey}`;
+
+function readMeta(threadKey: string) {
+  try {
+    return parseSyncMeta(window.localStorage.getItem(metaKey(threadKey)));
+  } catch {
+    return null;
+  }
+}
+
+function writeMeta(threadKey: string, state: NoteSheetSyncState): void {
+  try {
+    window.localStorage.setItem(
+      metaKey(threadKey),
+      JSON.stringify({ baseRevision: state.baseRevision, dirty: state.localDirty }),
+    );
+  } catch {
+    // Storage full or blocked: sync still works for this session.
+  }
+}
+
+type Failure = "conflict" | "offline" | "denied" | "failed";
+
+function classifyFailure(cause: unknown): Failure {
+  const tag =
+    cause !== null && typeof cause === "object" && "_tag" in cause ? cause._tag : undefined;
+  if (tag === "NoteSheetConflictError") return "conflict";
+  if (tag === "EnvironmentRpcUnavailableError") return "offline";
+  if (tag === "EnvironmentAuthorizationError") return "denied";
+  return "failed";
+}
+
+const conflictRevision = (cause: unknown): number =>
+  cause !== null &&
+  typeof cause === "object" &&
+  "currentRevision" in cause &&
+  typeof cause.currentRevision === "number"
+    ? cause.currentRevision
+    : -1;
+
+/** One thread's sync loop, outside React so its steps can call each other. */
+function createSyncEngine(config: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly threadRef: ScopedThreadRef;
+  readonly threadKey: string;
+  readonly initialDoc: string | null;
+  readonly onRemoteDocument: (document: string) => void;
+  readonly onStatus: (status: NoteSheetSyncStatus) => void;
+  readonly takePendingDocument: () => string | null | undefined;
+  /** The first request for the server copy has finished, whether or not it worked. */
+  readonly onFirstLoad: () => void;
+}) {
+  const { environmentId, threadId } = config.threadRef;
+  let state: NoteSheetSyncState = initialSyncState(config.initialDoc, readMeta(config.threadKey));
+  let disposed = false;
+  let loaded = false;
+  let inFlight = false;
+  let reloadQueued = false;
+  // The revision an agent's pages were saved at; the first load that reaches it opens on them.
+  let agentRevision: number | null = null;
+  let lastPushAt: number | null = null;
+  let timer: number | null = null;
+  let trouble: Failure | null = null;
+
+  const report = () => {
+    if (disposed) return;
+    if (trouble === "offline") config.onStatus("offline");
+    else if (trouble === "denied") config.onStatus("no-permission");
+    else if (trouble !== null) config.onStatus("local-only");
+    else config.onStatus(inFlight || !loaded || state.localDirty ? "syncing" : "synced");
+  };
+
+  const commit = (next: NoteSheetSyncState) => {
+    state = next;
+    writeMeta(config.threadKey, next);
+  };
+
+  const clearTimer = () => {
+    if (timer === null) return;
+    window.clearTimeout(timer);
+    timer = null;
+  };
+
+  /** Records a failed request; returns the error when it was a save conflict, otherwise null. */
+  const failed = (result: { readonly cause: Cause.Cause<unknown> }): unknown => {
+    const cause = squashAtomCommandFailure(result);
+    const failure = classifyFailure(cause);
+    if (failure !== "conflict") trouble = failure;
+    report();
+    return failure === "conflict" ? cause : null;
+  };
+
+  /** Takes an edit the sheet has not handed over yet, so a load merges it instead of losing it. */
+  const takePending = () => {
+    const pending = config.takePendingDocument();
+    if (pending === undefined) return;
+    const next = onLocalEdit(state, pending);
+    if (next !== state) commit(next);
+  };
+
+  async function reload(): Promise<void> {
+    if (disposed) return;
+    takePending();
+    if (inFlight) {
+      reloadQueued = true;
+      return;
+    }
+    inFlight = true;
+    reloadQueued = false;
+    report();
+    const result = await runAtomCommand(
+      config.registry,
+      noteSheetGet,
+      { environmentId, input: { threadId } },
+      QUIET,
+    );
+    inFlight = false;
+    if (disposed) return;
+    if (result._tag === "Failure") {
+      if (isAtomCommandInterrupted(result)) report();
+      else {
+        failed(result);
+        config.onFirstLoad();
+      }
+      return;
+    }
+    // Ink drawn while the load was in flight joins the merge too.
+    takePending();
+    const loadedOutcome = onServerLoaded(state, result.value);
+    const reachedAgentPages = agentRevision !== null && result.value.revision >= agentRevision;
+    if (reachedAgentPages) agentRevision = null;
+    const outcome = reachedAgentPages ? landOnServerPage(loadedOutcome) : loadedOutcome;
+    commit(outcome.state);
+    loaded = true;
+    trouble = null;
+    if (outcome.decision.kind !== "keep") config.onRemoteDocument(outcome.decision.document);
+    config.onFirstLoad();
+    push(false);
+  }
+
+  function push(flush: boolean): void {
+    if (!loaded || inFlight) return report();
+    const decision = shouldPush(state, Date.now(), lastPushAt, flush);
+    if (decision.kind === "idle") return report();
+    if (decision.kind === "wait") {
+      timer ??= window.setTimeout(() => {
+        timer = null;
+        push(false);
+      }, decision.ms);
+      return report();
+    }
+    clearTimer();
+    void send();
+  }
+
+  async function send(): Promise<void> {
+    const pushed = state.localDoc;
+    if (pushed === null) return;
+    inFlight = true;
+    lastPushAt = Date.now();
+    report();
+    const result = await runAtomCommand(
+      config.registry,
+      noteSheetSave,
+      { environmentId, input: { threadId, document: pushed, baseRevision: state.baseRevision } },
+      QUIET,
+    );
+    inFlight = false;
+    if (result._tag === "Success") {
+      // A sheet's first save is what puts it in the side panel's recent notes.
+      if (state.baseRevision === 0) {
+        config.registry.refresh(noteSheetRecent({ environmentId, input: {} }));
+      }
+      // Recorded even after dispose, so the stored dirty flag matches what the server has.
+      commit(onSaveOk(state, { revision: result.value.revision, pushed }));
+      trouble = null;
+      if (disposed) return;
+      if (reloadQueued) return void reload();
+      return push(false);
+    }
+    if (disposed) return;
+    if (isAtomCommandInterrupted(result)) return report();
+    const conflict = failed(result);
+    if (conflict === null) return;
+    const next = onSaveConflict(state, conflictRevision(conflict));
+    commit(next.state);
+    if (next.reload) void reload();
+  }
+
+  return {
+    reload: () => void reload(),
+    reloadForAgentPages: (revision: number) => {
+      agentRevision = Math.max(agentRevision ?? revision, revision);
+      void reload();
+    },
+    edit: (document: string | null) => {
+      const next = onLocalEdit(state, document);
+      if (next === state) return;
+      commit(next);
+      push(false);
+    },
+    flush: () => {
+      takePending();
+      push(true);
+    },
+    dispose: () => {
+      takePending();
+      push(true);
+      clearTimer();
+      disposed = true;
+    },
+  };
+}
+
+type SyncEngine = ReturnType<typeof createSyncEngine>;
+
+/**
+ * Keeps one thread's note sheet in step with the server. localStorage stays the source of truth:
+ * without permission or a connection this does nothing and the sheet stays local.
+ */
+export function useNoteSheetSync(options: {
+  readonly threadRef: ScopedThreadRef;
+  readonly threadKey: string;
+  /** The current sheet as `serializeSheet` writes it; null when it is too large to store. */
+  readonly serialized: string | null;
+  /** The server or a merge produced a new working copy; replace the sheet with `parseSheet(document)`. */
+  readonly onRemoteDocument: (document: string) => void;
+  /** Writes and returns a local save that is still deferred; undefined when none is. */
+  readonly takePendingDocument: () => string | null | undefined;
+}): {
+  readonly status: NoteSheetSyncStatus;
+  readonly loadSettled: boolean;
+  readonly reload: () => void;
+} {
+  const { threadKey, serialized } = options;
+  const { environmentId, threadId } = options.threadRef;
+  const registry = useContext(RegistryContext);
+  const canSync = useAtomValue(noteSheetSave.permissionAtom(environmentId));
+  const [status, setStatus] = useState<NoteSheetSyncStatus>("syncing");
+  const [firstLoadDone, setFirstLoadDone] = useState(false);
+  const engineRef = useRef<SyncEngine | null>(null);
+  const onRemoteDocument = useEffectEvent((document: string) => options.onRemoteDocument(document));
+  const currentDocument = useEffectEvent(() => serialized);
+  const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the server sync loop for this thread, and flushes on hide and reloads on return so other devices' ink shows up
+  useEffect(() => {
+    if (!canSync) return;
+    const engine = createSyncEngine({
+      registry,
+      threadRef: { environmentId, threadId },
+      threadKey,
+      initialDoc: currentDocument(),
+      onRemoteDocument,
+      onStatus: setStatus,
+      onFirstLoad: () => setFirstLoadDone(true),
+      takePendingDocument,
+    });
+    engineRef.current = engine;
+    engine.reload();
+    const unregisterAgentReload = registerNoteSheetAgentReload(
+      threadKey,
+      engine.reloadForAgentPages,
+    );
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") engine.flush();
+      else engine.reload();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", engine.flush);
+    window.addEventListener("online", engine.reload);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", engine.flush);
+      window.removeEventListener("online", engine.reload);
+      unregisterAgentReload();
+      engineRef.current = null;
+      engine.dispose();
+    };
+  }, [canSync, registry, environmentId, threadId, threadKey]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- local edits go to the server, an external system, on a throttle
+  useEffect(() => {
+    engineRef.current?.edit(serialized);
+  }, [serialized]);
+
+  return {
+    status: canSync ? status : "no-permission",
+    loadSettled: !canSync || firstLoadDone,
+    reload: () => engineRef.current?.reload(),
+  };
+}
+
+export type SaveNoteSheetPdfResult =
+  | { readonly saved: true; readonly path: string }
+  | { readonly saved: false; readonly message: string };
+
+/** Writes the PDF to `notes/` in the thread's project folder. Gate it on `noteSheetSavePdf.permissionAtom`. */
+export async function saveNoteSheetPdfToProject(input: {
+  readonly threadRef: ScopedThreadRef;
+  readonly fileName: string;
+  readonly bytes: Uint8Array;
+}): Promise<SaveNoteSheetPdfResult> {
+  const result = await runAtomCommand(
+    appAtomRegistry,
+    noteSheetSavePdf,
+    {
+      environmentId: input.threadRef.environmentId,
+      input: {
+        threadId: input.threadRef.threadId,
+        fileName: input.fileName,
+        pdfBase64: bytesToBase64(input.bytes),
+      },
+    },
+    QUIET,
+  );
+  if (result._tag === "Success") return { saved: true, path: result.value.path };
+  const cause = squashAtomCommandFailure(result);
+  return {
+    saved: false,
+    message: cause instanceof Error ? cause.message : "Couldn't save the PDF to the project.",
+  };
+}

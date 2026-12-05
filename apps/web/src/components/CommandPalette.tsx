@@ -63,16 +63,20 @@ import {
   ChevronRightIcon,
   CirclePlayIcon,
   CornerLeftUpIcon,
+  ExpandIcon,
   FileSearchIcon,
   FileTextIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  InboxIcon,
   LayoutGridIcon,
+  MaximizeIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PenLineIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
@@ -84,6 +88,7 @@ import {
   UserPlusIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
+import { openNoteSheet } from "./chat/ComposerNotesButton";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
@@ -115,6 +120,9 @@ import {
 } from "./promptLinks/copyPromptLink";
 import { useClientSettings } from "../hooks/useSettings";
 import { useFollowFinishedTasks } from "../cabinet/dashboard/followFinishedTasks";
+import { toggleStudyFocusMode, useStudyFocusModeEnabled } from "../studyFocusMode";
+import { STUDY_FOCUS_MODE_MIN_WIDTH_PX } from "../studyFocusMode.logic";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -475,6 +483,8 @@ function OpenCommandPaletteDialog(props: {
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
   const [followFinishedTasks, setFollowFinishedTasks] = useFollowFinishedTasks();
+  const studyFocusModeEnabled = useStudyFocusModeEnabled();
+  const studyFocusModeAvailable = useMediaQuery({ min: STUDY_FOCUS_MODE_MIN_WIDTH_PX });
   const { openChildSearch, setOpen } = props;
   // Keyed by palette session: the intent and restored search only seed this
   // mount, and closing must not change what the closing palette shows.
@@ -1573,6 +1583,20 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (activeThread !== null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-note-sheet",
+      searchTerms: ["study mode", "notes", "note sheet", "draw", "handwriting", "pencil"],
+      title: "Start study mode (note sheet)",
+      icon: <PenLineIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openNoteSheet(threadRef);
+      },
+    });
+  }
+
   if (activeThread !== null && canShareActiveThreadWithGuest) {
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
     actionItems.push({
@@ -1815,6 +1839,30 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push({
     kind: "action",
+    value: "action:updates",
+    title: "Open updates",
+    icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "view.openUpdates",
+    searchTerms: ["updates", "unread", "inbox"],
+    run: async () => {
+      await navigate({ to: "/updates" });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
+    value: "action:updates-focus",
+    title: "Updates in focus mode",
+    icon: <MaximizeIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "updates.focus",
+    searchTerms: ["updates", "focus", "full screen", "triage"],
+    run: async () => {
+      await navigate({ to: "/updates", search: { focus: true } });
+    },
+  });
+
+  actionItems.push({
+    kind: "action",
     value: "action:dashboard",
     searchTerms: ["dashboard", "projects", "overview", "all projects", "status", "home"],
     title: "Open dashboard",
@@ -1835,6 +1883,29 @@ function OpenCommandPaletteDialog(props: {
       setFollowFinishedTasks(!followFinishedTasks);
     },
   });
+
+  if (studyFocusModeAvailable) {
+    actionItems.push({
+      kind: "action",
+      value: "action:focus-mode",
+      searchTerms: [
+        "focus",
+        "study",
+        "distraction",
+        "hide sidebar",
+        "full screen",
+        "chrome",
+        "zen",
+      ],
+      title: "Toggle focus mode",
+      description: studyFocusModeEnabled ? "On. Select to turn off" : "Off. Select to turn on",
+      icon: <ExpandIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "focusMode.toggle",
+      run: async () => {
+        toggleStudyFocusMode();
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

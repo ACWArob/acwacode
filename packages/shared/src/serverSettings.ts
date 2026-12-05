@@ -381,6 +381,25 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
+function editSpareResets(
+  resets: ServerSettings["spareResets"],
+  change: ServerSettingsPatch["editSpareReset"],
+  removedId: string | undefined,
+): ServerSettings["spareResets"] {
+  const kept = resets.filter((reset) => reset.id !== removedId);
+  if (!change) return kept;
+  const previous = kept.find((reset) => reset.id === change.id);
+  const expiresAt = change.expiresAt === undefined ? previous?.expiresAt : change.expiresAt;
+  const edited = {
+    id: change.id,
+    label: change.label ?? previous?.label ?? "",
+    ...(expiresAt ? { expiresAt } : {}),
+  };
+  return previous
+    ? kept.map((reset) => (reset.id === change.id ? edited : reset))
+    : [...kept, edited];
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -392,6 +411,8 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    editSpareReset,
+    removeSpareReset,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -502,6 +523,7 @@ export function applyServerSettingsPatch(
   const next = deepMerge(current, patchForMerge);
   const nextWithReplacementsBase = {
     ...next,
+    spareResets: editSpareResets(current.spareResets, editSpareReset, removeSpareReset),
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined

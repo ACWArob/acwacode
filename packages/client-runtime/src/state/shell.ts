@@ -1,3 +1,4 @@
+import * as DateTime from "effect/DateTime";
 import {
   ORCHESTRATION_V2_WS_METHODS,
   type EnvironmentId,
@@ -58,6 +59,11 @@ export interface EnvironmentShellState {
   readonly generation: number;
   /** Sequences of the thread removals applied since the latest authoritative snapshot. */
   readonly removedAt: ReadonlyMap<ThreadId, number>;
+  readonly autoArchives?: ReadonlyArray<{
+    readonly threadId: ThreadId;
+    readonly sequence: number;
+    readonly archivedAt: number;
+  }>;
 }
 
 const EMPTY_REMOVALS: ReadonlyMap<ThreadId, number> = new Map();
@@ -321,12 +327,20 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
       if (deltas.length > 0 && Option.isSome(next.snapshot)) {
         let sequence = next.snapshot.value.snapshotSequence;
         let removedAt: Map<ThreadId, number> | undefined;
+        const autoArchives = [...(next.autoArchives ?? [])];
         for (const delta of deltas) {
           if (delta.sequence <= sequence) continue;
           switch (delta.kind) {
             case "thread.removed":
               removedAt ??= new Map(next.removedAt);
               removedAt.set(delta.threadId, delta.sequence);
+              if (delta.autoArchivedAt !== undefined) {
+                autoArchives.push({
+                  threadId: delta.threadId,
+                  sequence: delta.sequence,
+                  archivedAt: DateTime.toEpochMillis(delta.autoArchivedAt),
+                });
+              }
               break;
             case "thread.updated":
             case "project.updated":
@@ -340,6 +354,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         next = {
           ...next,
           removedAt: removedAt ?? next.removedAt,
+          autoArchives: autoArchives.slice(-32),
           snapshot: Option.some(applyShellStreamEvents(next.snapshot.value, deltas)),
           status: waiting ? "synchronizing" : "live",
           error: Option.none(),
