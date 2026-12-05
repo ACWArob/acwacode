@@ -7,9 +7,6 @@ import {
 } from "@t3tools/client-runtime/authorization";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import {
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthPreviewOperateScope,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   ORCHESTRATION_PROTOCOL_VERSION,
   WsRpcGroup,
@@ -21,6 +18,8 @@ import { RpcClient, RpcSerialization } from "effect/rpc";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import { Socket } from "effect/socket";
+
+import { PAIRING_SCOPES } from "./pairingScopes.ts";
 
 export interface Pairing {
   readonly httpBaseUrl: string;
@@ -57,11 +56,7 @@ export const pair = async (link: string) => {
         httpBaseUrl: target.httpBaseUrl,
         credential: target.credential,
         // Only what the panel and the host use, not everything a pairing link could grant.
-        scopes: [
-          AuthOrchestrationReadScope,
-          AuthOrchestrationOperateScope,
-          AuthPreviewOperateScope,
-        ],
+        scopes: PAIRING_SCOPES,
         clientMetadata: { label: "kotrai Chrome extension", deviceType: "desktop" },
       });
       yield* Effect.promise(() =>

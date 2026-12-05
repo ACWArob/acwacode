@@ -30,18 +30,28 @@ Chrome, with your sign-ins, through its `browser_*` tools.
 
 ## Install and pair
 
-1. Update and restart kotrai, then build the extension from the repo: `vp i`, then
-   `vp run --filter @t3tools/extension build`. The build is in `apps/extension/dist`; you can copy
-   it somewhere stable, such as `~/kotrai-extension`.
-2. In Chrome open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and
-   pick that folder. On a Mac, press **⌘⇧G** in the picker and type `~/kotrai-extension`.
-3. In kotrai create a pairing link (**Settings → Connections**, or
-   `node apps/server/src/bin.ts pair` on the server's machine). On the same Mac, use the
-   `http://localhost:3773/...` link; LAN and Tailscale addresses work too.
-4. Click the kotrai toolbar icon, paste the link and press **Pair**.
+On a Mac, with kotrai updated and running, run this in the repo (after `vp i`):
 
-After pulling changes, build again (and copy it again, if you load a copy), then press reload on
-`chrome://extensions`. A pairing lasts 30 days.
+```sh
+vp run extension:setup
+```
+
+It builds the extension, puts it in `~/kotrai-extension`, copies a one-time `localhost` pairing link
+to the clipboard and opens `chrome://extensions`. Then:
+
+1. Turn on **Developer mode**.
+2. Click **Load unpacked**, press **⌘⇧G**, type `~/kotrai-extension` and press **Select**.
+3. Click the kotrai toolbar icon, paste the link (**⌘V**) and press **Pair**. The link lasts 15
+   minutes.
+
+After pulling changes, run it again and press reload on `chrome://extensions`. It makes no new link
+for a folder it is updating while kotrai still lists a pairing for the extension. A pairing lasts 30 days; if the panel asks you
+to pair anyway, such as after **Unpair**, run `vp run extension:setup --repair`.
+
+To do it by hand, such as on another system: build with
+`vp run --filter @t3tools/extension build`, load `apps/extension/dist` unpacked, and paste a link
+from **Settings → Connections** or `node apps/server/src/bin.ts pair`. LAN and Tailscale links work
+too.
 
 The **Local agent (tools)** model gets the browser tools from `scripts/local-chat-acp.mjs`; if your
 local chat provider runs a copy of that script, copy it again, with `local-repo-map.mjs`.

@@ -47,7 +47,7 @@
     },
     "apps/extension": {
       // Chrome loads these by manifest, by file name, or from the side panel's HTML.
-      "entry": ["src/background.ts!", "src/page.ts!", "src/panel/main.tsx!"],
+      "entry": ["src/background.ts!", "src/page.ts!", "src/panel/main.tsx!", "scripts/setup.ts"],
       // Named in tsconfig's `types` for the `chrome` global, never imported.
       "ignoreDependencies": ["@types/chrome"],
     },
