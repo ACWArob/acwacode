@@ -7,7 +7,12 @@ import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
 import * as Effect from "effect/Effect";
 import { describe, expect, it } from "vite-plus/test";
 
-import { extractOpenCodeElicitationForm, readOpenCodeConfigModels } from "./opencodeAcp.ts";
+import {
+  extractOpenCodeElicitationForm,
+  openCodeModeForModel,
+  readOpenCodeConfigModels,
+  withBrowserAgent,
+} from "./opencodeAcp.ts";
 import { normalizeAcpRegistryLiveConfiguration } from "./probe.ts";
 
 type ElicitationRequest = Parameters<NonNullable<AcpAdapterV2Flavor["extractElicitationForm"]>>[0];
@@ -186,4 +191,30 @@ describe("OpenCode config models", () => {
         expect(models).toHaveLength(256);
       }),
   );
+});
+
+describe("the OpenCode browser agent", () => {
+  it("joins the config passed inline without dropping any of it", () => {
+    const { OPENCODE_CONFIG_CONTENT: content } = withBrowserAgent({
+      OPENCODE_CONFIG_CONTENT: '{"model":"a/b","agent":{"mine":{}}}',
+    });
+    expect(JSON.parse(content!)).toMatchObject({
+      model: "a/b",
+      agent: {
+        mine: {},
+        "kotrai-browser": { permission: { "*": "deny", "t3-code_browser_*": "allow" } },
+      },
+    });
+    expect(withBrowserAgent({ OPENCODE_CONFIG_CONTENT: "{broken" })).toEqual({
+      OPENCODE_CONFIG_CONTENT: "{broken",
+    });
+  });
+
+  it.each([
+    ["groq/openai/gpt-oss-120b", "build", "kotrai-browser"],
+    ["opencode/deepseek-v4.1-flash-free", "kotrai-browser", "build"],
+    ["opencode/deepseek-v4.1-flash-free", "plan", undefined],
+  ])("puts %s, from %s, in %s", (model, current, mode) => {
+    expect(openCodeModeForModel(model, current)).toBe(mode);
+  });
 });

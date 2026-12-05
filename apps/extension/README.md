@@ -17,12 +17,13 @@ After pulling changes, build again and press reload on `chrome://extensions`. A 
 days.
 
 The **Local agent (tools)** model gets the browser tools from `scripts/local-chat-acp.mjs`; if your
-local chat provider runs a copy of that script, copy it again.
+local chat provider runs a copy of that script, copy it again, with `local-repo-map.mjs`.
 
 ## Use
 
 - **Chat, Tasks, Plan** are modes of one panel, each with its box at the bottom.
-- **Chat:** talk to an agent; **Enter** sends, **Shift+Enter** adds a line. The history button lists
+- **Chat:** talk to an agent, or ask it to act: it opens pages in the agents window, clicks, types
+  and scrolls, and each step shows in the chat as it happens. **Enter** sends, **Shift+Enter** adds a line. The history button lists
   recent kotrai threads from every project; the pencil starts a new chat. New chats go to
   **No project** unless you choose one.
 - **Share this tab** (the tab's name in the message box): while it is on, each message carries that
@@ -44,6 +45,11 @@ local chat provider runs a copy of that script, copy it again.
   **All models** unfolds them all, and the star pins or unpins one. A new chat, task or plan starts
   on the model you picked last, or Claude Sonnet. Lanes and drafted rows start on Sonnet. Models
   marked **chat only** cannot control the browser, so they can chat but cannot run a task or a lane.
+- **Open-weight models:** **Local agent (tools)**, OpenCode's free **DeepSeek V4.1 Flash** and
+  **Groq gpt-oss-120b** can all work in the browser. Groq's free tier takes only small requests, so
+  its models run on a short prompt with the browser tools alone, even outside the panel, and can be
+  slow while its per-minute limit refills. The local agent uses the 12B model when it fits in memory
+  and the smaller Gemma otherwise, and says so in the chat.
   Stars and the last pick are kept in the extension, apart from kotrai's favorites.
 - **Stop all** (the red button, or the toolbar icon's right-click menu) stops tasks, lanes and the
   chats you sent from the panel. **Unpair** is under **⋯**.

@@ -95,13 +95,14 @@ const setup = () => {
     sleep: (ms) => (ms >= 30_000 ? new Promise(() => {}) : Promise.resolve()),
     now: () => (fake.time += 1),
   };
+  const state = emptyHostState();
   const host = makeHost({
     browser,
-    state: emptyHostState(),
+    state,
     save: () => {},
     needsUser: (_threadId, _title, message) => pings.push(message),
   });
-  return { host, tabs, touched, windows, windowIsOpen, released, guarded, pings, fake };
+  return { host, state, tabs, touched, windows, windowIsOpen, released, guarded, pings, fake };
 };
 
 let requests = 0;
@@ -161,6 +162,30 @@ describe("browser host", () => {
     expect(await host.handle(request("screenshot", undefined))).toMatchObject({
       result: { screenshot: { mimeType: "image/png", data: "png" } },
     });
+  });
+
+  it("logs each call for the chat's step lines, naming what was acted on or refused", async () => {
+    const { host, fake, state } = setup();
+    await host.handle(open());
+    fake.outcome = () => ({
+      ok: true,
+      target: "Apply",
+      result: { url: "https://example.com/", title: "Page" },
+    });
+    await host.handle(request("click", { ref: 2 }));
+    fake.outcome = () => ({
+      ok: false,
+      reason: "needs_user",
+      target: "Password",
+      message: "That is a password field.",
+    });
+    await host.handle(request("type", { ref: 3, text: "hunter2" }));
+    expect(state.actions.t1!.map(({ label, detail }) => [label, detail])).toEqual([
+      ["Opened example.com", undefined],
+      ["Clicked “Apply”", undefined],
+      ["Could not type into “Password”", "That is a password field."],
+    ]);
+    expect(JSON.stringify(state.actions)).not.toContain("hunter2");
   });
 
   it("works in one window of its own, with a tab per thread, and never touches other tabs", async () => {

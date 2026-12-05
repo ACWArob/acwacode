@@ -14,6 +14,8 @@ import { extractOmpElicitationForm } from "./ompAcp.ts";
 import {
   extractOpenCodeElicitationForm,
   isOpenCodeAgent,
+  openCodeModeForModel,
+  withBrowserAgent,
   readOpenCodeConfigModels,
 } from "./opencodeAcp.ts";
 import {
@@ -219,7 +221,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
             options.environment.CLAUDE_AGENT_ACP_EXPERIMENTAL_V2 ?? "1",
         },
       }
-    : options;
+    : isOpenCode
+      ? { ...options, environment: withBrowserAgent(options.environment) }
+      : options;
   const copilotRouting = isCopilot ? makeCopilotSubagentRouting() : undefined;
   // Copilot CLI 1.0.105 rejects stdio MCP servers from the client, and Command Code cannot
   // start the stdio bridge on Windows (it spawns MCP commands through cmd.exe, which splits
@@ -285,6 +289,7 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
           alwaysSetModel: true,
         }),
     mcpOverHttp: useHttpMcpServers,
+    ...(isOpenCode ? { sessionModeForModel: openCodeModeForModel } : {}),
     makeRuntime: options.makeRuntime ?? makeAcpRegistryRuntime(runtimeOptions, catalog),
     ...(runtimeCoordinator === undefined
       ? {}

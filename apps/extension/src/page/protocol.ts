@@ -4,7 +4,13 @@ import type { SharedPage } from "@t3tools/shared/sharedPage";
 
 export type PageAction =
   /** `shared` is the user's own tab, whose form values are never reported. */
-  | { readonly type: "read"; readonly offset: number; readonly shared?: boolean }
+  /** With a `budget`, elements and text come as one page of that size, followed by `offset`. */
+  | {
+      readonly type: "read";
+      readonly offset: number;
+      readonly shared?: boolean;
+      readonly budget?: number;
+    }
   /** The page as a shared tab sends it along with a message. */
   | { readonly type: "share" }
   | { readonly type: "click"; readonly ref: number }
@@ -24,8 +30,12 @@ export type PageAction =
       readonly title: string;
     };
 
-export type PageOutcome =
+export type PageOutcome = (
   | { readonly ok: true; readonly result: AgentBrowserPageResult }
-  | { readonly ok: false; readonly reason: AgentBrowserRefusal; readonly message: string };
+  | { readonly ok: false; readonly reason: AgentBrowserRefusal; readonly message: string }
+) & {
+  /** The name of the element a click, entry or choice was about, for the user's own log. */
+  readonly target?: string;
+};
 
 export type { SharedPage };

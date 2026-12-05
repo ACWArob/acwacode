@@ -14,6 +14,7 @@ import type {
 import type { SharedPage } from "@t3tools/shared/sharedPage";
 import { ownerOfUrl } from "@t3tools/shared/browserOwnership";
 
+import { type ActionLog, actionLine, logAction } from "./actions.ts";
 import type { PageAction, PageOutcome } from "./page/protocol.ts";
 import { isFinished, threadStatus } from "./threads.ts";
 
@@ -94,6 +95,8 @@ export interface HostState {
   unshared: Record<string, boolean>;
   /** The window where changing tabs ended the sharing, so the panel can offer the new one. */
   switchedIn: number | null;
+  /** What each chat's agent did in the browser, for its step lines. */
+  actions: ActionLog;
 }
 
 export const emptyHostState = (): HostState => ({
@@ -104,6 +107,7 @@ export const emptyHostState = (): HostState => ({
   drafting: {},
   unshared: {},
   switchedIn: null,
+  actions: {},
 });
 
 type Answer = Pick<AgentBrowserResponse, "result" | "error">;
@@ -393,7 +397,7 @@ export function makeHost(options: {
     return { tabId: share.tabId, tab, use: share.use, share };
   };
 
-  const act = async (request: AgentBrowserRequest): Promise<Answer> => {
+  const act = async (request: AgentBrowserRequest, seen: { target?: string }): Promise<Answer> => {
     if (request.operation === "open") return open(request);
     if (request.operation === "done") return done(request);
     const seat = await seatFor(request);
@@ -427,6 +431,7 @@ export function makeHost(options: {
       if (await lost()) return unsharedAnswer;
       const outcome = (await browser.page(tabId, action)) as PageOutcome;
       if (await lost()) return unsharedAnswer;
+      if (outcome.target) seen.target = outcome.target;
       return outcome.ok ? { result: outcome.result } : refusal(outcome.reason, outcome.message);
     };
     const thenSettle = async (action: PageAction) => {
@@ -446,9 +451,11 @@ export function makeHost(options: {
 
     switch (request.operation) {
       case "read": {
+        const { offset = 0, budget } = request.input as Input<"read"> & { budget?: number };
         const answer = await onPage({
           type: "read",
-          offset: (request.input as Input<"read">).offset ?? 0,
+          offset,
+          ...(budget === undefined ? {} : { budget }),
           ...(share === null ? {} : { shared: true }),
         });
         if (share && !answer.error) share.stale = false;
@@ -545,9 +552,20 @@ export function makeHost(options: {
       use.denied = request.denied;
     }
     save();
+    const seen: { target?: string } = {};
+    const started = browser.now();
+    const note = (answer: Answer | null) => {
+      logAction(state.actions, request.threadId, {
+        id: request.requestId,
+        at: started,
+        ...actionLine(request, answer, seen.target),
+      });
+      save();
+    };
+    note(null);
     // A stuck page must not hold up the thread's later calls.
     const answer = await Promise.race([
-      act(request).catch((error: unknown) =>
+      act(request, seen).catch((error: unknown) =>
         refusal(
           "failed",
           `Chrome could not do that: ${error instanceof Error ? error.message : error}`,
@@ -556,9 +574,11 @@ export function makeHost(options: {
       browser.sleep(request.timeoutMs).then(() => refusal("failed", "Chrome took too long.")),
     ]);
     if (request.runId !== null && state.stopped[request.threadId] === request.runId) {
+      note(stoppedAnswer);
       await stopHolding(request.threadId);
       return stoppedAnswer;
     }
+    note(answer);
     const after = holderOf(request.threadId);
     if (answer.error?.reason === "needs_user" && after) after.use.needsUser = true;
     // One ping per wait, however many times the agent runs into it.

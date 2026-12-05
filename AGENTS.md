@@ -230,3 +230,6 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-04 — The extension's panel-open check passed every unit test and would have refused everything — Chrome reports side panel contexts with window id -1, so track panels by the port each one holds.
 - 2026-12-04 — The extension panel's text rendered at three quarters size — Chrome gives extension pages `body { font-size: 75% }`; set it back before judging sizes.
 - 2026-12-04 — A popover inside a list row picked up the row's borders and input colors — the top layer moves its painting, not its place in the tree, so scope row styles with `>`.
+- 2026-12-04 — Groq's gpt-oss-120b failed every turn — its free tier caps a request near 8k tokens and OpenCode sends 14k; a lean OpenCode agent must allow `t3-code_browser_*` only, because without `execute` every allowed MCP tool is offered directly.
+- 2026-12-04 — "Local agent (tools)" never touched the browser in the installed app — `~/bin/local-chat-acp.mjs` was a copy older than the feature; diff the installed copy before debugging the script.
+- 2026-12-04 — An extension fix did not show in a headless re-run — a persisted Chrome profile keeps the old service worker, so start from a fresh profile.

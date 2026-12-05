@@ -7,6 +7,7 @@ import {
   ProviderInstanceId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyThreadItem, chatRows, chatSend, emptyThreadView, readUserMessage } from "./chat.ts";
@@ -87,13 +88,23 @@ describe("chatSend", () => {
   });
 
   it("continues an existing thread on its own model with just the words typed", () => {
-    const sent = send({ target: existing(), text: " and the second one? " });
+    const briefed = {
+      visibleTurnItems: [{ item: { type: "user_message", text: `Hi\n\n${HINT}.)` } }],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const sent = send({ target: existing(thread(), briefed), text: " and the second one? " });
     expect(sent).toMatchObject({
       type: "command",
       threadId: "t1",
       command: { type: "message.dispatch", threadId: "t1", text: "and the second one?" },
     });
     expect(sent.type === "command" && "modelSelection" in sent.command).toBe(false);
+  });
+
+  it("tells a chat begun elsewhere about the browser tools", () => {
+    const sent = send({ target: existing(), text: "apply here" });
+    const { text } = (sent as { command: { text: string } }).command;
+    expect(text).toContain("do it yourself with the browser_* tools");
+    expect(readUserMessage(text)).toEqual({ text: "apply here" });
   });
 
   it("switches an existing thread to the agent picked in the composer", () => {
@@ -189,6 +200,50 @@ describe("the open chat", () => {
           { label: "Read the Chrome tab", state: "failed" },
         ],
       },
+    ]);
+  });
+
+  it("tells the browser steps from the extension's log, in place of the agent's calls", () => {
+    const timed = (position: number, second: number, fields: object) =>
+      item(position, { startedAt: DateTime.makeUnsafe(second * 1_000), ...fields });
+    const projection = {
+      visibleTurnItems: [
+        timed(0, 1, { type: "user_message", text: "Apply" }),
+        timed(1, 2, { type: "dynamic_tool", toolName: "t3-code.browser_click", input: {} }),
+        // OpenCode runs its tools from a script.
+        timed(2, 4, {
+          type: "dynamic_tool",
+          input: { code: 'return await tools["t3-code"].browser_type({ ref: 1 })' },
+        }),
+        // Refused before it reached Chrome, so only the agent's own step tells of it.
+        timed(3, 20, {
+          type: "dynamic_tool",
+          toolName: "mcp__t3-code__browser_open",
+          input: { url: "https://owned.test/" },
+          status: "failed",
+          completedAt: DateTime.makeUnsafe(20_500),
+        }),
+        // Another server's browser is not the extension's to tell.
+        timed(4, 4, { type: "dynamic_tool", toolName: "mcp__browser__browser_click", input: {} }),
+        timed(5, 30, { type: "assistant_message", text: "Done." }),
+      ],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const action = (second: number, label: string) =>
+      ({ id: label, at: second * 1_000, label, state: "done" }) as const;
+    expect(
+      chatRows(projection, [action(3, "Clicked “Apply”"), action(5, "Typed into “Name”")]),
+    ).toMatchObject([
+      { type: "user" },
+      {
+        type: "steps",
+        steps: [
+          { label: "Clicked “Apply”" },
+          { label: "Typed into “Name”" },
+          { detail: "owned.test", state: "failed" },
+          {},
+        ],
+      },
+      { type: "agent", text: "Done." },
     ]);
   });
 

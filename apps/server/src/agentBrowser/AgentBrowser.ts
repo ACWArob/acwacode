@@ -22,7 +22,7 @@ import {
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { ownerOfUrl, ownershipProblems } from "@t3tools/shared/browserOwnership";
-import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
+import { isChatOnlyModel, pageReadBudget } from "@t3tools/shared/chatOnlyModel";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -280,6 +280,10 @@ const make = Effect.gen(function* () {
         ? yield* readUpload((input as OperationInput<"upload">).attachmentPath)
         : undefined;
     const shell = yield* shellOf(caller.threadId);
+    const budget = shell ? pageReadBudget(shell.modelSelection.model) : undefined;
+    if (operation === "read" && budget !== undefined) {
+      sent = { ...(input as OperationInput<"read">), budget };
+    }
     const provider = (yield* providers.getProviders).find(
       (candidate) => candidate.instanceId === caller.providerInstanceId,
     );

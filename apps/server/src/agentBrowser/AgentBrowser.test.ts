@@ -51,6 +51,8 @@ const setup = () => {
   const parents = new Map<string, ThreadId>();
   /** Which agent sent a thread its work. */
   const senders = new Map<string, ThreadId>();
+  /** The model a thread runs on, where it is not the usual one. */
+  const models = new Map<string, string>();
   const layer = AgentBrowser.layer.pipe(
     Layer.provideMerge(AgentBrowserBroker.layer),
     Layer.provide(
@@ -59,6 +61,7 @@ const setup = () => {
           Effect.succeed({
             id: threadId,
             title: "Task",
+            modelSelection: { ...modelSelection, model: models.get(threadId) ?? "claude-opus-5" },
             activeRunId: null,
             latestRunId: null,
             lineage: { parentThreadId: parents.get(threadId) ?? null },
@@ -91,7 +94,7 @@ const setup = () => {
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-browser-test-" })),
     Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
-  return { layer, launched, parents, senders };
+  return { layer, launched, parents, senders, models };
 };
 
 type Answer = (request: AgentBrowserRequest) => Pick<AgentBrowserResponse, "result" | "error">;
@@ -142,6 +145,21 @@ describe("AgentBrowser", () => {
           denied: [],
           input: { url: "https://example.org/page" },
         },
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("asks for a read in pages only for a model that takes small requests", () => {
+    const { layer, models } = setup();
+    models.set("small", "groq/openai/gpt-oss-120b");
+    return Effect.gen(function* () {
+      const extension = yield* connectExtension(echo);
+      const browser = yield* AgentBrowser.AgentBrowser;
+      yield* browser.call(caller(ThreadId.make("small")), "read", { offset: 7 });
+      yield* browser.call(caller(ThreadId.make("loose")), "read", {});
+      expect(extension.requests.map((request) => request.input)).toEqual([
+        { offset: 7, budget: 3_500 },
+        {},
       ]);
     }).pipe(Effect.provide(layer));
   });

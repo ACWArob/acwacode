@@ -328,7 +328,7 @@ function Conversation(props: Props) {
   const sharing = isSharingHere(props.host, props.tab);
   const running = thread !== undefined && isRunning(thread);
   const projection = live?.view.projection ?? null;
-  const rows = chatRows(projection);
+  const rows = chatRows(projection, openChat ? props.host?.actions?.[openChat] : undefined);
   const href = `${props.kotraiUrl}/${openChat}`;
   const ready = server.client && model && (!openChat || (thread && projection));
   const answering = thread && pendingQuestions(thread, projection ?? undefined).length > 0;

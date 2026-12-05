@@ -231,7 +231,18 @@ function describe(element: Element, shared: boolean): string {
   return parts.join(" ");
 }
 
-function read(offset: number, shared: boolean): PageOutcome {
+/** One page of a read for an agent that can take only so much; every element is on some page. */
+const pageOf = (whole: string, offset: number, budget: number) => {
+  if (whole.length - offset <= budget) return done({ page: whole.slice(offset) });
+  const line = whole.lastIndexOf("\n", offset + budget);
+  const next = line > offset ? line + 1 : offset + budget;
+  return done({
+    page: `${whole.slice(offset, next)}\n(more of this page: browser_read with offset ${next})`,
+    nextOffset: next,
+  });
+};
+
+function read(offset: number, shared: boolean, budget?: number): PageOutcome {
   const elements: Array<string> = [];
   let omitted = 0;
   for (const element of walk(document)) {
@@ -242,14 +253,15 @@ function read(offset: number, shared: boolean): PageOutcome {
     else elements.push(describe(element, shared));
   }
   const text = shared ? sharedText() : visibleText(editableSecrets());
-  const page = [
+  const listed = [
     "ELEMENTS",
     ...elements,
     ...(omitted > 0 ? [`(${omitted} more not listed; scroll or follow a narrower page)`] : []),
     "",
     "TEXT",
-    text.slice(offset, offset + TEXT_PAGE_CHARS),
   ].join("\n");
+  if (budget !== undefined) return pageOf(`${listed}\n${text}`, offset, budget);
+  const page = `${listed}\n${text.slice(offset, offset + TEXT_PAGE_CHARS)}`;
   const next = offset + TEXT_PAGE_CHARS;
   return done({ page, ...(next < text.length ? { nextOffset: next } : {}) });
 }
@@ -281,6 +293,29 @@ const center = (element: Element) => {
 const stayInTab = (form: HTMLFormElement, button: Element | null) => {
   if (form.target) form.target = "_self";
   if (button?.hasAttribute("formtarget")) button.setAttribute("formtarget", "_self");
+};
+
+/** What a person would call the element, without anything a form holds. */
+const nameOf = (element: Element) => {
+  const name =
+    labelsOf(element, safeTextOf, safeTextOf)[0] ||
+    (isField(element) ? "" : safeTextOf(element)) ||
+    element.getAttribute("title") ||
+    element.getAttribute("placeholder") ||
+    (element instanceof HTMLInputElement && ["submit", "button"].includes(element.type)
+      ? element.value
+      : "") ||
+    element.getAttribute("name") ||
+    "";
+  return clip(redactCodes(name.replace(/\s+/g, " ").trim()));
+};
+
+/** Names the element in the outcome, whether or not the action went through. */
+const about = (ref: number, outcome: () => PageOutcome): PageOutcome => {
+  const element = refs.get(ref)?.deref();
+  // Named first: acting may remove the element.
+  const target = element ? nameOf(element) : "";
+  return target ? { ...outcome(), target } : outcome();
 };
 
 function click(ref: number): PageOutcome {
@@ -467,19 +502,19 @@ function banner(state: keyof typeof BANNER_TEXT | "off", title: string): void {
 export function runPageAction(action: PageAction): PageOutcome | SharedPage | boolean | void {
   switch (action.type) {
     case "read":
-      return read(action.offset, action.shared === true);
+      return read(action.offset, action.shared === true, action.budget);
     case "share":
       return share();
     case "click":
-      return click(action.ref);
+      return about(action.ref, () => click(action.ref));
     case "type":
-      return type(action.ref, action.text, action.submit);
+      return about(action.ref, () => type(action.ref, action.text, action.submit));
     case "select":
-      return select(action.ref, action.value);
+      return about(action.ref, () => select(action.ref, action.value));
     case "scroll":
       return scroll(action.ref, action.direction);
     case "upload":
-      return upload(action.ref, action.file);
+      return about(action.ref, () => upload(action.ref, action.file));
     case "hasText":
       return (action.shared ? sharedText() : visibleText(editableSecrets()))
         .toLowerCase()

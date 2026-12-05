@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { runPageAction } from "./agent.ts";
 import type { PageOutcome, SharedPage } from "./protocol.ts";
@@ -91,5 +91,29 @@ describe("the shared tab's text", () => {
     expect(read).toContain("only the user may fill or read it");
     expect(read).not.toMatch(/TYPED-|DRAFT-|COMPUTED-|4111|482913|checked|selected=/);
     expect(runPageAction({ type: "hasText", text: "typed-draft", shared: true })).toBe(false);
+  });
+});
+
+describe("a read in pages, for an agent that takes only so much", () => {
+  it("reaches every element, the last ones included", () => {
+    document.body.innerHTML = Array.from({ length: 60 }, (_, n) => `<button>b${n}</button>`).join(
+      "",
+    );
+    // jsdom lays nothing out.
+    Object.assign(Element.prototype, { checkVisibility: () => true });
+    using _box = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockReturnValue({ width: 1, height: 1 } as DOMRect);
+    const pages: Array<string> = [];
+    let offset: number | undefined = 0;
+    while (offset !== undefined && pages.length < 20) {
+      const outcome = runPageAction({ type: "read", offset, budget: 500 }) as PageOutcome;
+      if (!outcome.ok) throw new Error(outcome.message);
+      pages.push(outcome.result.page!);
+      offset = outcome.result.nextOffset;
+    }
+    expect(pages.length).toBeGreaterThan(2);
+    expect(Math.max(...pages.map((page) => page.length))).toBeLessThan(600);
+    expect(pages.join("")).toContain('button "b59"');
   });
 });

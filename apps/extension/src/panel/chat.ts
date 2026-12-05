@@ -23,12 +23,15 @@ import { readSharedPage, type SharedPage, sharedPageBlock } from "@t3tools/share
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
+import type { BrowserAction } from "../actions.ts";
 import { draftBriefing, type DraftKind, proposeNote } from "./draft.ts";
 import { pendingQuestions, replyCommand } from "./replies.ts";
 
 const PANEL = "(Sent from the kotrai Chrome panel.";
 const BROWSER_HINT =
-  "For anything smaller, answer or act as usual: if I ask you to do something in my browser, use the browser_* tools from T3 Code: browser_open, then work from browser_read, and call browser_done when finished. If a step needs me, such as a login, password, code, CAPTCHA or download, call browser_done with keepOpen true and tell me what to do.";
+  "For anything smaller, answer or act as usual: if I ask you to do something in my browser, do it yourself with the browser_* tools from T3 Code, never another browser: browser_open, then work from browser_read, then browser_click, browser_type, browser_select or browser_scroll, and call browser_done when finished. If a step needs me, such as a login, password, code, CAPTCHA or download, call browser_done with keepOpen true and tell me what to do.";
+
+const BRIEFING = /\n\n\((?:Sent from the kotrai Chrome panel\.|kotrai browser task:)[\s\S]*$/;
 
 const TITLE_MAX_CHARS = 60;
 
@@ -105,7 +108,23 @@ export function chatSend(input: {
 
   const { thread, projection } = target;
   const answering = pendingQuestions(thread, projection).length > 0;
-  const command = replyCommand({ thread, projection, text: answering ? typed : body, newId });
+  // A chat begun elsewhere has never been told about the browser, and its agent needs telling once.
+  // The local agent forgets across restarts, and offers the browser only to a message naming it.
+  const told =
+    shared !== null ||
+    draft !== undefined ||
+    isChatOnlyModel(model.model) ||
+    (model.model !== "local-agent" &&
+      (projection?.visibleTurnItems ?? []).some(
+        ({ item }) => item.type === "user_message" && BRIEFING.test(item.text),
+      ));
+  const replying = told ? body : `${body}\n\n${PANEL} ${BROWSER_HINT})`;
+  const command = replyCommand({
+    thread,
+    projection,
+    text: answering ? typed : replying,
+    newId,
+  });
   const switched =
     model.instanceId !== thread.modelSelection.instanceId ||
     model.model !== thread.modelSelection.model;
@@ -119,7 +138,6 @@ export function chatSend(input: {
   };
 }
 
-const BRIEFING = /\n\n\((?:Sent from the kotrai Chrome panel\.|kotrai browser task:)[\s\S]*$/;
 const PAGE = /(?:^|\n\n)Page: (\S+)(?:\nSelected text:\n((?:> [^\n]*(?:\n|$))+))?$/;
 
 const DRAFT_ASKED = /\(Sent from the kotrai Chrome panel\. Draft only: (plan|tasks)\./;
@@ -228,6 +246,38 @@ const hostOf = (input: unknown) => {
   return url.replace(/^[a-z]+:\/\//i, "").split(/[/?#]/)[0];
 };
 
+// T3 Code's own, as each provider names them; another MCP server's browser is not the extension's.
+const BROWSER_CALL =
+  /(?:^|t3-code(?:__|[._]))browser_(?:open|read|click|type|select|scroll|upload|wait|done|screenshot)\b/;
+// How far apart the server's clock and the extension's may put one call.
+const CLOCK_SLACK_MS = 2_000;
+
+/** A script that calls tools, as OpenCode runs them: which it called, once it has. */
+const scriptOf = (item: Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>) => {
+  const code = (item.input as { code?: unknown } | null)?.code;
+  if (typeof code !== "string") return undefined;
+  const calls = (item.output as { metadata?: { toolCalls?: Array<{ tool?: unknown }> } } | null)
+    ?.metadata?.toolCalls;
+  return { code, tools: (calls ?? []).map((call) => String(call.tool)) };
+};
+
+/** A call to the user's browser, which the extension's own log tells better. */
+const isBrowserCall = (item: OrchestrationV2TurnItem) => {
+  if (item.type !== "dynamic_tool") return false;
+  const script = scriptOf(item);
+  if (script) return /t3-code\W+browser_/.test(script.code);
+  return BROWSER_CALL.test(item.toolName ?? item.title ?? "");
+};
+
+/** Whether a logged line tells of this call. One refused before it reached Chrome has none. */
+const isLogged = (item: OrchestrationV2TurnItem, actions: ReadonlyArray<BrowserAction>) => {
+  if (!isBrowserCall(item) || !item.startedAt) return false;
+  const from = DateTime.toEpochMillis(item.startedAt) - CLOCK_SLACK_MS;
+  const ended = item.completedAt ?? (item.status === "running" ? null : item.updatedAt);
+  const to = ended ? DateTime.toEpochMillis(ended) + CLOCK_SLACK_MS : Number.POSITIVE_INFINITY;
+  return actions.some((action) => action.at >= from && action.at <= to);
+};
+
 const stepOf = (item: OrchestrationV2TurnItem): ChatStep | null => {
   const state = stepState(item.status);
   const step = (label: string, detail?: string): ChatStep => ({
@@ -248,6 +298,13 @@ const stepOf = (item: OrchestrationV2TurnItem): ChatStep | null => {
     case "subagent":
       return step(item.title ?? "Delegated work");
     case "dynamic_tool": {
+      const script = scriptOf(item);
+      if (script) {
+        const used = script.tools.flatMap((name) => /browser_(\w+)/.exec(name)?.[1] ?? []);
+        return used.length > 0
+          ? step(`Browser: ${used.join(", ")}`)
+          : step(script.code.includes("search(") ? "Looked up its tools" : "Ran a script");
+      }
       const tool = resolveT3McpToolDefinition(item.toolName, item.input);
       if (tool === null) return step(item.title ?? item.toolName ?? "Used a tool");
       const [, running, completed, what] = tool.labels;
@@ -284,25 +341,46 @@ const rowOf = (item: OrchestrationV2TurnItem): ChatRow | null => {
   }
 };
 
-/** Messages in order, with each run of tool calls between them folded into one group. */
-export function chatRows(projection: OrchestrationV2ThreadProjection | null): Array<ChatRow> {
+/**
+ * Messages in order, with each run of tool calls between them folded into one group. Where the
+ * extension logged what an agent did in the browser, its lines stand in for the agent's calls.
+ */
+export function chatRows(
+  projection: OrchestrationV2ThreadProjection | null,
+  actions: ReadonlyArray<BrowserAction> = [],
+): Array<ChatRow> {
   const rows: Array<ChatRow> = [];
   let steps: Array<ChatStep> | null = null;
-  for (const { item } of projection?.visibleTurnItems ?? []) {
-    const step = stepOf(item);
-    if (step !== null) {
-      if (steps === null) {
-        steps = [];
-        rows.push({ type: "steps", id: step.id, steps });
-      }
-      steps.push(step);
-      continue;
+  const add = (step: ChatStep) => {
+    if (steps === null) {
+      steps = [];
+      rows.push({ type: "steps", id: step.id, steps });
     }
-    const row = rowOf(item);
-    if (row === null) continue;
-    steps = null;
-    rows.push(row);
+    steps.push(step);
+  };
+  let logged = 0;
+  const addLoggedBefore = (at: number) => {
+    for (; logged < actions.length && actions[logged]!.at < at; logged += 1) {
+      const { id, label, detail, state } = actions[logged]!;
+      add({ id, label, detail, state });
+    }
+  };
+  for (const { item } of projection?.visibleTurnItems ?? []) {
+    if (isLogged(item, actions)) continue;
+    const step = stepOf(item);
+    const row = step === null ? rowOf(item) : null;
+    if (step === null && row === null) continue;
+    if (actions.length > 0) {
+      const at = item.startedAt ?? item.updatedAt;
+      addLoggedBefore(DateTime.toEpochMillis(at));
+    }
+    if (step !== null) add(step);
+    else {
+      steps = null;
+      rows.push(row!);
+    }
   }
+  addLoggedBefore(Number.POSITIVE_INFINITY);
   return rows;
 }
 
