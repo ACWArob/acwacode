@@ -227,3 +227,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-04 — The local agent died on E4B with "context size exceeded" — LM Studio auto-loads an expired model at 8192 shared by 4 slots, so re-check the loaded context before every agent step, not once per task.
 - 2026-12-04 — Agents saw only the tag of a browser tool failure, not its sentence — a `Schema.TaggedError` `message` getter is not encoded; give MCP failures a real `message` field.
 - 2026-12-04 — The Chrome extension's thread list emptied seconds after connecting (Tasks, pings and Stop all lost running threads) — `subscribeShell` follows up with project-only `snapshot` items; merge them with `mergeShellSnapshotProjects`, never assign.
+- 2026-12-04 — The extension's panel-open check passed every unit test and would have refused everything — Chrome reports side panel contexts with window id -1, so track panels by the port each one holds.
