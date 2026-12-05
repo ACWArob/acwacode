@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="./docs/assets/kotrai-logo.svg" width="120" alt="kotrai logo: a sea-green north star surrounded by small stars" />
+</p>
+
 <h1 align="center">kotrai</h1>
 <p align="center"><i>Knights of the Round Table AI</i></p>
 
