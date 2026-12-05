@@ -19,10 +19,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
+import { readSharedPage, type SharedPage, sharedPageBlock } from "@t3tools/shared/sharedPage";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
-import { pagePrefill } from "../prefill.ts";
 import { pendingQuestions, replyCommand } from "./replies.ts";
 
 export const BROWSER_HINT =
@@ -30,18 +30,18 @@ export const BROWSER_HINT =
 
 const TITLE_MAX_CHARS = 60;
 
-/** The tab the user chose to attach with "This page". */
-export interface PageAttachment {
-  readonly url: string;
-  readonly selection: string;
-}
-
 export type ChatTarget =
   | {
       readonly thread: OrchestrationV2ThreadShell;
       readonly projection: OrchestrationV2ThreadProjection | undefined;
     }
-  | { readonly thread: null; readonly projectId: ProjectId; readonly runtimeMode: RuntimeMode };
+  | {
+      readonly thread: null;
+      /** Chosen before sending, so the shared tab can be given to it first. */
+      readonly threadId: ThreadId;
+      readonly projectId: ProjectId;
+      readonly runtimeMode: RuntimeMode;
+    };
 
 export type ChatSend =
   | {
@@ -62,18 +62,20 @@ export type ChatSend =
 export function chatSend(input: {
   readonly target: ChatTarget;
   readonly text: string;
-  readonly page: PageAttachment | null;
+  /** The tab being shared, which goes along with the message. */
+  readonly shared: SharedPage | null;
   readonly model: ModelSelection;
   readonly newId: () => string;
 }): ChatSend {
-  const { target, page, model, newId } = input;
+  const { target, shared, model, newId } = input;
   const typed = input.text.trim();
-  const body = `${typed}${page ? pagePrefill(page.url, page.selection) : ""}`;
-  // The server reroutes a chat-only model's action requests by reading the words, so none are added.
-  const hinted = isChatOnlyModel(model.model) ? body : `${body}\n\n${BROWSER_HINT}`;
+  const body = shared ? `${typed}\n\n${sharedPageBlock(shared, newId().slice(0, 8))}` : typed;
 
   if (target.thread === null) {
-    const threadId = ThreadId.make(newId());
+    const { threadId } = target;
+    // The server reroutes a chat-only model's action requests by reading the words, so none are
+    // added, and a shared tab brings its own instructions.
+    const hinted = shared || isChatOnlyModel(model.model) ? body : `${body}\n\n${BROWSER_HINT}`;
     return {
       type: "launch",
       threadId,
@@ -95,12 +97,7 @@ export function chatSend(input: {
 
   const { thread, projection } = target;
   const answering = pendingQuestions(thread, projection).length > 0;
-  const command = replyCommand({
-    thread,
-    projection,
-    text: !answering && page ? hinted : body,
-    newId,
-  });
+  const command = replyCommand({ thread, projection, text: answering ? typed : body, newId });
   const switched =
     model.instanceId !== thread.modelSelection.instanceId ||
     model.model !== thread.modelSelection.model;
@@ -119,7 +116,10 @@ const PAGE = /(?:^|\n\n)Page: (\S+)(?:\nSelected text:\n((?:> [^\n]*(?:\n|$))+))
 
 /** A user message as the user wrote it: without the agent briefing, with its page set apart. */
 export function readUserMessage(message: string) {
-  const shown = message.replace(BRIEFING, "").trimEnd();
+  // The shared block comes out first: nothing a page says may pass for a briefing.
+  const sent = readSharedPage(message);
+  const shown = sent.text.replace(BRIEFING, "").trimEnd();
+  if (sent.page) return { text: shown.trim(), page: sent.page };
   const page = PAGE.exec(shown);
   if (page === null) return { text: shown };
   const quoted = page[2]?.trimEnd().replace(/^> /gm, "").length ?? 0;
@@ -187,7 +187,7 @@ export type ChatRow =
       readonly type: "user";
       readonly id: string;
       readonly text: string;
-      readonly page?: { readonly url: string; readonly quoted: number };
+      readonly page?: { readonly url: string; readonly title?: string; readonly quoted: number };
     }
   | {
       readonly type: "agent";

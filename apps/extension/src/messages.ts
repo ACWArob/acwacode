@@ -1,9 +1,30 @@
 /** What the side panel and the service worker tell each other. */
 import type { ThreadId } from "@t3tools/contracts";
+import type { SharedPage } from "@t3tools/shared/sharedPage";
 
 export type PanelMessage =
   | { readonly type: "stop"; readonly threadIds: ReadonlyArray<ThreadId> }
-  | { readonly type: "stopAll" };
+  | { readonly type: "stopAll" }
+  /** Answered with why the tab cannot be shared, or "". */
+  | { readonly type: "share"; readonly tabId: number; readonly windowId: number }
+  | { readonly type: "unshare" }
+  /** A message is going out with the shared tab; answered with the page, or null. */
+  | { readonly type: "sendShared"; readonly threadId: ThreadId; readonly windowId: number };
+
+export interface PanelReplies {
+  stop: boolean;
+  stopAll: boolean;
+  share: string;
+  unshare: boolean;
+  sendShared: SharedPage | null;
+}
+
+export const tellWorker = <T extends PanelMessage["type"]>(
+  message: Extract<PanelMessage, { type: T }>,
+) => chrome.runtime.sendMessage<PanelMessage, PanelReplies[T]>(message);
+
+/** The panel holds a port named this plus its window, so the worker hears when it closes. */
+export const PANEL_PORT = "panel:";
 
 /** Keys in `chrome.storage.session`. */
 export const SESSION = {

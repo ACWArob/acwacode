@@ -2,10 +2,13 @@
  * What runs inside a controlled tab, in the extension's isolated world. Each action checks the
  * element it is about to touch and acts on it in the same task, so the page cannot swap it.
  */
+import { isFormField, mainText, selectedText, textIn } from "./extract.ts";
 import { redactCodes, type SensitiveKind, sensitiveKind } from "./guard.ts";
-import type { PageAction, PageOutcome } from "./protocol.ts";
+import type { PageAction, PageOutcome, SharedPage } from "./protocol.ts";
 
 const TEXT_PAGE_CHARS = 8_000;
+const SHARED_TEXT_CHARS = 16_000;
+const SELECTION_CHARS = 4_000;
 const MAX_ELEMENTS = 200;
 const LABEL_CHARS = 80;
 
@@ -66,13 +69,13 @@ const isField = (element: Element) =>
   element.getAttribute("role") === "textbox" ||
   (element instanceof HTMLElement && element.isContentEditable);
 
-const labelsOf = (element: Element) => {
+const labelsOf = (element: Element, read = textOf, readLabel = labelText) => {
   const root = element.getRootNode() as Document | ShadowRoot;
   const labelled = (element.getAttribute("aria-labelledby") ?? "")
     .split(/\s+/)
-    .map((id) => (id ? textOf(root.getElementById(id)) : ""));
+    .map((id) => (id ? read(root.getElementById(id)) : ""));
   const labels =
-    "labels" in element ? [...((element as HTMLInputElement).labels ?? [])].map(labelText) : [];
+    "labels" in element ? [...((element as HTMLInputElement).labels ?? [])].map(readLabel) : [];
   return [element.getAttribute("aria-label") ?? "", ...labelled, ...labels].filter(Boolean);
 };
 
@@ -135,6 +138,41 @@ const editableSecrets = () =>
       : [],
   );
 
+const BANNER_ID = "kotrai-agent-banner";
+
+const extraction = {
+  isSecret: (element: Element) => sensitive(element) !== null,
+  shadowOf,
+  skip: (element: Element) => element.id === BANNER_ID,
+};
+
+/** Like `textOf`, without anything a form holds. */
+const safeTextOf = (node: Element | null) =>
+  node === null ? "" : textIn(node, extraction).replace(/\s+/g, " ");
+
+const insideField = (element: Element) => {
+  for (let at = element.parentElement; at; at = at.parentElement) {
+    if (isFormField(at)) return true;
+  }
+  return false;
+};
+
+const sharedText = () => redactCodes(textIn(document.body ?? document, extraction));
+
+const clipText = (text: string, limit: number) =>
+  text.length > limit ? `${text.slice(0, limit)}\n(${text.length - limit} more characters)` : text;
+
+/** What goes with a message while this tab is shared. */
+function share(): SharedPage {
+  // Redacted before it is cut, so no cut can part a code from the line announcing it.
+  return {
+    url: location.href,
+    title: redactCodes(document.title),
+    selection: clipText(redactCodes(selectedText(document, extraction)), SELECTION_CHARS),
+    text: clipText(redactCodes(mainText(document, extraction)), SHARED_TEXT_CHARS),
+  };
+}
+
 const isVisible = (element: Element) => {
   if (element instanceof HTMLInputElement && element.type === "file") return true;
   const box = element.getBoundingClientRect();
@@ -154,14 +192,15 @@ const refFor = (element: Element) => {
 const clip = (value: string) =>
   value.length > LABEL_CHARS ? `${value.slice(0, LABEL_CHARS)}…` : value;
 
-function describe(element: Element): string {
+function describe(element: Element, shared: boolean): string {
   const tag = element.tagName.toLowerCase();
   const role = element.getAttribute("role") ?? (tag === "a" ? "link" : tag);
   const kind = sensitive(element);
+  const read = shared ? safeTextOf : textOf;
   const label = clip(
     redactCodes(
-      labelsOf(element)[0] ||
-        (isField(element) ? "" : textOf(element)) ||
+      labelsOf(element, read, shared ? safeTextOf : labelText)[0] ||
+        (isField(element) ? "" : read(element)) ||
         element.getAttribute("title") ||
         "",
     ),
@@ -173,17 +212,17 @@ function describe(element: Element): string {
   if (kind !== null) return `${parts.join(" ")} (${kind}: only the user may fill or read it)`;
   if (element instanceof HTMLInputElement) {
     if (element.type === "checkbox" || element.type === "radio") {
-      parts.push(element.checked ? "checked" : "unchecked");
+      if (!shared) parts.push(element.checked ? "checked" : "unchecked");
     } else if (element.type === "submit" || element.type === "button") {
       if (!label) parts.push(JSON.stringify(clip(element.value)));
     } else if (element.type !== "file" && element.value) {
-      parts.push(`value=${JSON.stringify(clip(redactCodes(element.value)))}`);
+      parts.push(shared ? "filled" : `value=${JSON.stringify(clip(redactCodes(element.value)))}`);
     }
   } else if (element instanceof HTMLTextAreaElement && element.value) {
-    parts.push(`value=${JSON.stringify(clip(redactCodes(element.value)))}`);
+    parts.push(shared ? "filled" : `value=${JSON.stringify(clip(redactCodes(element.value)))}`);
   } else if (element instanceof HTMLSelectElement) {
     const options = [...element.options].slice(0, 30).map((option) => clip(option.label));
-    parts.push(`selected=${JSON.stringify(element.selectedOptions[0]?.label ?? "")}`);
+    if (!shared) parts.push(`selected=${JSON.stringify(element.selectedOptions[0]?.label ?? "")}`);
     parts.push(`options=${JSON.stringify(options)}`);
   } else if (element instanceof HTMLAnchorElement) {
     parts.push(`-> ${clip(element.href)}`);
@@ -192,15 +231,17 @@ function describe(element: Element): string {
   return parts.join(" ");
 }
 
-function read(offset: number): PageOutcome {
+function read(offset: number, shared: boolean): PageOutcome {
   const elements: Array<string> = [];
   let omitted = 0;
   for (const element of walk(document)) {
     if (!element.matches(INTERACTIVE) || !isVisible(element)) continue;
+    // Part of something being written there, such as a link in a draft.
+    if (shared && insideField(element)) continue;
     if (elements.length >= MAX_ELEMENTS) omitted += 1;
-    else elements.push(describe(element));
+    else elements.push(describe(element, shared));
   }
-  const text = visibleText(editableSecrets());
+  const text = shared ? sharedText() : visibleText(editableSecrets());
   const page = [
     "ELEMENTS",
     ...elements,
@@ -401,20 +442,20 @@ function holdsSecret(): boolean {
   return false;
 }
 
-const BANNER_ID = "kotrai-agent-banner";
+const BANNER_TEXT = {
+  controlling: "kotrai agent is controlling this tab",
+  using: "kotrai agent is using this tab",
+  waiting: "kotrai agent is waiting for you in this tab",
+};
 
-function banner(state: "controlling" | "waiting" | "off", title: string): void {
+function banner(state: keyof typeof BANNER_TEXT | "off", title: string): void {
   document.getElementById(BANNER_ID)?.remove();
   if (state === "off") return;
   const host = document.createElement("div");
   host.id = BANNER_ID;
   const shadow = host.attachShadow({ mode: "closed" });
   const bar = document.createElement("div");
-  bar.textContent = `${
-    state === "waiting"
-      ? "kotrai agent is waiting for you in this tab"
-      : "kotrai agent is controlling this tab"
-  } (${title})`;
+  bar.textContent = `${BANNER_TEXT[state]} (${title})`;
   bar.style.cssText =
     "position:fixed;left:50%;bottom:8px;transform:translateX(-50%);z-index:2147483647;" +
     "pointer-events:none;padding:6px 14px;border-radius:999px;font:600 12px system-ui,sans-serif;" +
@@ -423,10 +464,12 @@ function banner(state: "controlling" | "waiting" | "off", title: string): void {
   document.documentElement.append(host);
 }
 
-export function runPageAction(action: PageAction): PageOutcome | boolean | void {
+export function runPageAction(action: PageAction): PageOutcome | SharedPage | boolean | void {
   switch (action.type) {
     case "read":
-      return read(action.offset);
+      return read(action.offset, action.shared === true);
+    case "share":
+      return share();
     case "click":
       return click(action.ref);
     case "type":
@@ -438,7 +481,9 @@ export function runPageAction(action: PageAction): PageOutcome | boolean | void 
     case "upload":
       return upload(action.ref, action.file);
     case "hasText":
-      return visibleText(editableSecrets()).toLowerCase().includes(action.text.toLowerCase());
+      return (action.shared ? sharedText() : visibleText(editableSecrets()))
+        .toLowerCase()
+        .includes(action.text.toLowerCase());
     case "holdsSecret":
       return holdsSecret();
     case "banner":

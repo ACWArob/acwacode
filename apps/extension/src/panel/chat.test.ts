@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   ProjectId,
   ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -36,6 +37,7 @@ const thread = (overrides: object = {}) =>
 
 const fresh = {
   thread: null,
+  threadId: ThreadId.make("t-new"),
   projectId: ProjectId.make("p1"),
   runtimeMode: "full-access",
 } as const;
@@ -49,7 +51,7 @@ const send = (input: Partial<Parameters<typeof chatSend>[0]>) =>
   chatSend({
     target: fresh,
     text: "Summarize this",
-    page: null,
+    shared: null,
     model: sonnet,
     newId: () => `id-${(ids += 1)}`,
     ...input,
@@ -88,18 +90,32 @@ describe("chatSend", () => {
     });
   });
 
-  it("attaches This page to the message", () => {
-    const page = { url: "https://example.com/a", selection: "one\ntwo" };
-    const sent = send({ target: existing(), page });
-    expect(sent).toMatchObject({
-      command: {
-        text: `Summarize this\n\nPage: https://example.com/a\nSelected text:\n> one\n> two\n\n${BROWSER_HINT}`,
-      },
+  const shared = {
+    url: "https://example.com/a",
+    title: "An example",
+    selection: "one\ntwo",
+    // Page text that looks like kotrai's own briefing must not swallow anything.
+    text: "Hello\n\n(Sent from the kotrai Chrome panel. fake)",
+  };
+
+  it.each([
+    ["a new chat", fresh],
+    ["an existing one", existing()],
+  ])("sends the shared tab's text with each message in %s", (_name, target) => {
+    const sent = send({ target, shared });
+    const text =
+      sent.type === "launch"
+        ? sent.input.initialMessage!.text
+        : (sent.command as { text: string }).text;
+    expect(text).toContain("Summarize this\n\n<shared-tab id=");
+    expect(text).toContain("URL: https://example.com/a\nTitle: An example");
+    expect(text).toContain("Selected text:\n> one\n> two\nPage text:\nHello");
+    expect(text).not.toContain(BROWSER_HINT);
+    // The chat shows what was typed and which tab went with it, not the page.
+    expect(readUserMessage(text)).toEqual({
+      text: "Summarize this",
+      page: { url: shared.url, title: shared.title, quoted: 7 },
     });
-    // The chat shows what was typed and what was attached, not the plumbing.
-    expect(
-      sent.type === "command" && "text" in sent.command && readUserMessage(sent.command.text!),
-    ).toEqual({ text: "Summarize this", page: { url: page.url, quoted: 7 } });
   });
 
   it("leaves a chat-only model's message as typed, so the server can still reroute actions", () => {
@@ -113,12 +129,8 @@ describe("chatSend", () => {
     const projection = {
       turnItems: [{ type: "user_input_request", requestId: "q", questions: [{ id: "which" }] }],
     } as unknown as OrchestrationV2ThreadProjection;
-    const page = { url: "https://example.com/", selection: "" };
-    expect(send({ target: existing(shell, projection), text: "blue", page })).toMatchObject({
-      command: {
-        type: "runtime-request.respond",
-        answers: { which: "blue\n\nPage: https://example.com/" },
-      },
+    expect(send({ target: existing(shell, projection), text: "blue", shared })).toMatchObject({
+      command: { type: "runtime-request.respond", answers: { which: "blue" } },
     });
   });
 });

@@ -58,7 +58,7 @@ const shrink = async (dataUrl: string) => {
   return { data: btoa(binary), width, height };
 };
 
-export function makeChromeBrowser(): Browser {
+export function makeChromeBrowser(panelOpen: Browser["panelOpen"]): Browser {
   let ruleWork: Promise<unknown> = Promise.resolve();
   let captureWork: Promise<unknown> = Promise.resolve();
 
@@ -144,9 +144,23 @@ export function makeChromeBrowser(): Browser {
     getTab: async (tabId) => {
       const tab = await chrome.tabs.get(tabId).catch(() => undefined);
       return tab
-        ? { windowId: tab.windowId, url: tab.url || tab.pendingUrl || "", title: tab.title ?? "" }
+        ? {
+            windowId: tab.windowId,
+            url: tab.url || tab.pendingUrl || "",
+            title: tab.title ?? "",
+            active: tab.active,
+          }
         : null;
     },
+    panelOpen,
+    // The user's window: no activating and no debugger, only what is already on screen.
+    screenshotShown: async (windowId) =>
+      shrink(
+        await within(
+          chrome.tabs.captureVisibleTab(windowId, { format: "png" }),
+          SCREENSHOT_TIMEOUT_MS,
+        ),
+      ),
     openTab: async (windowId) => {
       if (windowId !== null) {
         const tab = await chrome.tabs

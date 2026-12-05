@@ -17,7 +17,7 @@ import * as Stream from "effect/Stream";
 import { makeChromeBrowser } from "./chrome.ts";
 import { loadChats, onChatsChange } from "./chats.ts";
 import { emptyHostState, type Host, type HostState, makeHost } from "./host.ts";
-import { type PanelMessage, readSession, SESSION, showTab } from "./messages.ts";
+import { PANEL_PORT, type PanelMessage, readSession, SESSION, showTab } from "./messages.ts";
 import { pagePrefill } from "./prefill.ts";
 import { keepConnected, loadPairing, onPairingChange, type ServerClient } from "./server.ts";
 import { alertFor, applyShellItem, browserThreads, isFinished } from "./threads.ts";
@@ -53,7 +53,9 @@ const saveHost = (state: HostState) => {
   void chrome.action.setBadgeText({ text: open > 0 ? String(open) : "" });
 };
 
-const browser = makeChromeBrowser();
+/** The open panels' ports. Chrome does not say which window a side panel is in; its port does. */
+const panels = new Map<chrome.runtime.Port, number>();
+const browser = makeChromeBrowser(async (windowId) => [...panels.values()].includes(windowId));
 
 const readChats = async () => {
   chats = await loadChats();
@@ -65,7 +67,7 @@ const ownThreads = (...more: ReadonlyArray<ThreadId>) => new Set([...roots, ...c
 
 const ready = (async () => {
   await readChats();
-  const state = (await readSession<HostState>(SESSION.host)) ?? emptyHostState();
+  const state = { ...emptyHostState(), ...(await readSession<HostState>(SESSION.host)) };
   const seen = await readSession<Array<string>>(SESSION.notified);
   notified = seen ? new Set(seen) : null;
   host = makeHost({
@@ -120,6 +122,7 @@ const stopThreads = async (threadIds: ReadonlyArray<ThreadId>) => {
 const stopAll = async () => {
   await chrome.storage.session.set({ [SESSION.stoppedAll]: Date.now() });
   await ready;
+  await host.unshare();
   await untilConnected();
   const running = snapshot
     ? browserThreads(snapshot, ownThreads())
@@ -271,11 +274,36 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   });
 });
 
-chrome.runtime.onMessage.addListener((message: PanelMessage, sender, respond) => {
-  if (sender.id !== chrome.runtime.id) return false;
-  const work = message.type === "stopAll" ? stopAll() : stopThreads(message.threadIds);
-  void work.then(respond, () => respond(false));
+const fromPanel = async (message: PanelMessage) => {
+  if (message.type === "stopAll") return stopAll();
+  if (message.type === "stop") return stopThreads(message.threadIds);
+  await ready;
+  if (message.type === "share") return host.share(message.tabId, message.windowId);
+  if (message.type === "sendShared") return host.sendShared(message.threadId, message.windowId);
+  await host.unshare();
   return true;
+};
+
+chrome.runtime.onMessage.addListener((message: PanelMessage, sender, respond) => {
+  // Only the panel: the content script shares the extension's id and runs beside web pages.
+  if (!sender.url?.startsWith(chrome.runtime.getURL("sidepanel.html"))) return false;
+  void fromPanel(message).then(respond, (error: unknown) => {
+    console.warn("kotrai: the panel's request failed", error);
+    respond(message.type === "share" ? "Chrome could not share that tab." : null);
+  });
+  return true;
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port.name.startsWith(PANEL_PORT)) return;
+  const windowId = Number(port.name.slice(PANEL_PORT.length));
+  panels.set(port, windowId);
+  port.onDisconnect.addListener(() => {
+    panels.delete(port);
+    void ready.then(async () => {
+      if (!(await browser.panelOpen(windowId))) await host.onPanelClosed(windowId);
+    });
+  });
 });
 
 chrome.notifications.onClicked.addListener((id) => {
@@ -293,6 +321,9 @@ chrome.tabs.onCreated.addListener((tab) => {
 });
 chrome.tabs.onDetached.addListener((tabId, info) => {
   void ready.then(() => host.onTabDetached(tabId, info.oldWindowId));
+});
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
+  void ready.then(() => host.onTabActivated(tabId, windowId));
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   void ready.then(() => host.onTabRemoved(tabId));

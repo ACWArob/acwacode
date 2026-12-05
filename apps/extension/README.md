@@ -21,9 +21,13 @@ local chat provider runs a copy of that script, copy it again.
 
 ## Use
 
-- **Chat:** talk to an agent; **Enter** sends, **Shift+Enter** adds a line. Pick up any recent kotrai
-  thread from the list, from any project. **This page** attaches the current tab's address and
-  selected text. New chats go to **No project** unless you choose one.
+- **Chat:** talk to an agent; **Enter** sends, **Shift+Enter** adds a line. The history button lists
+  recent kotrai threads from every project; the pencil starts a new chat. New chats go to
+  **No project** unless you choose one.
+- **Share this tab** (above the message box): while it is on, each message carries that tab's main
+  text (nothing from its form fields), address and selection, so you can ask for a summary or an explanation. The agent in that
+  chat can also act on the tab, and shows a banner while it does. Turning it off, switching tabs or
+  closing the panel ends that. Only one tab is shared at a time, and it is never closed for you.
 - **Tasks:** write a task, pick an agent, press **Start**. Right-click a page or selection and choose
   **Send … to kotrai agent** to start from it.
 - **Plan:** one lane per agent, each with what it does and the sites it owns (`example.com`, or a URL
@@ -35,10 +39,10 @@ local chat provider runs a copy of that script, copy it again.
 - When an agent asks to run something that needs approval, approve it in kotrai; the panel can only
   decline.
 
-Agents work only in their own tabs, in one separate minimized window, never in yours. A task's tabs
-close when it finishes, and the window closes with its last tab. The panel reads your current tab
-only when you tap **This page**. A tab stays open when the agent
-needs you: press **Show** in the panel to bring it to the front.
+Apart from a tab you share, agents work only in their own tabs, in one separate minimized window.
+A task's tabs close when it finishes, and the window closes with its last tab. A tab stays open when
+the agent needs you: press **Show** in the panel to bring it to the front. The panel shows your
+current tab's title and icon; it reads a page only while you share it.
 
 Pages are read and filled with ordinary content scripts. Chrome's debugger is used only when it will
 not capture a screenshot otherwise, for that one picture; Chrome shows its debugging bar for that

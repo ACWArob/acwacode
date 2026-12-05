@@ -16,6 +16,7 @@ import { forgetPairing, pair, type Pairing } from "../server.ts";
 import { ChatView } from "./ChatView.tsx";
 import "./panel.css";
 import { PlanView } from "./PlanView.tsx";
+import { SharedTabBanner, usePanelTab } from "./ShareTab.tsx";
 import { TasksView } from "./TasksView.tsx";
 import { themeCss } from "./theme.ts";
 import { errorText, IconButton, stop, STOP_FAILED } from "./ui.tsx";
@@ -83,6 +84,7 @@ function usePrefill(add: (text: string) => void) {
 function Panel({ pairing }: { readonly pairing: Pairing }) {
   const server = useServer(pairing);
   const host = useHostState();
+  const tab = usePanelTab();
   const [stopError, setStopError] = useState("");
   const [view, setView] = useState<View>("chat");
   const [openChat, setOpenChat] = useState<ThreadId | null>(null);
@@ -161,11 +163,13 @@ function Panel({ pairing }: { readonly pairing: Pairing }) {
         <p className="banner">{STATUS[server.status]}</p>
       )}
       {stopError && <p className="banner">{stopError}</p>}
+      <SharedTabBanner host={host} />
       {/* All stay mounted, so switching views keeps a half-written message or plan. */}
       <main hidden={view !== "chat"}>
         <ChatView
           server={server}
           host={host}
+          tab={tab}
           kotraiUrl={kotraiUrl}
           openChat={openChat}
           setOpenChat={setOpenChat}

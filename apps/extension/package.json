@@ -25,6 +25,7 @@
     "@types/chrome": "^0.3.9",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
+    "jsdom": "^30.0.1",
     "vite": "catalog:",
     "vite-plus": "catalog:"
   }

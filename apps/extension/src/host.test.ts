@@ -12,6 +12,7 @@ interface FakeTab {
   windowId: number;
   url: string;
   title: string;
+  active?: boolean;
 }
 
 const USER_WINDOW = 1;
@@ -24,6 +25,7 @@ const setup = () => {
   const touched = new Set<number>();
   const windows: Array<number> = [];
   const released: Array<number> = [];
+  const guarded = new Set<number>();
   const pings: Array<string> = [];
   const fake = {
     outcome: (_action: PageAction): unknown =>
@@ -37,6 +39,8 @@ const setup = () => {
     lastTab: 1,
     denied: [] as Array<string>,
     opening: undefined as Promise<void> | undefined,
+    panels: new Set([USER_WINDOW]),
+    shown: [] as Array<number>,
   };
   const touch = (tabId: number) => {
     touched.add(tabId);
@@ -46,7 +50,15 @@ const setup = () => {
   const windowIsOpen = (windowId: number) =>
     [...tabs.values()].some((tab) => tab.windowId === windowId);
   const browser: Browser = {
-    getTab: async (tabId) => tabs.get(tabId) ?? null,
+    getTab: async (tabId) => {
+      const tab = tabs.get(tabId);
+      return tab ? { ...tab, active: tab.active === true } : null;
+    },
+    panelOpen: async (windowId) => fake.panels.has(windowId),
+    screenshotShown: async (windowId) => {
+      fake.shown.push(windowId);
+      return { data: "shown", width: 1, height: 1 };
+    },
     openTab: async (windowId) => {
       await fake.opening;
       let target = windowId;
@@ -61,10 +73,14 @@ const setup = () => {
     navigate: async (tabId, url) => void (touch(tabId).url = fake.redirect ?? url),
     settle: async () => {},
     protect: async (tabId, denied) => {
+      guarded.add(tabId);
       touched.add(tabId);
       fake.denied = denied.flatMap((owner) => owner.owns);
     },
-    release: async (tabId) => void released.push(tabId),
+    release: async (tabId) => {
+      guarded.delete(tabId);
+      released.push(tabId);
+    },
     isBlockedDownload: async () => fake.download,
     page: async (tabId, action) => {
       touch(tabId);
@@ -85,7 +101,7 @@ const setup = () => {
     save: () => {},
     needsUser: (_threadId, _title, message) => pings.push(message),
   });
-  return { host, tabs, touched, windows, windowIsOpen, released, pings, fake };
+  return { host, tabs, touched, windows, windowIsOpen, released, guarded, pings, fake };
 };
 
 let requests = 0;
@@ -284,5 +300,182 @@ describe("browser host", () => {
       (await host.handle(request("click", { ref: 1 }, { runId: "run-2" }))).error?.message,
     ).toContain("download");
     expect(pings).toHaveLength(2);
+  });
+});
+
+const DOCS = 10;
+const unshared = "no longer sharing";
+
+/** The user reads a page in their own window, next to the bank tab, with the panel open. */
+const sharing = async () => {
+  const made = setup();
+  const { host, tabs, fake } = made;
+  tabs.set(DOCS, {
+    windowId: USER_WINDOW,
+    url: "https://docs.example/",
+    title: "Docs",
+    active: true,
+  });
+  fake.outcome = (action) =>
+    action.type === "share"
+      ? { url: "https://docs.example/", title: "Docs", selection: "", text: "Words" }
+      : { ok: true, result: { url: "https://docs.example/", title: "Docs" } };
+  const switchTo = async (tabId: number) => {
+    for (const [id, tab] of tabs) if (tab.windowId === USER_WINDOW) tab.active = id === tabId;
+    await host.onTabActivated(tabId, USER_WINDOW);
+  };
+  expect(await host.share(DOCS, USER_WINDOW)).toBe("");
+  return { ...made, switchTo };
+};
+
+const click = (overrides: Partial<AgentBrowserRequest> = {}) =>
+  request("click", { ref: 1 }, overrides);
+
+describe("the shared tab", () => {
+  it("is acted on only by the chat it was sent to, and no other tab of the user's is", async () => {
+    const { host, touched, fake } = await sharing();
+    // Sharing alone gives no agent anything.
+    expect((await host.handle(click())).error?.message).toContain("browser_open");
+    expect(touched.size).toBe(0);
+    expect(await host.sendShared("t1", USER_WINDOW)).toMatchObject({ text: "Words" });
+    expect((await host.handle(click())).error).toBeUndefined();
+    await host.handle(request("read", {}));
+    expect(fake.actions.at(-1)).toEqual({ type: "read", offset: 0, shared: true });
+    expect(fake.banners.at(-1)).toBe("using");
+    const other = await host.handle(click({ threadId: ThreadId.make("t2") }));
+    expect(other.error).toBeDefined();
+    expect([...touched]).toEqual([DOCS]);
+  });
+
+  it("stays open when the agent is done, and is photographed without being switched to", async () => {
+    const { host, tabs, fake, released } = await sharing();
+    await host.sendShared("t1", USER_WINDOW);
+    await host.handle(request("screenshot", undefined));
+    expect(fake.shown).toEqual([USER_WINDOW]);
+    await host.handle(request("done", {}));
+    expect(tabs.has(DOCS)).toBe(true);
+    expect(released).toContain(DOCS);
+    expect(fake.banners.at(-1)).toBe("off");
+  });
+
+  it("is never navigated by browser_open, which works in the agents window instead", async () => {
+    const { host, tabs } = await sharing();
+    await host.sendShared("t1", USER_WINDOW);
+    await host.handle(click());
+    await host.handle(open());
+    expect(tabs.get(DOCS)?.url).toBe("https://docs.example/");
+    const own = host.tasks().t1!.current;
+    expect(tabs.get(own)?.windowId).toBe(100);
+    await host.handle(request("done", {}));
+    expect(tabs.has(own)).toBe(false);
+    await host.handle(request("read", {}));
+    expect((await host.handle(click())).error).toBeUndefined();
+    expect(tabs.has(DOCS)).toBe(true);
+  });
+
+  type Sharing = Awaited<ReturnType<typeof sharing>>;
+
+  it.each<[string, (made: Sharing) => Promise<unknown>]>([
+    ["sharing is turned off", ({ host }) => host.unshare()],
+    [
+      "the user switches tabs, even if they switch back",
+      async ({ switchTo }) => {
+        await switchTo(1);
+        await switchTo(DOCS);
+      },
+    ],
+    ["the panel closes", ({ host }) => host.onPanelClosed(USER_WINDOW)],
+    [
+      "the tab changed before Chrome said so",
+      async ({ tabs }) => void (tabs.get(DOCS)!.active = false),
+    ],
+    ["the panel is gone before Chrome said so", async ({ fake }) => fake.panels.clear()],
+    ["the tab is dragged to another window", ({ host }) => host.onTabDetached(DOCS, USER_WINDOW)],
+  ])("is out of reach once %s", async (_when, end) => {
+    const made = await sharing();
+    const { host, fake, released } = made;
+    await host.sendShared("t1", USER_WINDOW);
+    await host.handle(click());
+    await end(made);
+    const before = fake.actions.length;
+    for (const call of [click(), request("read", {}), request("screenshot", undefined)]) {
+      expect((await host.handle(call)).error?.message).toContain(unshared);
+    }
+    expect(fake.actions.length).toBe(before);
+    expect(fake.shown).toEqual([]);
+    expect(released).toContain(DOCS);
+  });
+
+  it("is not read for the agent when sharing ends during the call", async () => {
+    const { host, fake } = await sharing();
+    await host.sendShared("t1", USER_WINDOW);
+    const answer = fake.outcome;
+    fake.outcome = (action) => {
+      if (action.type === "read") void host.unshare();
+      return answer(action);
+    };
+    const read = await host.handle(request("read", {}));
+    expect(read.result).toBeUndefined();
+    expect(read.error?.message).toContain(unshared);
+  });
+
+  it.each<[string, (made: Sharing) => Promise<unknown>]>([
+    ["Stop", ({ host }) => host.stop("t1", "run-1")],
+    ["unsharing", ({ host }) => host.unshare()],
+  ])("is left unguarded and unreported when %s lands during a click", async (_name, end) => {
+    const made = await sharing();
+    const { host, fake, released } = made;
+    await host.sendShared("t1", USER_WINDOW);
+    const answer = fake.outcome;
+    let ended: Promise<unknown> = Promise.resolve();
+    fake.outcome = (action) => {
+      if (action.type === "click") ended = end(made);
+      return answer(action);
+    };
+    const clicked = await host.handle(click());
+    await ended;
+    expect(clicked.result).toBeUndefined();
+    // Every guard that went on came off again.
+    expect(made.guarded.has(DOCS)).toBe(false);
+    expect(released).toContain(DOCS);
+  });
+
+  it("asks for a fresh read before using element numbers after the agent's own tab", async () => {
+    const { host } = await sharing();
+    await host.sendShared("t1", USER_WINDOW);
+    await host.handle(open());
+    await host.sendShared("t1", USER_WINDOW);
+    expect((await host.handle(click())).error?.reason).toBe("stale_ref");
+    await host.handle(request("read", {}));
+    expect((await host.handle(click())).error).toBeUndefined();
+  });
+
+  it("falls back to no other tab of the agent's own when it is taken back", async () => {
+    const { host, fake } = await sharing();
+    await host.handle(open());
+    await host.sendShared("t1", USER_WINDOW);
+    await host.unshare();
+    const before = fake.actions.length;
+    expect((await host.handle(click())).error?.message).toContain(unshared);
+    expect(fake.actions.length).toBe(before);
+  });
+
+  it("is refused to a run the user stopped, and let go when a run finishes", async () => {
+    const { host, released } = await sharing();
+    await host.sendShared("t1", USER_WINDOW);
+    await host.handle(click());
+    await host.onThreads([shell("running")]);
+    await host.onThreads([shell("completed")]);
+    expect(released).toEqual([DOCS]);
+    await host.stop("t1", "run-2");
+    expect((await host.handle(click({ runId: "run-2" }))).error?.message).toContain("stopped");
+  });
+
+  it("can only be the web page the user is on", async () => {
+    const { host, tabs } = await sharing();
+    expect(await host.share(1, USER_WINDOW)).not.toBe("");
+    tabs.get(DOCS)!.url = "chrome://settings/";
+    expect(await host.share(DOCS, USER_WINDOW)).not.toBe("");
+    expect(await host.sendShared("t1", 2)).toBeNull();
   });
 });

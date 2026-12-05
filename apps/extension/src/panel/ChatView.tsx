@@ -5,33 +5,36 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2ThreadShell,
   ProjectId,
-  type ThreadId,
+  ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
 import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
 import * as Effect from "effect/Effect";
-import { ArrowLeft, ArrowUp, ExternalLink, Globe, Search, Square, X } from "lucide-react";
+import {
+  ArrowUp,
+  Check,
+  Copy,
+  ExternalLink,
+  Globe,
+  History,
+  Search,
+  Square,
+  SquarePen,
+} from "lucide-react";
 import { useState } from "react";
 
 import { rememberChat } from "../chats.ts";
 import type { HostState, TaskTabs } from "../host.ts";
-import { readSession, SESSION, showTab } from "../messages.ts";
+import { readSession, SESSION, showTab, tellWorker } from "../messages.ts";
 import { isRunning, statusLabel } from "../threads.ts";
 import mark from "../../../../assets/kotrai/north-star-small.svg";
-import {
-  chatRows,
-  type ChatRow,
-  chatSend,
-  type ChatStep,
-  type PageAttachment,
-  recentChats,
-} from "./chat.ts";
+import { chatRows, type ChatRow, chatSend, type ChatStep, recentChats } from "./chat.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { defaultSelection } from "./models.ts";
 import { PromptBox } from "./PromptBox.tsx";
-import { replyCommand } from "./replies.ts";
-import { readThisPage } from "./thisPage.ts";
+import { pendingQuestions, replyCommand } from "./replies.ts";
+import { isSharingHere, type PanelTab, ShareRow } from "./ShareTab.tsx";
 import {
   ApprovalNotice,
   errorText,
@@ -50,13 +53,30 @@ const SHOWN_STEPS = 4;
 interface Props {
   readonly server: Server;
   readonly host: HostState | undefined;
+  readonly tab: PanelTab;
   readonly kotraiUrl: string;
   readonly openChat: ThreadId | null;
   readonly setOpenChat: (threadId: ThreadId | null) => void;
 }
 
 /** Keyed by chat, so a half-written message never follows you into another thread. */
-export const ChatView = (props: Props) => <Conversation key={props.openChat ?? "new"} {...props} />;
+export function ChatView(props: Props) {
+  /** With no chat open: a blank new one, rather than the history. */
+  const [blank, setBlank] = useState(false);
+  const show = (next: boolean) => {
+    setBlank(next);
+    props.setOpenChat(null);
+  };
+  return (
+    <Conversation
+      key={props.openChat ?? "new"}
+      {...props}
+      blank={blank}
+      onHistory={() => show(false)}
+      onNewChat={() => show(true)}
+    />
+  );
+}
 
 const ago = (at: number, now: number) => {
   const minutes = Math.max(0, Math.round((now - at) / 60_000));
@@ -64,21 +84,25 @@ const ago = (at: number, now: number) => {
   return minutes < 1_440 ? `${Math.round(minutes / 60)}h` : `${Math.round(minutes / 1_440)}d`;
 };
 
-const hostOf = (url: string) => new URL(url).host;
+const needsUser = (host: HostState | undefined, threadId: ThreadId) =>
+  host?.tasks[threadId]?.needsUser === true ||
+  (host?.shared?.threadId === threadId && host.shared.use?.needsUser === true);
+
+function Welcome() {
+  return (
+    <div className="scroll empty">
+      <img src={mark} alt="" />
+      <p>Ask an agent anything, share this tab to ask about it, or have it work in your browser.</p>
+    </div>
+  );
+}
 
 function Recents(props: Pick<Props, "server" | "host" | "setOpenChat">) {
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
   const { shell } = props.server;
   const chats = shell ? recentChats(shell, query, SHOWN_CHATS) : [];
-  if (shell && shell.threads.length === 0) {
-    return (
-      <div className="scroll empty">
-        <img src={mark} alt="" />
-        <p>Ask an agent anything, or have it do something in your browser.</p>
-      </div>
-    );
-  }
+  if (shell && shell.threads.length === 0) return <Welcome />;
   return (
     <div className="scroll recents">
       <label className="search">
@@ -94,9 +118,7 @@ function Recents(props: Pick<Props, "server" | "host" | "setOpenChat">) {
         {chats.map(({ thread, project, at }) => (
           <li key={thread.id}>
             <button type="button" onClick={() => props.setOpenChat(thread.id)}>
-              <StatusDot
-                status={statusLabel(thread, props.host?.tasks[thread.id]?.needsUser === true)}
-              />
+              <StatusDot status={statusLabel(thread, needsUser(props.host, thread.id))} />
               <span className="title">{thread.title}</span>
               <span className="meta">
                 <span>{project}</span>
@@ -139,6 +161,31 @@ function Steps({ steps }: { readonly steps: ReadonlyArray<ChatStep> }) {
   );
 }
 
+function Reply({ text, streaming }: { readonly text: string; readonly streaming: boolean }) {
+  const [copied, setCopied] = useState<boolean>();
+  const copy = () =>
+    void navigator.clipboard.writeText(text).then(
+      () => {
+        setCopied(true);
+        setTimeout(() => setCopied(undefined), 1_500);
+      },
+      () => setCopied(false),
+    );
+  return (
+    <div className="reply">
+      <Markdown text={text} />
+      {!streaming && (
+        <IconButton
+          label={copied === undefined ? "Copy reply" : copied ? "Copied" : "Could not copy"}
+          onClick={copy}
+        >
+          {copied ? <Check /> : <Copy />}
+        </IconButton>
+      )}
+    </div>
+  );
+}
+
 function Row(props: {
   readonly row: ChatRow;
   readonly pendingId: string | undefined;
@@ -153,14 +200,14 @@ function Row(props: {
           {row.page && (
             <a className="page-tag" href={row.page.url} target="_blank" rel="noreferrer">
               <Globe aria-hidden />
-              {row.page.url.replace(/^https?:\/\//, "")}
+              <span>{row.page.title || row.page.url.replace(/^https?:\/\//, "")}</span>
               {row.page.quoted > 0 && ` · ${row.page.quoted} characters selected`}
             </a>
           )}
         </div>
       );
     case "agent":
-      return <Markdown text={row.text} />;
+      return <Reply text={row.text} streaming={row.streaming} />;
     case "steps":
       return <Steps steps={row.steps} />;
     case "question": {
@@ -207,14 +254,19 @@ function TabNotice({ tabs }: { readonly tabs: TaskTabs | undefined }) {
   );
 }
 
-function Conversation(props: Props) {
+function Conversation(
+  props: Props & {
+    readonly blank: boolean;
+    readonly onHistory: () => void;
+    readonly onNewChat: () => void;
+  },
+) {
   const { server, openChat } = props;
   const thread: OrchestrationV2ThreadShell | undefined = server.shell?.threads.find(
     (each) => each.id === openChat,
   );
   const live = useThread(server.client, openChat);
   const [text, setText] = useState("");
-  const [page, setPage] = useState<PageAttachment | null>(null);
   const [picked, setPicked] = useState<ModelSelection | null>(null);
   const [projectId, setProjectId] = useState("");
   const [sending, setSending] = useState(false);
@@ -222,7 +274,8 @@ function Conversation(props: Props) {
 
   const model = picked ?? thread?.modelSelection ?? defaultSelection(server.config);
   const tabs = openChat ? props.host?.tasks[openChat] : undefined;
-  const status = thread ? statusLabel(thread, tabs?.needsUser === true) : "";
+  const status = thread ? statusLabel(thread, needsUser(props.host, thread.id)) : "";
+  const sharing = isSharingHere(props.host, props.tab);
   const running = thread !== undefined && isRunning(thread);
   const projection = live?.view.projection ?? null;
   const rows = chatRows(projection);
@@ -271,18 +324,30 @@ function Conversation(props: Props) {
         ? { thread, projection: projection ?? undefined }
         : {
             thread: null,
+            threadId: ThreadId.make(newId()),
             projectId: projectId
               ? ProjectId.make(projectId)
               : (await Effect.runPromise(client[WS_METHODS.projectsEnsureScratch]({}))).projectId,
             runtimeMode: server.config!.settings.defaultRuntimeMode,
           };
-      const sent = chatSend({ target, text: value, page, model, newId });
+      // An answer to the agent's question is just the words.
+      const answering = thread && pendingQuestions(thread, projection ?? undefined).length > 0;
+      let shared = null;
+      if (sharing && !answering) {
+        shared = await tellWorker({
+          type: "sendShared",
+          threadId: thread?.id ?? target.threadId!,
+          windowId: props.tab.windowId!,
+        });
+        if (!shared)
+          throw new Error("Could not read the shared tab. Share it again, or turn it off.");
+      }
+      const sent = chatSend({ target, text: value, shared, model, newId });
       await deliver(sent.threadId, startedAt, async () => {
         if (sent.type === "command") await dispatch(sent.command);
         else await Effect.runPromise(client[ORCHESTRATION_V2_WS_METHODS.launchThread](sent.input));
       });
       setText("");
-      setPage(null);
       setError("");
       props.setOpenChat(sent.threadId);
     } catch (cause) {
@@ -304,27 +369,19 @@ function Conversation(props: Props) {
     }).catch((cause: unknown) => setError(errorText(cause, "That did not reach kotrai.")));
   };
 
-  const attach = () => {
-    if (page) return setPage(null);
-    void readThisPage().then(
-      (read) => {
-        setPage(read);
-        setError("");
-      },
-      (cause: unknown) => setError(errorText(cause, "Could not read this page.")),
-    );
-  };
-
   return (
     <div className="chat">
       {openChat ? (
         <>
           <div className="chat-bar">
-            <IconButton label="All chats" onClick={() => props.setOpenChat(null)}>
-              <ArrowLeft />
+            <IconButton label="Chat history" onClick={props.onHistory}>
+              <History />
             </IconButton>
             {status && <StatusDot status={status} />}
             <strong>{thread?.title ?? projection?.thread.title ?? "Chat"}</strong>
+            <IconButton label="New chat" onClick={props.onNewChat}>
+              <SquarePen />
+            </IconButton>
             <a
               className="icon"
               href={href}
@@ -364,8 +421,26 @@ function Conversation(props: Props) {
             </div>
           </div>
         </>
+      ) : props.blank ? (
+        <>
+          <div className="chat-bar">
+            <IconButton label="Chat history" onClick={props.onHistory}>
+              <History />
+            </IconButton>
+            <strong>New chat</strong>
+          </div>
+          <Welcome />
+        </>
       ) : (
-        <Recents server={server} host={props.host} setOpenChat={props.setOpenChat} />
+        <>
+          <div className="chat-bar">
+            <strong>History</strong>
+            <IconButton label="New chat" onClick={props.onNewChat}>
+              <SquarePen />
+            </IconButton>
+          </div>
+          <Recents server={server} host={props.host} setOpenChat={props.setOpenChat} />
+        </>
       )}
       <div className="dock">
         {thread && <ApprovalNotice thread={thread} href={href} onDecline={decline} />}
@@ -401,26 +476,9 @@ function Conversation(props: Props) {
           value={text}
           onChange={setText}
           onSubmit={() => void send(text)}
-          attached={
-            page && (
-              <div className="attached">
-                <Globe aria-hidden />
-                <span>
-                  {hostOf(page.url)}
-                  {page.selection ? ` · ${page.selection.length} characters selected` : ""}
-                </span>
-                <IconButton label="Remove page" onClick={() => setPage(null)}>
-                  <X />
-                </IconButton>
-              </div>
-            )
-          }
+          attached={<ShareRow host={props.host} tab={props.tab} onError={setError} />}
         >
           <ModelPicker config={server.config} value={model} onChange={setPicked} />
-          <button type="button" className="chip" aria-pressed={page !== null} onClick={attach}>
-            <Globe aria-hidden />
-            This page
-          </button>
           <span className="grow" />
           {running && (
             <IconButton
@@ -445,8 +503,9 @@ function Conversation(props: Props) {
         </PromptBox>
         {model && isChatOnlyModel(model.model) && (
           <p className="hint">
-            Chat only, no browser control. kotrai may hand a link or a request to act to an agent
-            that can.
+            {sharing
+              ? "Chat only: it gets the shared tab's text but cannot act. kotrai may hand a request to act to an agent that can use the tab."
+              : "Chat only, no browser control. kotrai may hand a link or a request to act to an agent that can."}
           </p>
         )}
       </div>
