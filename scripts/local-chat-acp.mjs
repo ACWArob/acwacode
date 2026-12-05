@@ -39,6 +39,8 @@ const DEEP_CONTEXT_LENGTH = 8192;
 // Context lengths to load with, largest first; the memory guard picks.
 const FAST_CONTEXTS = [32768, 16384];
 const DEEP_CONTEXTS = [32768, 24576, 16384];
+// The agent's steps are small enough for deep's shortest context, when only that fits.
+const AGENT_DEEP_CONTEXTS = [...DEEP_CONTEXTS, DEEP_CONTEXT_LENGTH];
 // LM Studio's REST load rejects the KV cache fields; the SDK it ships with its plugins takes them.
 const SDK_PATHS = process.env.LOCAL_LMSTUDIO_SDK
   ? [process.env.LOCAL_LMSTUDIO_SDK]
@@ -1000,19 +1002,28 @@ async function loadModel(model, deep, context) {
   if (!loaded.ok) log(`lms load failed: ${loaded.stderr.slice(0, 300)}`);
 }
 
-/** The context `model` is loaded with, from LM Studio's `/api/v1/models`; undefined when unknown. */
-export function loadedContext(listing, model) {
-  const instances = (listing?.models ?? []).flatMap((entry) => entry?.loaded_instances ?? []);
-  return instances.find((instance) => String(instance?.id).includes(model))?.config?.context_length;
-}
+/** How `model` is loaded, from LM Studio's `/api/v1/models`; undefined when unknown. */
+const loadedSettings = (listing, model) =>
+  (listing?.models ?? [])
+    .flatMap((entry) => entry?.loaded_instances ?? [])
+    .find((instance) => String(instance?.id).includes(model))?.config;
 
-const fetchLoadedContext = (model) =>
+export const loadedContext = (listing, model) => loadedSettings(listing, model)?.context_length;
+
+/**
+ * Whether a loaded copy has less context than a load here would give it. Deep may be loaded small
+ * to fit in memory, with all of it for one request; LM Studio's own reload splits it four ways.
+ */
+export const isShortLoad = (settings, deep) =>
+  settings?.context_length < CONTEXT_LENGTH &&
+  !(deep && settings.context_length >= DEEP_CONTEXT_LENGTH && settings.parallel === 1);
+
+const fetchListing = () =>
   fetch(`${ROOT}/api/v1/models`, { signal: AbortSignal.timeout(5000) })
     .then((response) => (response.ok ? response.json() : undefined))
-    .then(
-      (listing) => loadedContext(listing, model),
-      () => undefined,
-    );
+    .catch(() => undefined);
+
+const fetchLoadedContext = async (model) => loadedContext(await fetchListing(), model);
 
 async function requireServer(model) {
   if ((await modelsUp(5000)) !== undefined) return;
@@ -1065,12 +1076,12 @@ async function measureFit(model, contexts) {
  * LM Studio's estimate counts whatever is still loaded, so measuring first always said no.
  * `retry` skips the pause after a refused load. Returns { ok } or { ok: false, reason, refused, top }.
  */
-export async function swapToDeep(deepId, { signal, retry = false } = {}) {
+export async function swapToDeep(deepId, { signal, retry = false, small = false } = {}) {
   const hasLms = NodeFS.existsSync(LMS);
   await waitOutSwap(signal);
   signal?.throwIfAborted();
   const alreadyLoaded = async () => {
-    const state = hasLms ? await loadedWell(deepId) : { ps: "", present: false, ok: false };
+    const state = hasLms ? await loadedWell(deepId, small) : { ps: "", present: false, ok: false };
     if (state.ok) touchLease(deepId);
     return state;
   };
@@ -1101,7 +1112,7 @@ export async function swapToDeep(deepId, { signal, retry = false } = {}) {
           return { ok: true };
         }
       }
-      const verdict = await measureFit(deepId, DEEP_CONTEXTS);
+      const verdict = await measureFit(deepId, small ? AGENT_DEEP_CONTEXTS : DEEP_CONTEXTS);
       signal?.throwIfAborted();
       if (!verdict.ok) {
         log(`deep model skipped: ${verdict.reason}`);
@@ -1135,11 +1146,11 @@ export async function sharedDeepModel({ image = false, signal } = {}) {
 }
 
 /** Whether `model` is loaded, and with no less context than a load here would give it. */
-async function loadedWell(model) {
+async function loadedWell(model, deep = false) {
   const ps = await loadedModels();
   const present = ps.includes(model);
   // LM Studio's just-in-time load can leave it with less context than any load here would.
-  const short = present && (await fetchLoadedContext(model)) < CONTEXT_LENGTH;
+  const short = present && isShortLoad(loadedSettings(await fetchListing(), model), deep);
   return { ps, present, ok: present && !short };
 }
 
@@ -1172,10 +1183,10 @@ const loadFast = (model, signal) =>
  */
 export async function ensureModel(
   model,
-  { deep = false, exact = false, image = false, signal } = {},
+  { deep = false, exact = false, image = false, small = false, signal } = {},
 ) {
   if (deep) {
-    const swap = await swapToDeep(model, { signal });
+    const swap = await swapToDeep(model, { signal, small });
     if (!swap.ok) throw new DeepRefusedError(swap.reason);
   } else {
     if (!exact) {
@@ -1549,16 +1560,18 @@ const BROWSER_TOOLS = [
   "browser_click",
   "browser_type",
   "browser_select",
+  "browser_scroll",
   "browser_wait",
   "browser_done",
 ];
 const BROWSER_PROMPT = `
 This task is done in the user's Chrome. More tools:
 - browser_open {"url": "..."}: open a web page
-- browser_read {}: the page's text and numbered elements; call it after opening or changing a page
+- browser_read {}: the page's numbered elements and text; call it after opening or changing a page. {"offset": n} reads on
 - browser_click {"ref": 3}: click element 3
 - browser_type {"ref": 3, "text": "..."}: fill field 3
 - browser_select {"ref": 3, "value": "..."}: choose in dropdown 3
+- browser_scroll {"direction": "down"}: move one screen
 - browser_wait {"text": "..."}: wait for text to appear
 - browser_done {"keepOpen": false}: when finished; true if the user must do something in the page
 Never fill passwords or codes: call browser_done with keepOpen true and ask the user.`;
@@ -1634,9 +1647,34 @@ const browserArgs = (args) =>
   Object.fromEntries(
     Object.entries(args).map(([key, value]) => [
       key,
-      (key === "ref" || key === "ms") && typeof value === "string" ? Number(value) : value,
+      (key === "ref" || key === "ms" || key === "offset") && typeof value === "string"
+        ? Number(value)
+        : value,
     ]),
   );
+
+/**
+ * A page too long for a small context keeps its numbered elements, which every next step needs,
+ * and gives up text first. Each is cut at a line.
+ */
+export function compactPage(result, cap) {
+  if (result.length <= cap) return result;
+  const split = result.indexOf("\nTEXT\n");
+  const lines = (text, limit) =>
+    text.length <= limit ? text : text.slice(0, Math.max(text.lastIndexOf("\n", limit), 0));
+  if (split < 0) return `${lines(result, cap)}\n[cut]`;
+  const elements = result.slice(0, split);
+  const kept = lines(elements, Math.floor(cap * 0.75));
+  const text = lines(result.slice(split), Math.max(cap - kept.length, 0));
+  return [
+    kept,
+    kept.length < elements.length && "[more elements not shown]",
+    text,
+    kept.length + text.length < result.length && "[page text cut]",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 /** One agent step from a model reply, or undefined when it can't be read. */
 export function parseAgentStep(text, tools = AGENT_TOOLS) {
@@ -1693,6 +1731,7 @@ const AGENT_TOOL_INFO = {
   search: { kind: "search", title: (a) => `Search "${String(a.pattern ?? "").slice(0, 60)}"` },
   run: { kind: "execute", title: (a) => String(a.command ?? "").slice(0, 120) },
   write_file: { kind: "edit", title: (a) => `Write ${a.path ?? ""}` },
+  ...Object.fromEntries(BROWSER_TOOLS.map((tool) => [tool, { kind: "other", title: () => tool }])),
 };
 
 const READ_ONLY_COMMANDS = new Set([
@@ -2099,7 +2138,7 @@ export async function runLocalAgent({
       onToolResult?.(id, false, "Skipped a repeated call.");
     } else {
       output = BROWSER_TOOLS.includes(parsed.tool)
-        ? capOutput(cwd, await browser(parsed.tool, browserArgs(parsed.args)))
+        ? compactPage(await browser(parsed.tool, browserArgs(parsed.args)), AGENT_OUTPUT_CAP)
         : await runAgentTool(
             cwd,
             parsed.tool,
@@ -2123,7 +2162,7 @@ export async function runLocalAgent({
     }
     calls.set(key, { count: (earlier?.count ?? 0) + 1, output: earlier?.output ?? output });
     // The page moves on after an action, so reading or waiting again is not a repeat.
-    if (/^browser_(open|click|type|select)$/.test(parsed.tool)) {
+    if (/^browser_(open|click|type|select|scroll)$/.test(parsed.tool)) {
       for (const seen of calls.keys())
         if (/"tool":"browser_(read|wait)"/.test(seen)) calls.delete(seen);
     }
@@ -2509,7 +2548,7 @@ function runAgent() {
     const deepId = await findDeepModel();
     const fallback = (notice) => answerOnE4B(sessionId, session, signal, turn, notice);
     if (deepId === undefined) return fallback(DEEP_MISSING);
-    const swap = await swapToDeep(deepId, { signal });
+    const swap = await swapToDeep(deepId, { signal, small: true });
     if (!swap.ok) return fallback(withUsers(swap.refused ? DEEP_REFUSED : DEEP_BUSY, swap.top));
     return withDeepLease(deepId, () => runTools(sessionId, session, signal, turn, deepId, true));
   };
@@ -2536,7 +2575,8 @@ function runAgent() {
       browser: bridge && ((tool, args) => bridge.call(tool, args)),
       // Between steps LM Studio can unload the model and reload it with a much shorter context.
       context: async () => {
-        if (NodeFS.existsSync(LMS)) current = await ensureModel(model, { deep, signal });
+        if (NodeFS.existsSync(LMS))
+          current = await ensureModel(model, { deep, small: true, signal });
         return contextOf(current);
       },
       replyTokens: maxTokens,
@@ -2548,7 +2588,7 @@ function runAgent() {
       complete: (messages, tools) =>
         completeAgentStep(current, messages, signal, maxTokens, tools).catch(async (error) => {
           if (signal.aborted || !/unloaded/i.test(String(error?.message))) throw error;
-          const again = await ensureModel(model, { deep, signal });
+          const again = await ensureModel(model, { deep, small: true, signal });
           return completeAgentStep(again, messages, signal, maxTokens, tools);
         }),
       onToolCall: (id, tool, args) =>

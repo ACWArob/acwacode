@@ -52,6 +52,8 @@ interface AgentRun {
 interface LocalChatModule {
   readonly AGENT: string;
   readonly runLocalAgent: (run: AgentRun) => Promise<string>;
+  readonly compactPage: (result: string, cap: number) => string;
+  readonly isShortLoad: (settings: object, deep: boolean) => boolean;
   readonly openMcpBridge: (server: {
     readonly command: string;
     readonly args: ReadonlyArray<string>;
@@ -179,6 +181,8 @@ const {
   runAgentTool,
   runLocalAgent,
   openMcpBridge,
+  compactPage,
+  isShortLoad,
   estimateRequestTokens,
   fitMessages,
   stripThinking,
@@ -436,6 +440,25 @@ describe("local agent", () => {
     bridge.close();
     expect(model.seen[1]).toContain('{"name":"browser_type","arguments":{"ref":3,"text":"hi"}}');
     expect(model.seen[2]).toContain("RESULT of browser_click:\nError:");
+  });
+
+  it("cuts a long page's text before its numbered elements, which the next step needs", () => {
+    const elements = Array.from({ length: 40 }, (_, ref) => `[${ref}] button "b${ref}"`);
+    const page = ["http://a.test/", "ELEMENTS", ...elements, "", "TEXT", "x\n".repeat(900)];
+    const cut = compactPage(page.join("\n"), 1400);
+    expect(cut).toContain('[39] button "b39"');
+    expect(cut.length).toBeLessThan(1500);
+    expect(cut).toContain("[page text cut]");
+    expect(compactPage("short", 1400)).toBe("short");
+  });
+
+  it.each([
+    ["deep loaded small on purpose", { context_length: 8192, parallel: 1 }, true, false],
+    ["deep as LM Studio reloads it", { context_length: 8192, parallel: 4 }, true, true],
+    ["the fast model loaded small", { context_length: 8192, parallel: 1 }, false, true],
+    ["a full load", { context_length: 32768, parallel: 1 }, false, false],
+  ])("tells a short load from a good one: %s", (_name, settings, deep, short) => {
+    expect(isShortLoad(settings, deep)).toBe(short);
   });
 
   it("keeps reads inside the folder and runs commands only after approval", async () => {
@@ -1647,7 +1670,7 @@ describe("local chat agent over stdio", () => {
       expect(messageText(agent.notifications)).toBe("Done with tools");
       expect(chips(agent.notifications)).toEqual([`${DEEP_BUSY} · top: ${TOP_USERS}`]);
       expect(agent.lmsCalls().filter((call) => call.startsWith("load"))).toEqual([
-        ...[32768, 24576, 16384].map(
+        ...[32768, 24576, 16384, 8192].map(
           (context) => `load ${QWEN} --context-length ${context} --parallel 1 --estimate-only`,
         ),
         "load gemma-4-e4b-it --context-length 32768 --parallel 1 --estimate-only",
