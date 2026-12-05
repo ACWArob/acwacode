@@ -1,4 +1,3 @@
-import { applyShellStreamEvent } from "@t3tools/client-runtime/state/shell";
 import {
   type AgentBrowserState,
   ORCHESTRATION_V2_WS_METHODS,
@@ -24,6 +23,7 @@ import {
   type Pairing,
   type ServerClient,
 } from "../server.ts";
+import { applyShellItem } from "../threads.ts";
 
 /** `undefined` while storage is still being read. */
 export function usePairing() {
@@ -69,13 +69,7 @@ export function useServer(pairing: Pairing): Server {
           yield* current[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
             Stream.runForEach((item) =>
               Effect.sync(() => {
-                if (item.kind === "snapshot") latest = item.snapshot;
-                else if (
-                  latest &&
-                  item.kind !== "synchronized" &&
-                  item.kind !== "snapshot-required"
-                )
-                  latest = applyShellStreamEvent(latest, item);
+                latest = applyShellItem(latest, item);
                 setShell(latest);
               }),
             ),

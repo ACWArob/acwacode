@@ -226,3 +226,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-04 — A 75% swap limit kept blocking the deep local model with RAM free — macOS shrinks the swap file as it empties, so judge by `memory_pressure`, not swap percent.
 - 2026-12-04 — The local agent died on E4B with "context size exceeded" — LM Studio auto-loads an expired model at 8192 shared by 4 slots, so re-check the loaded context before every agent step, not once per task.
 - 2026-12-04 — Agents saw only the tag of a browser tool failure, not its sentence — a `Schema.TaggedError` `message` getter is not encoded; give MCP failures a real `message` field.
+- 2026-12-04 — The Chrome extension's thread list emptied seconds after connecting (Tasks, pings and Stop all lost running threads) — `subscribeShell` follows up with project-only `snapshot` items; merge them with `mergeShellSnapshotProjects`, never assign.

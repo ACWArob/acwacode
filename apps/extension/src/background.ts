@@ -9,7 +9,6 @@ import {
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
-import { applyShellStreamEvent } from "@t3tools/client-runtime/state/shell";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -20,7 +19,7 @@ import { emptyHostState, type Host, type HostState, makeHost } from "./host.ts";
 import { type PanelMessage, readSession, SESSION, showTab } from "./messages.ts";
 import { pagePrefill } from "./prefill.ts";
 import { keepConnected, loadPairing, onPairingChange, type ServerClient } from "./server.ts";
-import { alertFor, browserThreads, isFinished } from "./threads.ts";
+import { alertFor, applyShellItem, browserThreads, isFinished } from "./threads.ts";
 
 const KEEP_ALIVE = "kotrai-keep-alive";
 const MENU = { selection: "kotrai-selection", page: "kotrai-page", stopAll: "kotrai-stop-all" };
@@ -189,11 +188,10 @@ const session = Effect.fn(function* (current: ServerClient) {
   const shells = current[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}).pipe(
     Stream.runForEach((item) =>
       Effect.sync(() => {
-        if (item.kind === "snapshot") snapshot = item.snapshot;
-        else if (snapshot && item.kind !== "synchronized" && item.kind !== "snapshot-required") {
-          snapshot = applyShellStreamEvent(snapshot, item);
-        } else return;
-        onShell(current, snapshot);
+        const next = applyShellItem(snapshot, item);
+        if (next === null || next === snapshot) return;
+        snapshot = next;
+        onShell(current, next);
       }),
     ),
   );

@@ -1,10 +1,37 @@
 /** What a thread's shell means to the extension. */
+import {
+  applyShellStreamEvent,
+  mergeShellSnapshotProjects,
+} from "@t3tools/client-runtime/state/shell";
 import type {
   OrchestrationV2ShellSnapshot,
+  OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+
+/**
+ * `subscribeShell`'s items folded into one snapshot. A later "snapshot" may carry only project
+ * details, with no threads, so it is merged rather than taken as the whole truth.
+ */
+export function applyShellItem(
+  latest: OrchestrationV2ShellSnapshot | null,
+  item: OrchestrationV2ShellStreamItem,
+): OrchestrationV2ShellSnapshot | null {
+  if (item.kind === "snapshot") {
+    const { resolvedRepositoryIdentityRoots } = item;
+    return mergeShellSnapshotProjects(
+      latest,
+      item.snapshot,
+      resolvedRepositoryIdentityRoots && { resolvedRepositoryIdentityRoots },
+    );
+  }
+  if (latest === null || item.kind === "synchronized" || item.kind === "snapshot-required") {
+    return latest;
+  }
+  return applyShellStreamEvent(latest, item);
+}
 
 const FINISHED = new Set(["completed", "interrupted", "failed", "cancelled", "rolled_back"]);
 
