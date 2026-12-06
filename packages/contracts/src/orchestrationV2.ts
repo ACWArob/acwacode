@@ -497,6 +497,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   updatedAt: Schema.DateTimeUtc,
   archivedAt: Schema.NullOr(Schema.DateTimeUtc),
   autoArchivedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Archive once a run ends with nothing queued; cleared when the thread archives. */
+  archiveWhenDone: Schema.optional(Schema.Boolean),
   settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -3123,6 +3125,7 @@ export const OrchestrationV2Command = Schema.Union([
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
+    archiveWhenDone: Schema.optional(Schema.Boolean),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

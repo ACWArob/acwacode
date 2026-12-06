@@ -157,6 +157,11 @@ the message as its next turn. Pass `-` as the message to read it from stdin.
 2 when the agent waits for an answer you give in the app. Add `--json` for a
 result that always includes the thread id.
 
+For batch work that should not pile up in the sidebar, start with
+`--archive-when-done`: the server archives the thread once its last run ends,
+even if the script has already exited. `t3 thread archive <id>` and
+`t3 thread unarchive <id>` move a thread in and out of the archive.
+
 ## Remove an agent
 
 Approved agents appear under **Settings → Sharing & access** like other clients.

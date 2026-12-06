@@ -803,6 +803,10 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Branch name for the new worktree."),
     Flag.optional,
   ),
+  archiveWhenDone: Flag.Boolean("archive-when-done").pipe(
+    Flag.withDescription("Archive the thread when its run ends, even after this command exits."),
+    Flag.withDefault(false),
+  ),
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
@@ -828,6 +832,7 @@ const threadStartCommand = Command.make("start", {
               title,
               message,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),
+              ...(flags.archiveWhenDone ? { archiveWhenDone: true } : {}),
               ...(Option.isSome(flags.provider) && Option.isSome(flags.model)
                 ? {
                     modelSelection: {
@@ -950,6 +955,25 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const makeArchiveCommand = (action: "archive" | "unarchive") =>
+  Command.make(action, { ...projectLocationFlags, thread: threadArgument }).pipe(
+    Command.withDescription(
+      action === "archive" ? "Archive a thread." : "Bring an archived thread back.",
+    ),
+    Command.withHandler((flags) =>
+      Effect.gen(function* () {
+        const threadId = yield* decodeThreadId(flags.thread);
+        yield* withThreadTools(
+          { ...flags, json: false },
+          Effect.fn(`cli.thread.${action}`)(function* (tools) {
+            yield* tools.call("t3_thread_organize", { threadId, action }, Schema.Unknown);
+            yield* Console.log(action === "archive" ? "Archived." : "Unarchived.");
+          }),
+        );
+      }).pipe(reportThreadErrors),
+    ),
+  );
+
 export const threadCommand = Command.make("thread").pipe(
   Command.withDescription("Start, message, and read threads on the running server."),
   Command.withSubcommands([
@@ -957,5 +981,7 @@ export const threadCommand = Command.make("thread").pipe(
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    makeArchiveCommand("archive"),
+    makeArchiveCommand("unarchive"),
   ]),
 );

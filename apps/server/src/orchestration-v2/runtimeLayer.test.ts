@@ -22,6 +22,7 @@ import {
   TurnItemId,
   type ModelSelection,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2RuntimeRequest,
   ProjectId,
@@ -2056,6 +2057,111 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* Fiber.join(queuedRunStarted);
 
       assert.deepEqual(order, ["idle thread's queued run started", "busy thread's lock released"]);
+    }),
+  );
+
+  it.effect("archives a thread launched to archive when done once its queue drains", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("runtime-archive-when-done");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "agent",
+        creationSource: "mcp",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: ProjectId.make("runtime-archive-when-done-project"),
+        title: "Batch chat",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+        archiveWhenDone: true,
+      });
+      const send = (
+        key: string,
+        dispatchMode: { readonly type: "start_immediately" | "queue_after_active" },
+      ) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:${key}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:${key}`),
+          text: key,
+          attachments: [],
+          dispatchMode,
+        });
+      const writeRun = (run: OrchestrationV2Run, status: "running" | "completed" | "failed") =>
+        eventSink.write({
+          commandId: CommandId.make(`${run.id}:${status}`),
+          events: [
+            {
+              id: EventId.make(`${run.id}:${status}-event`),
+              type: "run.updated",
+              threadId,
+              runId: run.id,
+              occurredAt: now,
+              payload: {
+                ...run,
+                status,
+                startedAt: now,
+                ...(status === "running" ? {} : { completedAt: now }),
+              },
+            },
+          ],
+        });
+      yield* send("first", { type: "start_immediately" });
+      const first = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      yield* writeRun(first, "running");
+      yield* send("queued", { type: "queue_after_active" });
+      const queued = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.status === "queued",
+      );
+      assert.isDefined(queued);
+
+      const afterSequence = yield* eventSink.latestSequence();
+      const firstStored = (
+        eventType: "run.updated" | "thread.archived",
+        matches: (stored: OrchestrationV2StoredEvent) => boolean,
+      ) =>
+        orchestrator
+          .streamStoredEventsFrom({ threadId, afterSequence, eventType })
+          .pipe(Stream.filter(matches), Stream.runHead);
+      yield* writeRun(first, "completed");
+      yield* firstStored(
+        "run.updated",
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.payload.id === queued.id &&
+          event.payload.status !== "queued",
+      );
+      const started = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.id === queued.id,
+      )!;
+      yield* writeRun(started, "failed");
+      yield* firstStored("thread.archived", () => true);
+
+      // A follow-up queued behind the first run holds the archive until the last run ends.
+      const sequences = (commandId: string) =>
+        eventSink.readByCommandId({ commandId: CommandId.make(commandId) }).pipe(
+          Stream.runCollect,
+          Effect.map((events) => Array.from(events, (stored) => stored.sequence)),
+        );
+      const [failedAt] = yield* sequences(`${queued.id}:failed`);
+      const archivedAt = [
+        ...(yield* sequences(`command:archive-when-done:${first.id}`)),
+        ...(yield* sequences(`command:archive-when-done:${queued.id}`)),
+      ];
+      assert.lengthOf(archivedAt, 1);
+      assert.isAbove(archivedAt[0]!, failedAt!);
+      const { thread } = yield* orchestrator.getThreadProjection(threadId);
+      assert.isNotNull(thread.archivedAt);
+      assert.isUndefined(thread.archiveWhenDone);
     }),
   );
 

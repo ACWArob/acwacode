@@ -3800,6 +3800,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
+      ...(command.archiveWhenDone === true ? { archiveWhenDone: true } : {}),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -4690,9 +4691,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
-        case "thread.archive":
+        case "thread.archive": {
+          const { archiveWhenDone: _archiveWhenDone, ...rest } = thread;
           return {
-            ...thread,
+            ...rest,
             archivedAt: now,
             ...(automaticArchive ? { autoArchivedAt: now } : {}),
             titleRegeneration: null,
@@ -4700,6 +4702,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             pullRequests: thread.pullRequests?.map((link) => withPullRequestWatch(link, undefined)),
             updatedAt: now,
           };
+        }
         case "thread.unarchive":
           return { ...thread, archivedAt: null, updatedAt: now };
         case "thread.settle": {
@@ -15900,6 +15903,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       : dispatch;
   });
 
+  const archiveWhenDone = Effect.fn("Orchestrator.archiveWhenDone")(function* (
+    threadId: ThreadId,
+    endedRun: OrchestrationV2Run,
+  ) {
+    const thread = yield* projectionStore.getThread(threadId);
+    if (thread.archiveWhenDone !== true || thread.archivedAt !== null || thread.deletedAt !== null)
+      return;
+    const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+      runStatuses: ["preparing", "queued", "starting", "running", "waiting"],
+    });
+    // A restart continuation has no run until it fires, and archiving would cancel it.
+    if (runs.length > 0 || (yield* awaitsRestartContinuation(endedRun))) return;
+    yield* dispatchWithReceiptEffect({
+      type: "thread.archive",
+      commandId: CommandId.make(`command:archive-when-done:${endedRun.id}`),
+      threadId,
+    });
+  });
+
   const handleRunUpdate = Effect.fn("Orchestrator.handleRunUpdate")(
     function* (stored: OrchestrationV2StoredEvent) {
       if (stored.event.type !== "run.updated") return;
@@ -15943,6 +15965,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Failed to start the next queued V2 run", { threadId, cause }),
+            ),
+          );
+        yield* threadDispatch
+          .withLock(threadId, archiveWhenDone(threadId, run))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to archive a finished thread", { threadId, cause }),
             ),
           );
       }
