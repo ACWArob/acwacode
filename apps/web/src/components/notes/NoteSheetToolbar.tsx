@@ -1,4 +1,5 @@
 import {
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   ClipboardCopyIcon,
@@ -445,6 +446,73 @@ export function NoteSheetToolbar(props: {
           </Button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Full screen with the toolbar tucked: pen, eraser and pages stay one tap away over the paper. */
+export function NoteSheetQuickStrip(props: {
+  readonly view: NoteSheetView;
+  readonly tool: NoteTool;
+  readonly actions: Pick<NoteSheetActions, "onTool" | "onPage">;
+  readonly onShowTools: () => void;
+}) {
+  const { view, actions } = props;
+  return (
+    <div
+      role="toolbar"
+      aria-label="Quick tools"
+      className="flex items-center gap-0.5 rounded-full border bg-background/95 px-1 py-0.5 shadow-sm"
+    >
+      {TOOLS.filter((entry) => entry.tool === "pen" || entry.tool === "eraser").map((entry) => (
+        <Button
+          key={entry.tool}
+          type="button"
+          size="icon-sm-pill"
+          variant={props.tool === entry.tool ? "secondary" : "ghost"}
+          aria-label={entry.label}
+          title={entry.label}
+          aria-pressed={props.tool === entry.tool}
+          onClick={() => actions.onTool(entry.tool)}
+        >
+          {entry.icon}
+        </Button>
+      ))}
+      <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
+      <Button
+        type="button"
+        size="icon-sm-pill"
+        variant="ghost"
+        aria-label="Previous page"
+        disabled={view.current === 0}
+        onClick={() => actions.onPage(-1)}
+      >
+        <ChevronLeftIcon />
+      </Button>
+      <span className="min-w-10 text-center text-xs tabular-nums" aria-live="polite">
+        {view.current + 1} / {view.count}
+      </span>
+      <Button
+        type="button"
+        size="icon-sm-pill"
+        variant="ghost"
+        aria-label="Next page"
+        disabled={view.current >= view.count - 1}
+        onClick={() => actions.onPage(1)}
+      >
+        <ChevronRightIcon />
+      </Button>
+      <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
+      <Button
+        type="button"
+        size="icon-sm-pill"
+        variant="ghost"
+        aria-label="Show all tools"
+        title="Show all tools"
+        onClick={props.onShowTools}
+      >
+        <ChevronDownIcon />
+      </Button>
     </div>
   );
 }

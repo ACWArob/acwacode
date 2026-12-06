@@ -187,7 +187,7 @@ import {
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
-import { NoteSheetToolbar } from "./NoteSheetToolbar";
+import { NoteSheetQuickStrip, NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
 
 const HIGHLIGHTER_ALPHA = 0.35;
@@ -884,7 +884,7 @@ export function NoteSheetPanel(props: {
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
   const fullScreen = useNoteSheetFullScreen();
-  // Full screen gives the paper every pixel: the Pencil tucks the toolbar away until asked back.
+  // Full screen: the Pencil tucks the toolbar into a slim strip of pen, eraser and pages.
   const [toolsTucked, setToolsTucked] = useState(false);
   if (!fullScreen && toolsTucked) setToolsTucked(false);
   const twoFingerRef = useRef<{
@@ -2498,17 +2498,17 @@ export function NoteSheetPanel(props: {
           </div>
         ) : null}
         {fullScreen && !toolsShown ? (
-          <button
-            type="button"
-            aria-label="Show tools"
-            className="absolute top-0 left-1/2 z-30 flex h-6 w-24 -translate-x-1/2 items-start justify-center"
-            onClick={() => setToolsTucked(false)}
-          >
-            <span className="mt-1.5 h-1 w-12 rounded-full bg-muted-foreground/40" />
-          </button>
+          <div className="absolute top-1.5 left-1/2 z-30 -translate-x-1/2">
+            <NoteSheetQuickStrip
+              view={view}
+              tool={tool}
+              actions={actions}
+              onShowTools={() => setToolsTucked(false)}
+            />
+          </div>
         ) : null}
         {clip && (tool === "lasso" || tool === "move") ? (
-          <div className={cn("absolute left-3 z-20", toolsShown ? "top-14" : "top-3")}>
+          <div className={cn("absolute left-3 z-20", fullScreen ? "top-14" : "top-3")}>
             <Button size="sm" variant="outline" onClick={pasteSelection}>
               <ClipboardPasteIcon />
               Paste
@@ -2516,7 +2516,7 @@ export function NoteSheetPanel(props: {
           </div>
         ) : null}
         {zoomPercent > 100 ? (
-          <div className={cn("absolute right-3 z-20", toolsShown ? "top-14" : "top-3")}>
+          <div className={cn("absolute right-3 z-20", fullScreen ? "top-14" : "top-3")}>
             <Button
               size="sm"
               variant="outline"
