@@ -468,6 +468,7 @@ export function NoteSheetQuickStrip(props: {
   readonly tool: NoteTool;
   readonly actions: Pick<NoteSheetActions, "onTool" | "onPage">;
   readonly onShowTools: () => void;
+  readonly onExit: () => void;
 }) {
   const { view, actions } = props;
   return (
@@ -524,6 +525,16 @@ export function NoteSheetQuickStrip(props: {
         onClick={props.onShowTools}
       >
         <ChevronDownIcon />
+      </Button>
+      <Button
+        type="button"
+        size="icon-lg"
+        variant="ghost"
+        aria-label="Exit full screen"
+        title="Exit full screen"
+        onClick={props.onExit}
+      >
+        <ShrinkIcon />
       </Button>
     </div>
   );

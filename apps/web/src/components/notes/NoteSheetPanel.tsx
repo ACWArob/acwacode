@@ -2244,12 +2244,34 @@ export function NoteSheetPanel(props: {
     });
   };
 
+  // iPadOS keeps focus in the text box when a button is tapped, so it never blurs by itself.
+  const closeTextBox = () => {
+    textareaRef.current?.blur();
+    finishEditing();
+  };
+  const exitFullScreen = () => {
+    closeTextBox();
+    useRightPanelStore.getState().setMaximized(rightPanelHostRef(props.threadRef), false);
+  };
+  const onFullScreenEscape = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    // Escape in the text box closes the box first; open menus and dialogs close themselves.
+    if (target?.closest("textarea, input, [role=menu], [role=dialog], [role=listbox]")) return;
+    exitFullScreen();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a window key listener is the only way to catch Escape when focus is outside the sheet
+  useEffect(() => {
+    if (!fullScreen) return;
+    const onKeyDown = (event: KeyboardEvent) => onFullScreenEscape(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [fullScreen]);
+
   const sheet = () => sheetRef.current;
   const actions = {
     onTool: (next: NoteTool) => {
-      // iPadOS keeps focus in the text box when a button is tapped, so it never blurs by itself.
-      textareaRef.current?.blur();
-      finishEditing();
+      closeTextBox();
       setSelection(null);
       setTool(next);
     },
@@ -2408,10 +2430,7 @@ export function NoteSheetPanel(props: {
         ? {
             fullScreen: {
               study: <NoteStudyBar inline disabled={!view.hasInk || busy} onStudy={study} />,
-              onExit: () =>
-                useRightPanelStore
-                  .getState()
-                  .setMaximized(rightPanelHostRef(props.threadRef), false),
+              onExit: exitFullScreen,
             },
           }
         : {})}
@@ -2507,6 +2526,7 @@ export function NoteSheetPanel(props: {
               tool={tool}
               actions={actions}
               onShowTools={() => setToolsTucked(false)}
+              onExit={exitFullScreen}
             />
           </div>
         ) : null}
