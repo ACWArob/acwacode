@@ -239,3 +239,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-06 — The phone Settings list grew to its full content height and the modal clipped it — set `min-h-0` on the flex item that contains its scroll viewport.
 - 2026-12-06 — A page drawn on the iPad never reached a message sent from the Mac — the send path only read the sheet open on the sending device; resolve the page from the server copy at send time.
 - 2026-12-06 — Fetching the server note sheet at send time made sends wait and broke four ChatView send tests — fetch in the background while the user types; a send decides from what is already loaded and never waits on the network.
+- 2026-12-06 — Pair-once could not ship server-only — a peer link token works only on the peer's `/mcp`, so anything a link must do beyond MCP tools needs a new tool on the peer and a rebuild of both machines.
