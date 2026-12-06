@@ -14,6 +14,17 @@ describe("buildRuntimeInstructions", () => {
     assert.notInclude(instructions, "<pull_request_linking>");
   });
 
+  it("tells agents the chat renders LaTeX only while Render math is on", () => {
+    const on = buildRuntimeInstructions({ harness: "Codex", mathRendering: true });
+
+    assert.include(on, "The chat renders LaTeX: write math as $x^2$ inline or $$...$$ for display");
+    assert.notInclude(buildRuntimeInstructions({ harness: "Codex" }), "LaTeX");
+    assert.notInclude(
+      buildRuntimeInstructions({ harness: "Codex", mathRendering: false }),
+      "LaTeX",
+    );
+  });
+
   it("links PRs the agent creates, takes over, or pushes to, and no others", () => {
     const instructions = buildRuntimeInstructions({ harness: "Codex" });
 

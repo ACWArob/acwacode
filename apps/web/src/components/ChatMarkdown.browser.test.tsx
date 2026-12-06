@@ -1,5 +1,10 @@
 import { MISSING_FILE_ACCESS_MESSAGE } from "@t3tools/client-runtime/state/assets";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  EnvironmentId,
+  ThreadId,
+  type UnifiedSettings,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -124,12 +129,11 @@ vi.mock(import("../hooks/useTheme"), async (original) => {
 const settingsOverrides = vi.hoisted(() => ({ mathRenderingEnabled: false }));
 vi.mock(import("../hooks/useSettings"), async (original) => {
   const actual = await original();
-  type Settings = ReturnType<typeof actual.getClientSettings>;
-  function useClientSettings<T = Settings>(select?: (settings: Settings) => T): T {
-    const settings = { ...actual.getClientSettings(), ...settingsOverrides };
+  function usePrimarySettings<T = UnifiedSettings>(select?: (settings: UnifiedSettings) => T): T {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, ...settingsOverrides };
     return select ? select(settings) : (settings as T);
   }
-  return { ...actual, useClientSettings };
+  return { ...actual, usePrimarySettings };
 });
 
 import ChatMarkdown from "./ChatMarkdown";
