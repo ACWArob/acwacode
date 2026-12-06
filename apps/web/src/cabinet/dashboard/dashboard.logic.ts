@@ -1,4 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import { pinnedFirst } from "@t3tools/client-runtime/state/project-grouping";
 import {
   resolveThreadActivityTimestamp,
   toSortableTimestamp,
@@ -19,6 +20,7 @@ interface DashboardProject {
   readonly title: string;
   readonly workspaceRoot: string;
   readonly archivedAt?: string | null | undefined;
+  readonly pinnedAt?: string | null | undefined;
   readonly updatedAt: string;
 }
 
@@ -43,8 +45,8 @@ const projectKey = (environmentId: string, projectId: string) =>
   `${environmentId}\u0000${projectId}`;
 
 /**
- * One card per non-archived project matching `query`: busy projects (a chat running or needing
- * the user) first, then by last activity. `threads` should already be the listed ones.
+ * One card per non-archived project matching `query`: pinned projects first in pin order, then busy
+ * projects (a chat running or needing the user), then by last activity. `threads` should already be the listed ones.
  */
 export function summarizeDashboardProjects<
   P extends DashboardProject,
@@ -73,7 +75,7 @@ export function summarizeDashboardProjects<
     bucket.push({ thread, at, ms: toSortableTimestamp(at ?? undefined) ?? 0 });
   }
 
-  return shown
+  const summaries = shown
     .map((project) => {
       const entries = (
         threadsByProject.get(projectKey(project.environmentId, project.id)) ?? []
@@ -108,6 +110,7 @@ export function summarizeDashboardProjects<
         compareIds(left.summary.project.id, right.summary.project.id),
     )
     .map(({ summary }) => summary);
+  return pinnedFirst(summaries, (summary) => summary.project.pinnedAt);
 }
 
 export interface DashboardNowPlaying<T> {

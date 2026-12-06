@@ -11,7 +11,14 @@ import type {
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { useRouter } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
-import { ChevronRightIcon, PlusIcon, SearchIcon, SquarePenIcon } from "lucide-react";
+import {
+  ChevronRightIcon,
+  PinIcon,
+  PinOffIcon,
+  PlusIcon,
+  SearchIcon,
+  SquarePenIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
@@ -23,6 +30,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/in
 import { SidebarInset } from "~/components/ui/sidebar";
 import { Switch } from "~/components/ui/switch";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
+import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
@@ -109,6 +117,7 @@ export function DashboardPage() {
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
     });
+  const projectPin = useProjectPin();
   const startThread = (project: EnvironmentProject) =>
     void handleNewThread(scopeProjectRef(project.environmentId, project.id));
 
@@ -178,6 +187,7 @@ export function DashboardPage() {
                   nowMs={nowMs}
                   onOpenThread={openThread}
                   onNewThread={startThread}
+                  pin={projectPin}
                 />
               ))}
             </ul>
@@ -214,12 +224,17 @@ function DashboardProjectCard(props: {
   nowMs: number;
   onOpenThread: (thread: EnvironmentThreadShell) => void;
   onNewThread: (project: EnvironmentProject) => void;
+  pin: ReturnType<typeof useProjectPin>;
 }) {
   const gt = useGT();
   const { project, runningCount, attentionCount, lastActiveAt, threads } = props.summary;
   const expansionKey = `dashboard:${scopedProjectKey(scopeProjectRef(project.environmentId, project.id))}`;
   const expanded = useUiStateStore((state) => state.projectExpandedById[expansionKey] ?? true);
   const setExpanded = useUiStateStore((state) => state.setProjectExpanded);
+  const pinTarget = {
+    memberProjects: [{ ...project, environmentLabel: null }],
+    pinned: project.pinnedAt != null,
+  };
   const [wantedCount, setWantedCount] = useState(9);
   const older = useOlderSettledShelf({
     scopes: [{ environmentId: project.environmentId, projectIds: [project.id] }],
@@ -260,6 +275,22 @@ function DashboardProjectCard(props: {
           </h2>
           <p className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</p>
         </div>
+        {props.pin.canPinProjectGroup(pinTarget) ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            aria-label={
+              pinTarget.pinned
+                ? gt("Unpin {project}", { project: title })
+                : gt("Pin {project}", { project: title })
+            }
+            aria-pressed={pinTarget.pinned}
+            onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
+          >
+            {pinTarget.pinned ? <PinOffIcon /> : <PinIcon />}
+          </Button>
+        ) : null}
         <Button
           type="button"
           size="xs"

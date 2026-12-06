@@ -271,6 +271,39 @@ export function pickableProjectGroups<
   return [...open.filter((group) => group.pinned), ...open.filter((group) => !group.pinned)];
 }
 
+/** Pinned items first, oldest pin first; everything else keeps its input order. */
+export function pinnedFirst<T>(
+  items: ReadonlyArray<T>,
+  pinnedAt: (item: T) => string | null | undefined,
+): T[] {
+  const pinned = items.flatMap((item) => {
+    const at = pinnedAt(item);
+    return at == null ? [] : [{ item, ms: Date.parse(at) || 0 }];
+  });
+  if (pinned.length === 0) return [...items];
+  const pinnedSet = new Set(pinned.map((entry) => entry.item));
+  return [
+    ...pinned.toSorted((left, right) => left.ms - right.ms).map((entry) => entry.item),
+    ...items.filter((item) => !pinnedSet.has(item)),
+  ];
+}
+
+/** When a group's members were pinned at different times, its first pin counts. */
+export function groupPinnedAt(
+  members: ReadonlyArray<{ readonly pinnedAt?: string | null | undefined }>,
+): string | null {
+  let first: string | null = null;
+  for (const member of members) {
+    if (
+      member.pinnedAt != null &&
+      (first === null || Date.parse(member.pinnedAt) < Date.parse(first))
+    ) {
+      first = member.pinnedAt;
+    }
+  }
+  return first;
+}
+
 function projectFreshnessTime(project: EnvironmentProject): number {
   const updatedAtTime = Date.parse(project.updatedAt);
   if (Number.isFinite(updatedAtTime)) {

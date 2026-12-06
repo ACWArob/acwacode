@@ -4,7 +4,11 @@ import { RunId } from "@t3tools/contracts";
 import type { CabinetThreadStatus } from "../sidebar/cabinetStatus.logic";
 import { orderDashboardNowPlaying, summarizeDashboardProjects } from "./dashboard.logic";
 
-const project = (id: string, title: string, extra: { archivedAt?: string } = {}) => ({
+const project = (
+  id: string,
+  title: string,
+  extra: { archivedAt?: string; pinnedAt?: string } = {},
+) => ({
   id,
   environmentId: "local",
   title,
@@ -57,6 +61,18 @@ describe("summarizeDashboardProjects", () => {
       ],
     );
     expect(summaries.map((summary) => summary.project.id)).toEqual(["busy", "recent", "quiet"]);
+  });
+
+  it("puts pinned projects ahead of busy ones, oldest pin first", () => {
+    const summaries = summarize(
+      [
+        project("quiet", "Quiet", { pinnedAt: "2026-02-02T00:00:00.000Z" }),
+        project("busy", "Busy"),
+        project("idle", "Idle", { pinnedAt: "2026-02-01T00:00:00.000Z" }),
+      ],
+      [thread("b1", "busy", "2026-03-01T00:00:00.000Z", "working")],
+    );
+    expect(summaries.map((summary) => summary.project.id)).toEqual(["idle", "quiet", "busy"]);
   });
 
   it("counts running and attention chats and lists all chats in activity order", () => {

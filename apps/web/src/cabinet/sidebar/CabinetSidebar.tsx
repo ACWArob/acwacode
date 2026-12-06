@@ -101,6 +101,7 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 const PARKED_ROW_KEY = "parked";
 const PINNED_ROW_KEY = "pinned";
 const HIDE_PROJECT_MENU_ID = "hide-project";
+const PIN_PROJECT_MENU_ID = "pin-project";
 
 interface ThreadMenuRequest {
   readonly id: number;
@@ -483,16 +484,21 @@ export default function CabinetSidebar({ routeReveal }: { routeReveal: SidebarRo
         ? [
             ...menu.items,
             {
-              id: HIDE_PROJECT_MENU_ID,
-              label: gt("Hide project"),
+              id: PIN_PROJECT_MENU_ID,
+              label: group.pinned ? gt("Unpin project") : gt("Pin project"),
               separatorBefore: menu.items.length > 0,
             },
+            { id: HIDE_PROJECT_MENU_ID, label: gt("Hide project") },
           ]
         : menu.items;
     if (items.length === 0) return;
     void readLocalApi()
       ?.contextMenu.show(items, position)
       .then((clicked) => {
+        if (clicked === PIN_PROJECT_MENU_ID) {
+          toggleProjectGroupPin(group);
+          return;
+        }
         if (clicked === HIDE_PROJECT_MENU_ID) {
           hideProject(group);
           return;

@@ -6,7 +6,9 @@ import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
 import {
   buildProjectGroups,
   deriveLogicalProjectKeyFromSettings,
+  groupPinnedAt,
   pickableProjectGroups,
+  pinnedFirst,
   derivePhysicalProjectKey,
   resolveScratchProjectScopeKey,
   sortProjectsByGroupOrder,
@@ -460,6 +462,26 @@ describe("project pins and archives", () => {
       { key: "d", pinned: false, archived: true },
     ]);
     expect(pickable.map((entry) => entry.key)).toEqual(["c", "a"]);
+  });
+
+  it("puts pinned projects first in pin order and keeps the rest in place", () => {
+    const items = [
+      { key: "a", pinnedAt: null },
+      { key: "b", pinnedAt: "2026-07-03T00:00:00.000Z" },
+      { key: "c" },
+      { key: "d", pinnedAt: at },
+      { key: "e", pinnedAt: null },
+    ];
+    expect(pinnedFirst(items, (item) => item.pinnedAt).map((item) => item.key)).toEqual([
+      "d",
+      "b",
+      "a",
+      "c",
+      "e",
+    ]);
+    expect(groupPinnedAt([{ pinnedAt: "2026-07-03T00:00:00.000Z" }, { pinnedAt: at }, {}])).toBe(
+      at,
+    );
   });
 });
 
