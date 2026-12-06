@@ -9,6 +9,12 @@ import {
 } from "./hooks/useLocalStorage";
 import { useMediaQuery } from "./hooks/useMediaQuery";
 import {
+  rightPanelHostRef,
+  selectActiveRightPanel,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+} from "./rightPanelStore";
+import {
   DEFAULT_STUDY_FOCUS_PREFS,
   reduceStudyFocusPrefs,
   shouldOfferStudyFocusTip,
@@ -50,13 +56,20 @@ export function useStudyFocusModeEnabled(): boolean {
 
 /**
  * Whether the chrome is hidden right now: only on a thread, where the header's exit button is
- * on screen, and never on phones, whose layout has its own chrome.
+ * on screen, and never on phones, whose layout has its own chrome. A maximized note sheet is
+ * full screen too, until its restore button brings the chrome back.
  */
 export function useStudyFocusModeActive(): boolean {
   const enabled = useStudyFocusModeEnabled();
   const wide = useMediaQuery({ min: STUDY_FOCUS_MODE_MIN_WIDTH_PX });
-  const threadShown = useShownThreadRouteTarget().shownTarget !== null;
-  return enabled && wide && threadShown;
+  const shownTarget = useShownThreadRouteTarget().shownTarget;
+  const panelRef = shownTarget?.kind === "server" ? rightPanelHostRef(shownTarget.threadRef) : null;
+  const notesFullScreen = useRightPanelStore(
+    (state) =>
+      selectThreadRightPanelState(state.byThreadKey, panelRef).maximized === true &&
+      selectActiveRightPanel(state.byThreadKey, panelRef) === "notes",
+  );
+  return (enabled || notesFullScreen) && wide && shownTarget !== null;
 }
 
 /** Shows the once-per-device focus mode tip when the notes panel opens on a cramped screen. */

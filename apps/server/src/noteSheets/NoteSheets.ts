@@ -254,7 +254,10 @@ const make = Effect.gen(function* () {
     const stored = yield* readStored(input.threadId);
     return Option.match(stored, {
       onNone: () => ({ document: null, revision: 0, updatedAt: null }),
-      onSome: (sheet) => sheet,
+      onSome: (sheet) =>
+        input.sinceRevision !== undefined && sheet.revision <= input.sinceRevision
+          ? { ...sheet, document: null, unchanged: true as const }
+          : sheet,
     });
   });
 

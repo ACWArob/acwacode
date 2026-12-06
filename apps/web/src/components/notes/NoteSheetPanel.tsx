@@ -85,7 +85,6 @@ import {
   PAGE_HEIGHT,
   PAGE_WIDTH,
   type PageContent,
-  pageExtrasFingerprint,
   type PageItems,
   type PageStrokes,
   pagesToAttach,
@@ -182,7 +181,7 @@ import {
   setNotePdfContext,
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
-import { fingerprintStrokes, registerNoteSheetPageSource } from "./noteSheetPageSource";
+import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
 import { NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
 
@@ -666,7 +665,7 @@ function contentRegion(page: DrawablePage): PageRegion {
 const pagePng = async (page: DrawablePage, paper: PaperStyle, region = contentRegion(page)) =>
   canvasBlob(await renderPage(page, paper, 1, region, EXPORT_LOOK), "image/png");
 
-async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
+export async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
   const blob = await pagePng(sheet.pages[index]!, sheet.paper);
   return new File([blob], `notes-page-${index + 1}.png`, { type: "image/png" });
 }
@@ -1141,22 +1140,6 @@ export function NoteSheetPanel(props: {
     [],
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers the current page to this thread's send path while the sheet is open
-  useEffect(
-    () =>
-      registerNoteSheetPageSource(threadKey, {
-        fingerprint: () => {
-          const sheet = sheetRef.current;
-          const page = currentPage(sheet);
-          const ink = fingerprintStrokes(page.strokes, sheet.current);
-          const extras = pageExtrasFingerprint(page);
-          return extras === null ? ink : `${ink ?? sheet.current}:${extras}`;
-        },
-        render: () => pageFile(sheetRef.current, sheetRef.current.current),
-      }),
-    [threadKey],
-  );
-
   const refreshStrip = () => {
     if (stripTimerRef.current !== null) window.clearTimeout(stripTimerRef.current);
     stripTimerRef.current = null;
@@ -1286,6 +1269,22 @@ export function NoteSheetPanel(props: {
       commit(adopted.sheet, true);
     },
   });
+
+  const syncPoint = sync.syncPoint;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers the current page to this thread's send path while the sheet is open
+  useEffect(
+    () =>
+      registerNoteSheetPageSource(threadKey, {
+        fingerprint: () => sheetPageFingerprint(sheetRef.current),
+        render: () => pageFile(sheetRef.current, sheetRef.current.current),
+        // Ink still waiting for the pen to rest has not reached sync, but it is newer than the server.
+        syncPoint: () => {
+          const point = syncPoint();
+          return point && saveTimerRef.current !== null ? { ...point, dirty: true } : point;
+        },
+      }),
+    [threadKey, syncPoint],
+  );
 
   /** Commits the open text box (blank text removes it) and closes the editor. */
   const finishEditing = () => {

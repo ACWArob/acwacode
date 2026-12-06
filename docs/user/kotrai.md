@@ -463,7 +463,9 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   to use, and send. The agent fills one letter page in columns, no smaller than 7 pt. Print it with
   **Save page as letter PDF**, which warns if any typed text would come out too small.
 - Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
-  the project's `notes/` folder.
+  the project's `notes/` folder. When you send a message, the page you are on in the sheet goes with
+  it if its ink changed, even when you drew it on another device and the sheet is closed where you
+  type: write on the iPad, ask on the Mac.
 - The search button in the toolbar finds typed text, agent text, and page titles across your note
   sheets on this server, and opens the page you pick. Handwriting is not searched.
 - When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap
@@ -476,6 +478,9 @@ Turn it on with the expand button in the thread header, **Toggle focus mode** in
 palette, `mod+shift+.`, or by saying **focus mode**. The same button (or **exit focus mode**)
 turns it off; Escape does not. The choice is saved per device. Phones keep their own layout, so
 focus mode is not offered there.
+
+Maximizing the note sheet (the expand button at the top right of the panel) is focus mode for the
+sheet alone: only the sheet shows until you press the same button again to restore it.
 
 ## Install as a Mac app
 

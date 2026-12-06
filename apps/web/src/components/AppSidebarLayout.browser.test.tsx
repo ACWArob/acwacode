@@ -17,6 +17,20 @@ vi.mock(import("../cabinet/sidebar/CabinetSidebar"), () => ({
   default: (() => null) as never,
 }));
 
+const shownThread = vi.hoisted(() => ({
+  environmentId: "env-ipad",
+  threadId: "thread-ipad",
+}));
+// The test router has no thread route; the layout only needs to know a thread is shown.
+vi.mock(import("../hooks/useShownThreadRouteTarget"), () => ({
+  useShownThreadRouteTarget: () => ({
+    shownTarget: { kind: "server", threadRef: shownThread } as never,
+    modalOpen: false,
+  }),
+}));
+
+import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useRightPanelStore } from "../rightPanelStore";
 import { AppSidebarLayout } from "./AppSidebarLayout";
 
 describe("sidebar toggle shortcut", () => {
@@ -40,5 +54,28 @@ describe("sidebar toggle shortcut", () => {
     await userEvent.click(screen.getByRole("button", { name: "Outside" }));
     await userEvent.keyboard("{Control>}b{/Control}");
     await vi.waitFor(() => expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed"));
+  });
+});
+
+describe("full-screen note sheet", () => {
+  it("hides the app chrome on an iPad while the sheet is maximized, and restores it after", async () => {
+    await page.viewport(1180, 820);
+    const ref = shownThread as unknown as ScopedThreadRef;
+    useRightPanelStore.getState().open(ref, "notes");
+    await using screen = await render(
+      <AppSidebarLayout>
+        <div>Note sheet</div>
+      </AppSidebarLayout>,
+    );
+    const wrapper = screen.container.querySelector('[data-slot="sidebar-wrapper"]')!;
+    expect(wrapper.hasAttribute("data-study-focus-mode")).toBe(false);
+
+    useRightPanelStore.getState().setMaximized(ref, true);
+    await vi.waitFor(() => expect(wrapper.hasAttribute("data-study-focus-mode")).toBe(true));
+    expect(wrapper.getAttribute("data-sidebar-state")).toBe("collapsed");
+
+    useRightPanelStore.getState().setMaximized(ref, false);
+    await vi.waitFor(() => expect(wrapper.hasAttribute("data-study-focus-mode")).toBe(false));
+    useRightPanelStore.getState().close(ref);
   });
 });

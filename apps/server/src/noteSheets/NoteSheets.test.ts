@@ -119,6 +119,15 @@ describe("NoteSheets", () => {
         revision: 2,
         updatedAt: second.updatedAt,
       });
+      expect(yield* sheets.get({ threadId: WORKTREE_THREAD, sinceRevision: 2 })).toEqual({
+        document: null,
+        revision: 2,
+        updatedAt: second.updatedAt,
+        unchanged: true,
+      });
+      expect((yield* sheets.get({ threadId: WORKTREE_THREAD, sinceRevision: 1 })).document).toBe(
+        '{"pages":[1,2]}',
+      );
       expect((yield* sheets.get({ threadId: PROJECT_THREAD })).revision).toBe(0);
     }).pipe(Effect.provide(layer));
   });

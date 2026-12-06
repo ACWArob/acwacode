@@ -9,6 +9,8 @@ export const NOTE_SHEET_PDF_MAX_BYTES = 40 * 1024 * 1024;
 
 export const NoteSheetGetInput = Schema.Struct({
   threadId: ThreadId,
+  /** The revision the caller already holds; the document is left out when it is still current. */
+  sinceRevision: Schema.optionalKey(NonNegativeInt),
 });
 export type NoteSheetGetInput = typeof NoteSheetGetInput.Type;
 
@@ -17,6 +19,8 @@ export const NoteSheetGetResult = Schema.Struct({
   document: Schema.NullOr(Schema.String),
   revision: NonNegativeInt,
   updatedAt: Schema.NullOr(IsoDateTime),
+  /** Set when `sinceRevision` is still current, so `document` is null. */
+  unchanged: Schema.optionalKey(Schema.Literal(true)),
 });
 export type NoteSheetGetResult = typeof NoteSheetGetResult.Type;
 

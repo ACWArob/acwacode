@@ -239,6 +239,7 @@ function createSyncEngine(config: {
       takePending();
       push(true);
     },
+    syncPoint: () => ({ revision: state.baseRevision, dirty: state.localDirty }),
     dispose: () => {
       takePending();
       push(true);
@@ -267,6 +268,8 @@ export function useNoteSheetSync(options: {
   readonly status: NoteSheetSyncStatus;
   readonly loadSettled: boolean;
   readonly reload: () => void;
+  /** The server revision the sheet builds on; null while it does not sync. */
+  readonly syncPoint: () => { readonly revision: number; readonly dirty: boolean } | null;
 } {
   const { threadKey, serialized } = options;
   const { environmentId, threadId } = options.threadRef;
@@ -275,6 +278,7 @@ export function useNoteSheetSync(options: {
   const [status, setStatus] = useState<NoteSheetSyncStatus>("syncing");
   const [firstLoadDone, setFirstLoadDone] = useState(false);
   const engineRef = useRef<SyncEngine | null>(null);
+  const [syncPoint] = useState(() => () => engineRef.current?.syncPoint() ?? null);
   const onRemoteDocument = useEffectEvent((document: string) => options.onRemoteDocument(document));
   const currentDocument = useEffectEvent(() => serialized);
   const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
@@ -324,7 +328,35 @@ export function useNoteSheetSync(options: {
     status: canSync ? status : "no-permission",
     loadSettled: !canSync || firstLoadDone,
     reload: () => engineRef.current?.reload(),
+    syncPoint,
   };
+}
+
+/** A slow link must not hold a send for long; the send goes without the page instead. */
+const SEND_FETCH_TIMEOUT_MS = 1_000;
+
+/** Reads the thread's server sheet for a send; null when it fails or takes too long. */
+export function fetchNoteSheetForSend(
+  threadRef: ScopedThreadRef,
+  sinceRevision: number | undefined,
+): Promise<{ readonly revision: number; readonly document: string | null } | null> {
+  const request = runAtomCommand(
+    appAtomRegistry,
+    noteSheetGet,
+    {
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        ...(sinceRevision === undefined ? {} : { sinceRevision }),
+      },
+    },
+    QUIET,
+  ).then((result) => (result._tag === "Success" ? result.value : null));
+  let timer: number | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = window.setTimeout(() => resolve(null), SEND_FETCH_TIMEOUT_MS);
+  });
+  return Promise.race([request, timeout]).finally(() => window.clearTimeout(timer));
 }
 
 export type SaveNoteSheetPdfResult =

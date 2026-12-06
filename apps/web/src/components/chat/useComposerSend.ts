@@ -78,6 +78,9 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { markNoteSheetPageSent, noteSheetPageForSend } from "../notes/noteSheetPageSource";
+import { fetchNoteSheetForSend } from "../notes/useNoteSheetSync";
+import type { NoteSheet } from "../notes/NoteSheet.logic";
+
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -170,6 +173,10 @@ import type { useQueuedRunEdit } from "./useQueuedRunEdit";
 import type { useTimelineFollow } from "./useTimelineFollow";
 import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
+
+/** Loaded on demand: the panel module already imports the send path's note helpers. */
+const renderNoteSheetPage = (sheet: NoteSheet) =>
+  import("../notes/NoteSheetPanel").then((panel) => panel.pageFile(sheet, sheet.current));
 
 const ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE = 3;
 
@@ -1001,10 +1008,10 @@ export function useComposerSend(input: ComposerSendInput) {
       notifyDirectAnnotationAttached();
       return;
     }
-    // The open note sheet's page joins agent turns when its ink changed since it last went.
-    const notePageThreadKey = scopedThreadKey(
-      scopeThreadRef(activeThread.environmentId, threadIdForSend),
-    );
+    // The note sheet's current page joins agent turns when its ink changed since it last went,
+    // from whichever device drew it last.
+    const notePageThreadRef = scopeThreadRef(activeThread.environmentId, threadIdForSend);
+    const notePageThreadKey = scopedThreadKey(notePageThreadRef);
     const pendingNotePage =
       postAsNote ||
       multipleModelSelections !== null ||
@@ -1018,6 +1025,12 @@ export function useComposerSend(input: ComposerSendInput) {
         : noteSheetPageForSend(
             notePageThreadKey,
             composerAttachmentsSnapshot.map((attachment) => attachment.name),
+            isServerThread
+              ? {
+                  fetch: (sinceRevision) => fetchNoteSheetForSend(notePageThreadRef, sinceRevision),
+                  render: (sheet) => renderNoteSheetPage(sheet),
+                }
+              : null,
           );
     let sentNotePageFingerprint: string | null = null;
     if (pendingNotePage) {
