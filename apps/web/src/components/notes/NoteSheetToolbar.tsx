@@ -1,7 +1,7 @@
 import {
+  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  ChevronUpIcon,
   ClipboardCopyIcon,
   CopyPlusIcon,
   EllipsisIcon,
@@ -120,7 +120,7 @@ function ToolButton(props: {
   return (
     <Button
       type="button"
-      size={props.touch ? "icon-xl" : "icon"}
+      size={props.touch ? "icon-lg" : "icon"}
       variant={props.pressed ? "secondary" : "ghost"}
       aria-label={props.label}
       title={props.label}
@@ -147,7 +147,7 @@ export function NoteSheetToolbar(props: {
   readonly pdfImport?: ReactNode;
   readonly search?: ReactNode;
   /**
-   * Full screen: a floating bar of 44pt targets that wraps, colours behind one swatch, page actions in the
+   * Full screen: one row that scrolls sideways, colours behind one swatch, page actions in the
    * menu, the study buttons inline, and a way out at the end.
    */
   readonly fullScreen?: {
@@ -223,7 +223,7 @@ export function NoteSheetToolbar(props: {
     <div
       className={
         fullScreen
-          ? "flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 px-1.5 py-1"
+          ? "flex items-center gap-x-1 overflow-x-auto px-2 py-0.5 [scrollbar-width:none] [&>*]:shrink-0"
           : "flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1"
       }
     >
@@ -244,7 +244,7 @@ export function NoteSheetToolbar(props: {
         <Popover>
           <PopoverTrigger
             render={
-              <Button type="button" size="icon-xl" variant="ghost" aria-label="Colour and width" />
+              <Button type="button" size="icon-lg" variant="ghost" aria-label="Colour and width" />
             }
           >
             <span
@@ -309,7 +309,7 @@ export function NoteSheetToolbar(props: {
             render={
               <Button
                 type="button"
-                size={touch ? "icon-xl" : "icon"}
+                size={touch ? "icon-lg" : "icon"}
                 variant="ghost"
                 aria-label="Page menu"
               />
@@ -420,13 +420,13 @@ export function NoteSheetToolbar(props: {
           ) : null}
           <Button
             type="button"
-            size="icon-xl"
+            size="sm"
             variant="outline"
-            aria-label="Exit full screen"
-            title="Exit full screen"
+            className="ms-auto shrink-0"
             onClick={fullScreen.onExit}
           >
             <ShrinkIcon />
+            Exit full screen
           </Button>
         </>
       ) : (
@@ -474,13 +474,13 @@ export function NoteSheetQuickStrip(props: {
     <div
       role="toolbar"
       aria-label="Quick tools"
-      className="flex items-center gap-0.5 rounded-2xl border bg-background/95 p-1 shadow-md"
+      className="flex items-center gap-0.5 rounded-full border bg-background/95 px-1 py-0.5 shadow-sm"
     >
       {TOOLS.filter((entry) => entry.tool === "pen" || entry.tool === "eraser").map((entry) => (
         <Button
           key={entry.tool}
           type="button"
-          size="icon-xl"
+          size="icon-lg"
           variant={props.tool === entry.tool ? "secondary" : "ghost"}
           aria-label={entry.label}
           title={entry.label}
@@ -493,7 +493,7 @@ export function NoteSheetQuickStrip(props: {
       <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
       <Button
         type="button"
-        size="icon-xl"
+        size="icon-lg"
         variant="ghost"
         aria-label="Previous page"
         disabled={view.current === 0}
@@ -501,12 +501,12 @@ export function NoteSheetQuickStrip(props: {
       >
         <ChevronLeftIcon />
       </Button>
-      <span className="min-w-12 text-center text-sm tabular-nums" aria-live="polite">
+      <span className="min-w-10 text-center text-xs tabular-nums" aria-live="polite">
         {view.current + 1} / {view.count}
       </span>
       <Button
         type="button"
-        size="icon-xl"
+        size="icon-lg"
         variant="ghost"
         aria-label="Next page"
         disabled={view.current >= view.count - 1}
@@ -517,13 +517,13 @@ export function NoteSheetQuickStrip(props: {
       <span className="mx-0.5 h-4 w-px bg-border" aria-hidden />
       <Button
         type="button"
-        size="icon-xl"
+        size="icon-lg"
         variant="ghost"
         aria-label="Show all tools"
         title="Show all tools"
         onClick={props.onShowTools}
       >
-        <ChevronUpIcon />
+        <ChevronDownIcon />
       </Button>
     </div>
   );

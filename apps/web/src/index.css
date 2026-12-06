@@ -1128,6 +1128,12 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 @utility pt-safe {
   padding-top: max(env(safe-area-inset-top), 0px);
 }
+/* Tops up to the iPad status bar's height when a Home Screen app reports a zero top inset. */
+@utility pt-status-bar {
+  @media (display-mode: standalone) {
+    padding-top: max(0px, calc(1.5rem - env(safe-area-inset-top)));
+  }
+}
 @utility pb-safe {
   padding-bottom: max(env(safe-area-inset-bottom), 0px);
 }
