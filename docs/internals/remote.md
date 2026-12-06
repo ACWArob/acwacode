@@ -110,6 +110,17 @@ Unlinking on the linking side only forgets the token.
   receiving `/mcp` sends nothing while a wait is open and T3 Connect's edge
   drops idle requests after about 100 s.
 
+**A full-access link also pairs this environment's clients there.** A client
+with `access:write` here asks for it (`peerLinks.pairClient`); this environment
+calls the peer's `t3_link_pair_client`, which only a full-access link session
+may call, and gets a one-time pairing code carrying the client's own scopes.
+The client redeems it like any other code, so it holds its own session there,
+revocable there, and connects directly. Nothing is relayed: the link token never
+reaches the client, and a link below full access is refused because the
+pairing would grant more than the link holds. The client remembers which
+machines it paired this way and forgets them when the link is no longer listed
+([LinkedEnvironmentPairingCoordinator](../../apps/web/src/components/LinkedEnvironmentPairingCoordinator.tsx)).
+
 **Work a link paired below full access starts stays within that link.** The
 receiving environment knows a session is a peer link because the linking side
 registers its OAuth client with the `t3code-peer-link` software id, and the

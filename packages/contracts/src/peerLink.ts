@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { AuthMcpClientAccess } from "./auth.ts";
+import { AuthGrantScopes, AuthMcpClientAccess } from "./auth.ts";
 import { EnvironmentId, ThreadId, TrimmedNonEmptyString, TurnItemId } from "./baseSchemas.ts";
 
 /**
@@ -56,6 +56,34 @@ export type PeerLinkRemoveInput = typeof PeerLinkRemoveInput.Type;
 export const PeerLinkRemoveResult = Schema.Struct({ removed: Schema.Boolean });
 export type PeerLinkRemoveResult = typeof PeerLinkRemoveResult.Type;
 
+export const PeerLinkPairClientInput = Schema.Struct({ environmentId: EnvironmentId });
+export type PeerLinkPairClientInput = typeof PeerLinkPairClientInput.Type;
+
+/**
+ * What a full-access link's peer hands back for one client: a one-time pairing code
+ * for itself, redeemed by the client like any other.
+ */
+export const PeerLinkClientPairingCode = Schema.Struct({
+  credential: TrimmedNonEmptyString,
+  expiresAt: Schema.DateTimeUtc,
+});
+export type PeerLinkClientPairingCode = typeof PeerLinkClientPairingCode.Type;
+
+/** The linking side asks its peer for a client pairing carrying these scopes. */
+export const PeerLinkClientPairingRequest = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  scopes: AuthGrantScopes,
+});
+export type PeerLinkClientPairingRequest = typeof PeerLinkClientPairingRequest.Type;
+
+export const PeerLinkClientPairing = Schema.Struct({
+  ...PeerLinkClientPairingCode.fields,
+  environmentId: EnvironmentId,
+  label: Schema.String,
+  urls: Schema.Array(TrimmedNonEmptyString),
+});
+export type PeerLinkClientPairing = typeof PeerLinkClientPairing.Type;
+
 /** Why linking or calling a peer failed, in words a user can act on. */
 export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLinkError", {
   reason: Schema.Literals([
@@ -68,6 +96,7 @@ export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLink
     "unknown_link",
     "storage",
     "disabled",
+    "not_full_access",
   ]),
   message: Schema.String,
   cause: Schema.optionalKey(Schema.Defect()),

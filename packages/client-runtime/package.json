@@ -75,6 +75,10 @@
       "types": "./src/secretRequest.ts",
       "default": "./src/secretRequest.ts"
     },
+    "./linked-pairing": {
+      "types": "./src/linkedPairing.ts",
+      "default": "./src/linkedPairing.ts"
+    },
     "./link-request": {
       "types": "./src/linkRequest.ts",
       "default": "./src/linkRequest.ts"

@@ -391,6 +391,12 @@ an address you trust: the code is sent there.
   outside agent. Revoke it there to end it. **Forget** on this machine only
   removes it here.
 - Links last 30 days. Link again with a new pairing code to renew one.
+- A device paired to this machine with access management also gets every
+  machine it links to with full access, with its chats, without pairing each
+  one: this machine asks the other for a pairing for that device. That machine
+  lists it in **Sharing & access** as "Paired through" this machine, and the
+  device must be able to reach the link's address. When the link goes away,
+  the machine leaves the device again; one you remove yourself stays removed.
 
 An agent can also hand a task to a linked machine with `delegate_task`: it runs
 there as an ordinary thread, in the project with the same repository (or the

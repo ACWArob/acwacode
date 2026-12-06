@@ -8,7 +8,10 @@ import {
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
-  type PeerLinkError,
+  type PeerLinkClientPairing,
+  PeerLinkClientPairingCode,
+  type PeerLinkClientPairingRequest,
+  PeerLinkError,
   RuntimeMode,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -28,6 +31,7 @@ import { readCaller, unavailable } from "../mcp/threadAccess.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
+import { LINK_PAIR_CLIENT_TOOL } from "../mcp/toolkits/linkPairing/tools.ts";
 
 // Match local waits: return before MCP client timeouts and T3 Connect's ~100 s idle drop.
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -72,6 +76,14 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
+    /**
+     * A one-time pairing code from a full-access link's peer, for a client here to redeem
+     * there, so pairing this environment once reaches the machines it links to.
+     */
+    readonly pairClient: (
+      environmentId: EnvironmentId,
+      request: PeerLinkClientPairingRequest,
+    ) => Effect.Effect<PeerLinkClientPairing, PeerLinkError>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
       scope: Scope,
@@ -278,7 +290,54 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const pairClient: PeerForwarding["Service"]["pairClient"] = Effect.fn(
+    "PeerForwarding.pairClient",
+  )(function* (environmentId, request) {
+    if (!(yield* links.enabled)) {
+      return yield* new PeerLinkError({
+        reason: "disabled",
+        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
+      });
+    }
+    const link = yield* links.get(environmentId);
+    if (Option.isNone(link)) {
+      return yield* new PeerLinkError({
+        reason: "unknown_link",
+        message: "This environment is not linked to that one.",
+      });
+    }
+    const { label, urls, access, expiresAt } = link.value;
+    // Below full access a client pairing would grant more than the link holds.
+    if (access !== "full-access") {
+      return yield* new PeerLinkError({
+        reason: "not_full_access",
+        message: `${label} is linked with ${access} access, so its chats are not shared with this environment's clients.`,
+      });
+    }
+    if (DateTime.isLessThanOrEqualTo(expiresAt, yield* DateTime.now)) {
+      return yield* new PeerLinkError({
+        reason: "expired",
+        message: `The link to ${label} expired.`,
+      });
+    }
+    const code = yield* peers
+      .call({
+        environmentId,
+        tool: LINK_PAIR_CLIENT_TOOL,
+        arguments: { label: request.label, scopes: [...request.scopes] },
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        success: PeerLinkClientPairingCode,
+      })
+      .pipe(
+        Effect.mapError(
+          (failure) => new PeerLinkError({ reason: "unreachable", message: failure.message }),
+        ),
+      );
+    return { ...code, environmentId, label, urls };
+  });
+
   return PeerForwarding.of({
+    pairClient,
     call,
     readThread,
     interruptThread,

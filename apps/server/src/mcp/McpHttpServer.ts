@@ -58,6 +58,8 @@ import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import * as EnvironmentHandlers from "./toolkits/environment/handlers.ts";
+import { LinkPairingToolkit } from "./toolkits/linkPairing/tools.ts";
+import * as LinkPairingHandlers from "./toolkits/linkPairing/handlers.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 import * as ThemeHandlers from "./toolkits/theme/handlers.ts";
 import { CabinetToolkit } from "./toolkits/cabinet/tools.ts";
@@ -1283,6 +1285,8 @@ const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentHandlers.layer,
 ).pipe(Layer.provide(ThreadCommandExecutor.layer));
 
+const layerLinkPairingToolkit = toolkitRegistration(LinkPairingToolkit, LinkPairingHandlers.layer);
+
 const layerThemeToolkit = toolkitRegistration(ThemeToolkit, ThemeHandlers.layer).pipe(
   Layer.provide(ThreadCommandExecutor.layer),
 );
@@ -1341,6 +1345,7 @@ export const layerTools = Layer.mergeAll(
   layerProjectRegistration,
   layerCabinetToolkit,
   layerEnvironmentToolkit,
+  layerLinkPairingToolkit,
   layerThemeToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

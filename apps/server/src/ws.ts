@@ -11,6 +11,7 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as CabinetIngest from "./cabinet/CabinetIngest.ts";
 import * as CabinetService from "./cabinet/CabinetService.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as PeerForwarding from "./peer/PeerForwarding.ts";
 
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -34,6 +35,7 @@ import {
   AgentBrowserRequestError,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
+  AuthGrantScope,
   AuthOrchestrationOperateScope,
   type ScheduledTaskListResult,
   AuthSessionId,
@@ -1566,6 +1568,7 @@ export const layerWsRpc = (
       );
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
+      const peerForwarding = yield* PeerForwarding.PeerForwarding;
       const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
       const cabinet = yield* CabinetService.CabinetService;
       const cabinetIngest = yield* CabinetIngest.CabinetIngest;
@@ -2742,6 +2745,16 @@ export const layerWsRpc = (
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
         [WS_METHODS.peerLinksUnlink]: ({ environmentId }) =>
           peerLinks.unlink(environmentId).pipe(Effect.map((removed) => ({ removed }))),
+        [WS_METHODS.peerLinksPairClient]: ({ environmentId }) =>
+          serverEnvironment.getDescriptor.pipe(
+            Effect.flatMap((descriptor) =>
+              peerForwarding.pairClient(environmentId, {
+                label: `Paired through ${descriptor.label}`,
+                // The client gets no more there than it holds here.
+                scopes: currentSession.scopes.filter(Schema.is(AuthGrantScope)),
+              }),
+            ),
+          ),
         [WS_METHODS.peerLinksAnswerRequest]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(peerLinkRequests.answer(input)),
@@ -3679,6 +3692,7 @@ export const layer = Layer.unwrap(
     const pullRequests = yield* PullRequestService.PullRequestService;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
+    const peerForwarding = yield* PeerForwarding.PeerForwarding;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const cabinet = yield* CabinetService.CabinetService;
     const cabinetIngest = yield* CabinetIngest.CabinetIngest;
@@ -3776,6 +3790,7 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
+              Layer.provide(Layer.succeed(PeerForwarding.PeerForwarding, peerForwarding)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(CabinetService.CabinetService, cabinet)),
               Layer.provide(Layer.succeed(CabinetIngest.CabinetIngest, cabinetIngest)),
