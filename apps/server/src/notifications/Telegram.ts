@@ -10,22 +10,28 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
   type RuntimeRequestId,
-  type ThreadId,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 
 import { requiredScopesForRpcCall } from "../auth/RpcAuthorization.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import type { AgentAwarenessThread } from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { forkParked } from "../serverActivation.ts";
 import {
+  answerDue,
   canPing,
+  finalAnswer,
+  inboundTarget,
   isPairedPrivateChat,
   isQuiet,
-  replyTarget,
-  voiceTarget,
+  type InboundTarget,
+  type OwnedThread,
   type TelegramMessage,
 } from "./telegramPolicy.ts";
 
@@ -38,6 +44,16 @@ interface Notice {
   readonly path: string;
   readonly approval?: { readonly threadId: ThreadId; readonly requestId: RuntimeRequestId };
 }
+
+const HELP = [
+  "kotrai bot",
+  "• Send a message to start a new kotrai thread.",
+  "• Send a voice note to start one by voice.",
+  "• Reply to any bot message to continue that thread.",
+  "• When a thread you started here finishes, its answer comes back here.",
+  "• Approve or Deny buttons answer an agent's approval request.",
+  "/help shows this list.",
+].join("\n");
 
 interface Update {
   readonly update_id: number;
@@ -135,6 +151,23 @@ export const start = Effect.fn("Telegram.start")(function* () {
   let chatId = pairing.chatId;
 
   const threads = yield* ThreadManagement.ThreadManagementService;
+  const environmentId = yield* (yield* ServerEnvironment.ServerEnvironment).getEnvironmentId;
+  const openButton = (threadId: ThreadId) => ({
+    inline_keyboard: [
+      [{ text: "Open in kotrai", url: new URL(`/${environmentId}/${threadId}`, origin).href }],
+    ],
+  });
+  // Threads started or continued from the chat, whose finished answers go back to it.
+  const owned = new Map<ThreadId, OwnedThread>();
+  const own = Effect.fn("Telegram.own")(function* (threadId: ThreadId) {
+    const previous = owned.get(threadId);
+    owned.delete(threadId);
+    owned.set(threadId, previous ?? { since: yield* Clock.currentTimeMillis, answeredRunId: null });
+    if (owned.size > 200) {
+      const oldest = owned.keys().next().value;
+      if (oldest !== undefined) owned.delete(oldest);
+    }
+  });
   const deliveries = new Map<number, readonly Notice[]>();
   const replyThreads = new Map<number, ThreadId>();
   const rememberReply = (messageId: number, threadId: ThreadId) => {
@@ -277,27 +310,83 @@ ${body.slice(0, 240)}`,
       creationSource: "mobile",
     });
 
+  const echo = (pairedChat: number, message: TelegramMessage, text: string, threadId?: ThreadId) =>
+    call<{ message_id: number }>("sendMessage", {
+      chat_id: pairedChat,
+      text,
+      ...(threadId === undefined ? {} : { reply_markup: openButton(threadId) }),
+      ...(message.message_id === undefined
+        ? {}
+        : {
+            reply_parameters: {
+              message_id: message.message_id,
+              allow_sending_without_reply: true,
+            },
+          }),
+    });
+
+  const route = Effect.fn("Telegram.route")(function* (
+    id: string,
+    target: Exclude<InboundTarget<ThreadId>, { type: "help" }>,
+    text: string,
+  ) {
+    const threadId = target.type === "reply" ? target.thread : ThreadId.make(id);
+    // Owned before dispatch, so a run that finishes quickly still sends its answer back.
+    if (target.type !== "unknown-reply") yield* own(threadId);
+    return yield* Effect.gen(function* () {
+      switch (target.type) {
+        case "unknown-reply":
+          return yield* Effect.fail(
+            "The replied-to message has no active thread link. Send it on its own to start a thread.",
+          );
+        case "reply":
+          if (yield* sendReply(id, threadId, text)) return { threadId, heading: "Sent to kotrai" };
+          return yield* Effect.fail("The Telegram chat cannot send messages to that thread.");
+        case "new": {
+          const launched = yield* TelegramVoice.launchVoiceThread(id, text, voiceProjectId);
+          return { threadId: launched.threadId, heading: `Sent to kotrai: ${launched.title}` };
+        }
+      }
+    }).pipe(
+      Effect.mapError((error) =>
+        typeof error === "string" ? error : "Could not send the message to kotrai.",
+      ),
+      Effect.tapError(() =>
+        Effect.sync(() => {
+          if (target.type === "new") owned.delete(threadId);
+        }),
+      ),
+    );
+  });
+
+  const handleText = Effect.fn("Telegram.handleText")(function* (
+    id: string,
+    pairedChat: number,
+    message: TelegramMessage,
+    target: InboundTarget<ThreadId>,
+  ) {
+    const text = message.text?.trim();
+    if (target.type === "help" || !text) {
+      yield* echo(pairedChat, message, HELP);
+      return;
+    }
+    const routed = yield* route(id, target, text).pipe(Effect.result);
+    if (routed._tag === "Failure") {
+      yield* echo(pairedChat, message, routed.failure);
+      return;
+    }
+    const sent = yield* echo(pairedChat, message, routed.success.heading, routed.success.threadId);
+    rememberReply(sent.message_id, routed.success.threadId);
+  });
+
   const handleVoice = Effect.fn("Telegram.handleVoice")(function* (
     id: string,
     pairedChat: number,
     message: TelegramMessage,
+    target: Exclude<InboundTarget<ThreadId>, { type: "help" }>,
   ) {
     const voice = message.voice;
-    const target = voiceTarget(pairedChat, replyThreads, message);
-    if (!voice || !target) return;
-    const echo = (text: string) =>
-      call<{ message_id: number }>("sendMessage", {
-        chat_id: pairedChat,
-        text,
-        ...(message.message_id === undefined
-          ? {}
-          : {
-              reply_parameters: {
-                message_id: message.message_id,
-                allow_sending_without_reply: true,
-              },
-            }),
-      });
+    if (!voice) return;
     const transcript = yield* Effect.gen(function* () {
       if (
         voice.duration > TelegramVoice.MAX_VOICE_SECONDS ||
@@ -322,39 +411,28 @@ ${body.slice(0, 240)}`,
 
     if (!(yield* settings.getSettings).telegramNotifications) return;
     if (transcript._tag === "Failure") {
-      yield* echo(transcript.failure);
+      yield* echo(pairedChat, message, transcript.failure);
       return;
     }
     const text = transcript.success;
     if (!text) {
-      yield* echo("No speech was recognized in the voice note.");
+      yield* echo(pairedChat, message, "No speech was recognized in the voice note.");
       return;
     }
 
-    const route = yield* Effect.gen(function* () {
-      switch (target.type) {
-        case "unknown-reply":
-          return yield* Effect.fail(
-            "The replied-to message has no active thread link. Send the note on its own to start a thread.",
-          );
-        case "reply":
-          if (yield* sendReply(id, target.thread, text)) return target.thread;
-          return yield* Effect.fail("The Telegram chat cannot send messages to that thread.");
-        case "new":
-          return yield* TelegramVoice.launchVoiceThread(id, text, voiceProjectId);
-      }
-    }).pipe(
-      Effect.mapError((error) =>
-        typeof error === "string" ? error : "Could not send the transcript to kotrai.",
-      ),
-      Effect.result,
-    );
-    const heading = route._tag === "Success" ? "Transcript sent to kotrai" : route.failure;
+    const routed = yield* route(id, target, text).pipe(Effect.result);
+    const heading = routed._tag === "Success" ? routed.success.heading : routed.failure;
+    const threadId = routed._tag === "Success" ? routed.success.threadId : undefined;
     const characters = Array.from(text);
     for (let index = 0; index < characters.length; index += 1800) {
       const chunk = characters.slice(index, index + 1800).join("");
-      const sent = yield* echo(index === 0 ? `${heading}\n\n${chunk}` : chunk);
-      if (route._tag === "Success") rememberReply(sent.message_id, route.success);
+      const sent = yield* echo(
+        pairedChat,
+        message,
+        index === 0 ? `${heading}\n\n${chunk}` : chunk,
+        index === 0 ? threadId : undefined,
+      );
+      if (threadId !== undefined) rememberReply(sent.message_id, threadId);
     }
   });
 
@@ -379,21 +457,23 @@ ${body.slice(0, 240)}`,
       ) {
         yield* pairing.fs.writeFileString(pairing.file, String(message.chat.id), { mode: 0o600 });
         chatId = message.chat.id;
-        yield* call("sendMessage", { chat_id: chatId, text: "kotrai notifications connected." });
-      }
-      if (chatId !== null && message && isPairedPrivateChat(chatId, message)) {
+        yield* call("sendMessage", {
+          chat_id: chatId,
+          text: `kotrai notifications connected.\n\n${HELP}`,
+        });
+      } else if (chatId !== null && message) {
         const id = `telegram:${chatId}:${update.update_id}`;
-        if (message.voice) {
-          yield* handleVoice(id, chatId, message).pipe(
-            Effect.catch(() => Effect.logWarning("Telegram voice response could not be delivered")),
+        const target = inboundTarget(chatId, replyThreads, message);
+        if (target !== undefined && message.voice && target.type !== "help") {
+          yield* handleVoice(id, chatId, message, target).pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning("Telegram voice response could not be delivered"),
+            ),
           );
-        } else {
-          const threadId = replyTarget(chatId, replyThreads, message);
-          if (threadId && message.text) {
-            yield* sendReply(id, threadId, message.text).pipe(
-              Effect.catchCause(() => Effect.logWarning("Telegram reply could not be delivered")),
-            );
-          }
+        } else if (target !== undefined) {
+          yield* handleText(id, chatId, message, target).pipe(
+            Effect.catchCause(() => Effect.logWarning("Telegram message could not be delivered")),
+          );
         }
       }
       offset = update.update_id + 1;
@@ -413,6 +493,41 @@ ${body.slice(0, 240)}`,
     ),
   );
   return {
+    answered: (threadId: ThreadId, runId: string | null) =>
+      runId !== null && owned.get(threadId)?.answeredRunId === runId,
+    answer: Effect.fn("Telegram.answer")(function* (thread: AgentAwarenessThread) {
+      const entry = owned.get(thread.id);
+      const runId = answerDue(entry, {
+        status: thread.status,
+        activityRunStatus: thread.activityRunStatus,
+        latestRunId: thread.latestRunId,
+        latestRunCompletedAt:
+          thread.latestRunCompletedAt == null
+            ? null
+            : DateTime.toEpochMillis(thread.latestRunCompletedAt),
+      });
+      if (chatId === null || entry === undefined || runId === null) return;
+      if (!(yield* settings.getSettings).telegramNotifications) return;
+      const pairedChat = chatId;
+      owned.set(thread.id, { ...entry, answeredRunId: runId });
+      yield* Effect.gen(function* () {
+        const { projection } = yield* threads.getThreadSnapshotWindow(thread.id, { rowLimit: 100 });
+        const answer =
+          finalAnswer(projection.messages, runId) ?? "Finished without a written answer.";
+        const sent = yield* call<{ message_id: number }>("sendMessage", {
+          chat_id: pairedChat,
+          text: `${thread.title}\n\n${answer}`,
+          reply_markup: openButton(thread.id),
+        });
+        rememberReply(sent.message_id, thread.id);
+      }).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            if (owned.get(thread.id)?.answeredRunId === runId) owned.set(thread.id, entry);
+          }),
+        ),
+      );
+    }),
     preferences: settings.getSettings.pipe(
       Effect.map((config) => (chatId !== null && config.telegramNotifications ? config : null)),
     ),

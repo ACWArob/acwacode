@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { canPing, isQuiet, replyTarget, voiceTarget } from "./telegramPolicy.ts";
+import { answerDue, canPing, finalAnswer, inboundTarget, isQuiet } from "./telegramPolicy.ts";
 
 it.each([
   ["2026-12-07T05:59:00Z", false],
@@ -18,36 +18,60 @@ it("limits alerts across a rolling hour", () => {
   expect(canPing(sent, 3_600_000, 6)).toBe(true);
 });
 
-it("routes replies only from the paired private chat to a known message", () => {
+it("routes text and voice from the paired chat to new threads, known threads, or help", () => {
   const messages = new Map([[13, "thread"]]);
-  const reply = {
-    chat: { id: 42, type: "private" },
-    from: { id: 42 },
-    reply_to_message: { message_id: 13 },
-    text: "Continue",
-  };
-  expect(replyTarget(42, messages, reply)).toBe("thread");
-  expect(replyTarget(71, messages, reply)).toBeUndefined();
-  expect(
-    replyTarget(42, messages, { ...reply, reply_to_message: { message_id: 12 } }),
-  ).toBeUndefined();
-});
-
-it("routes voice replies and distinguishes new voice tasks from unknown replies", () => {
-  const messages = new Map([[13, "thread"]]);
-  const note = {
-    chat: { id: 42, type: "private" },
-    from: { id: 42 },
+  const text = { chat: { id: 42, type: "private" }, from: { id: 42 }, text: "Fix the build" };
+  const voice = {
+    chat: text.chat,
+    from: text.from,
     voice: { file_id: "voice-file", duration: 15 },
   };
-  expect(voiceTarget(42, messages, note)).toEqual({ type: "new" });
-  expect(voiceTarget(42, messages, { ...note, reply_to_message: { message_id: 13 } })).toEqual({
-    type: "reply",
-    thread: "thread",
-  });
-  expect(voiceTarget(42, messages, { ...note, reply_to_message: { message_id: 99 } })).toEqual({
-    type: "unknown-reply",
-  });
-  expect(voiceTarget(71, messages, note)).toBeUndefined();
-  expect(voiceTarget(42, messages, { chat: note.chat, from: note.from })).toBeUndefined();
+  for (const message of [text, voice]) {
+    expect(inboundTarget(42, messages, message)).toEqual({ type: "new" });
+    expect(
+      inboundTarget(42, messages, { ...message, reply_to_message: { message_id: 13 } }),
+    ).toEqual({ type: "reply", thread: "thread" });
+    expect(
+      inboundTarget(42, messages, { ...message, reply_to_message: { message_id: 99 } }),
+    ).toEqual({ type: "unknown-reply" });
+    expect(inboundTarget(71, messages, message)).toBeUndefined();
+  }
+  expect(inboundTarget(42, messages, { ...text, text: "/help" })).toEqual({ type: "help" });
+  expect(inboundTarget(42, messages, { ...text, text: "/start" })).toEqual({ type: "help" });
+  expect(inboundTarget(42, messages, { ...text, text: "  " })).toBeUndefined();
+  expect(inboundTarget(42, messages, { chat: text.chat, from: text.from })).toBeUndefined();
+  expect(inboundTarget(42, messages, { ...text, chat: { id: 42, type: "group" } })).toBeUndefined();
+});
+
+it("owes one answer per completed run of a Telegram-started thread", () => {
+  const owned = { since: 100, answeredRunId: null };
+  const done = {
+    status: "completed",
+    activityRunStatus: null,
+    latestRunId: "run-1",
+    latestRunCompletedAt: 150,
+  };
+  expect(answerDue(owned, done)).toBe("run-1");
+  expect(answerDue(undefined, done)).toBeNull();
+  expect(answerDue({ ...owned, answeredRunId: "run-1" }, done)).toBeNull();
+  expect(answerDue({ ...owned, answeredRunId: "run-1" }, { ...done, latestRunId: "run-2" })).toBe(
+    "run-2",
+  );
+  expect(answerDue(owned, { ...done, latestRunCompletedAt: 99 })).toBeNull();
+  expect(answerDue(owned, { ...done, activityRunStatus: "running" })).toBeNull();
+  expect(answerDue(owned, { ...done, status: "failed" })).toBeNull();
+});
+
+it("sends the run's last assistant message, trimmed for Telegram", () => {
+  const messages = [
+    { role: "assistant", runId: "run-1", text: "old" },
+    { role: "user", runId: "run-2", text: "question" },
+    { role: "assistant", runId: "run-2", text: "thinking out loud" },
+    { role: "assistant", runId: "run-2", text: "  Done: build fixed.  " },
+  ];
+  expect(finalAnswer(messages, "run-2")).toBe("Done: build fixed.");
+  expect(finalAnswer(messages, "run-3")).toBeNull();
+  const long = finalAnswer([{ role: "assistant", runId: "r", text: "a".repeat(5000) }], "r");
+  expect(long?.startsWith("a".repeat(3500) + "…")).toBe(true);
+  expect(long?.endsWith("(Open kotrai for the rest.)")).toBe(true);
 });

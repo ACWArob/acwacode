@@ -96,7 +96,7 @@ export const launchVoiceThread = Effect.fn("TelegramVoice.launchThread")(functio
   const project = active.length === 1 ? active[0] : undefined;
   if (!project)
     return yield* Effect.fail(
-      "Set TELEGRAM_VOICE_PROJECT_ID to the active project for new voice tasks.",
+      "Set TELEGRAM_VOICE_PROJECT_ID to the project for new Telegram tasks.",
     );
   const preferences = resolveProjectSettings(
     yield* settings.getSettings,
@@ -112,13 +112,14 @@ export const launchVoiceThread = Effect.fn("TelegramVoice.launchThread")(functio
     now: yield* Clock.currentTimeMillis,
   }).selection;
   if (!modelSelection)
-    return yield* Effect.fail("Choose a default model for the voice task project.");
+    return yield* Effect.fail("Choose a default model for the Telegram task project.");
   const threadId = ThreadId.make(id);
+  const title = text.replace(/\s+/g, " ").trim().slice(0, 80);
   const input = {
     commandId: CommandId.make(id),
     threadId,
     projectId: project.projectId,
-    title: text.replace(/\s+/g, " ").slice(0, 80),
+    title,
     generateTitle: false,
     modelSelection,
     runtimeMode: preferences.defaultRuntimeMode,
@@ -133,5 +134,5 @@ export const launchVoiceThread = Effect.fn("TelegramVoice.launchThread")(functio
     return yield* Effect.fail("The Telegram chat cannot start threads.");
   }
   yield* launches.launch(input);
-  return threadId;
+  return { threadId, title };
 });

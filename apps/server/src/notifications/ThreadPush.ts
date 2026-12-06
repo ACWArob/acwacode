@@ -53,6 +53,11 @@ export const start = Effect.fn("ThreadPush.start")(function* () {
     if (!subscribed && telegram === null) return;
     const thread = yield* read(threadId);
     if (thread === null) return;
+    if (telegram !== null) {
+      yield* telegram
+        .answer(thread)
+        .pipe(Effect.catchCause(() => Effect.logWarning("Telegram answer could not be delivered")));
+    }
     const now = yield* Clock.currentTimeMillis;
     const alert = pushAlertFor(thread, now);
     const preferences = telegram === null ? null : yield* telegram.preferences;
@@ -65,6 +70,10 @@ export const start = Effect.fn("ThreadPush.start")(function* () {
     const telegramDue =
       telegramAlert !== null &&
       telegramAlert.at >= startedAt &&
+      !(
+        telegramAlert.key.startsWith("completed:") &&
+        telegram?.answered(threadId, thread.latestRunId)
+      ) &&
       telegramAlerted.get(threadId) !== telegramAlert.key;
     if (!webDue && !telegramDue) return;
     // A subagent's request that only the user can answer is announced on its top-level thread.

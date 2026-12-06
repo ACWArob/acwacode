@@ -33,26 +33,69 @@ export function isPairedPrivateChat(chatId: number, message: TelegramMessage) {
   );
 }
 
-export function replyTarget<T>(
+export type InboundTarget<T> =
+  | { readonly type: "help" }
+  | { readonly type: "new" }
+  | { readonly type: "reply"; readonly thread: T }
+  | { readonly type: "unknown-reply" };
+
+/** Where a paired-chat text or voice message goes: a command, a new thread, or a known thread. */
+export function inboundTarget<T>(
   chatId: number,
   messages: ReadonlyMap<number, T>,
   message: TelegramMessage,
-) {
-  if (!isPairedPrivateChat(chatId, message) || !message.text?.trim()) return undefined;
+): InboundTarget<T> | undefined {
+  if (!isPairedPrivateChat(chatId, message)) return undefined;
+  const text = message.text?.trim();
+  if (!message.voice) {
+    if (!text) return undefined;
+    if (text.startsWith("/")) return { type: "help" };
+  }
   const replyId = message.reply_to_message?.message_id;
-  return replyId === undefined ? undefined : messages.get(replyId);
+  if (replyId === undefined) return { type: "new" };
+  const thread = messages.get(replyId);
+  return thread === undefined ? { type: "unknown-reply" } : { type: "reply", thread };
 }
 
-export function voiceTarget<T>(
-  chatId: number,
-  messages: ReadonlyMap<number, T>,
-  message: TelegramMessage,
+export interface OwnedThread {
+  readonly since: number;
+  readonly answeredRunId: string | null;
+}
+
+/** The run whose answer is still owed to a Telegram-started thread, or null. */
+export function answerDue(
+  owned: OwnedThread | undefined,
+  thread: {
+    readonly status: string;
+    readonly activityRunStatus?: string | null | undefined;
+    readonly latestRunId: string | null;
+    readonly latestRunCompletedAt: number | null;
+  },
 ) {
-  if (!isPairedPrivateChat(chatId, message) || !message.voice) return undefined;
-  const replyId = message.reply_to_message?.message_id;
-  if (replyId === undefined) return { type: "new" } as const;
-  const thread = messages.get(replyId);
-  return thread === undefined
-    ? ({ type: "unknown-reply" } as const)
-    : ({ type: "reply", thread } as const);
+  if (owned === undefined || thread.latestRunId === null) return null;
+  if ((thread.activityRunStatus ?? thread.status) !== "completed") return null;
+  if (thread.latestRunCompletedAt === null || thread.latestRunCompletedAt < owned.since)
+    return null;
+  return thread.latestRunId === owned.answeredRunId ? null : thread.latestRunId;
+}
+
+const ANSWER_LIMIT = 3500;
+
+/** The run's last assistant message, trimmed to fit one Telegram message. */
+export function finalAnswer(
+  messages: ReadonlyArray<{
+    readonly role: string;
+    readonly runId: string | null;
+    readonly text: string;
+  }>,
+  runId: string,
+) {
+  const text = messages
+    .findLast((message) => message.role === "assistant" && message.runId === runId)
+    ?.text.trim();
+  if (!text) return null;
+  const characters = Array.from(text);
+  return characters.length <= ANSWER_LIMIT
+    ? text
+    : `${characters.slice(0, ANSWER_LIMIT).join("").trimEnd()}…\n\n(Open kotrai for the rest.)`;
 }
