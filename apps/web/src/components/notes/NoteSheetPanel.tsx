@@ -2247,6 +2247,9 @@ export function NoteSheetPanel(props: {
   const sheet = () => sheetRef.current;
   const actions = {
     onTool: (next: NoteTool) => {
+      // iPadOS keeps focus in the text box when a button is tapped, so it never blurs by itself.
+      textareaRef.current?.blur();
+      finishEditing();
       setSelection(null);
       setTool(next);
     },
