@@ -15,9 +15,17 @@ const ICONS: Record<StudyAction, ReactNode> = {
 export function NoteStudyBar(props: {
   readonly disabled: boolean;
   readonly onStudy: (action: StudyAction, onPaper: boolean) => void;
+  /** Inside the full-screen toolbar rather than as its own row. */
+  readonly inline?: boolean;
 }) {
   return (
-    <div role="toolbar" aria-label="Study" className="flex items-center gap-2 border-b px-2 py-1">
+    <div
+      role="toolbar"
+      aria-label="Study"
+      className={
+        props.inline ? "flex items-center gap-1" : "flex items-center gap-2 border-b px-2 py-1"
+      }
+    >
       {STUDY_ACTIONS.map((entry) => (
         <div key={entry.action} className="flex items-center">
           <Button

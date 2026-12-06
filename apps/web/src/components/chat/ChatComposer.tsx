@@ -149,6 +149,7 @@ import { ComposerSpeechButton, ComposerSpeechRecordingPill } from "./ComposerSpe
 import { CallScreen } from "./CallScreen";
 import { ComposerCallButton } from "./ComposerCallButton";
 import { ComposerNotesButton, openNoteSheet } from "./ComposerNotesButton";
+import { prefetchNoteSheetForSend } from "../notes/useNoteSheetSync";
 import { isStudyModeLaunchPhrase } from "../notes/NoteSheet.logic";
 import { useVoiceCall } from "../../speech/useVoiceCall";
 import {
@@ -646,6 +647,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     supportsQuestionAttachments,
   });
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  // Ink from another device is fetched while typing, so sending never waits for it.
+  const prefetchNoteSheet = () => {
+    if (routeKind === "server" && activeThreadId !== null) {
+      prefetchNoteSheetForSend(scopeThreadRef(environmentId, activeThreadId));
+    }
+  };
   const composerDraftTargetKey = composerTargetKey(composerDraftTarget);
   const {
     heldRequestIds,
@@ -1809,6 +1816,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     onTypingGuardDraftChange();
+    prefetchNoteSheet();
     promptRef.current = nextPrompt;
     setPrompt(nextPrompt);
     if (promptHistoryPositionRef.current?.position.recalled !== nextPrompt) {
@@ -2022,6 +2030,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     } else {
       setPrompt(next.text);
       onTypingGuardDraftChange();
+      prefetchNoteSheet();
     }
     setComposerCursor(nextCursor);
     setComposerTrigger(

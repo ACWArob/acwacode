@@ -55,21 +55,32 @@ export function useStudyFocusModeEnabled(): boolean {
 }
 
 /**
- * Whether the chrome is hidden right now: only on a thread, where the header's exit button is
- * on screen, and never on phones, whose layout has its own chrome. A maximized note sheet is
- * full screen too, until its restore button brings the chrome back.
+ * Whether the shown thread's note sheet is maximized on a screen wide enough for focus mode: the
+ * sheet is then full screen, with its own slim toolbar and no panel chrome around it.
  */
-export function useStudyFocusModeActive(): boolean {
-  const enabled = useStudyFocusModeEnabled();
+export function useNoteSheetFullScreen(): boolean {
   const wide = useMediaQuery({ min: STUDY_FOCUS_MODE_MIN_WIDTH_PX });
   const shownTarget = useShownThreadRouteTarget().shownTarget;
   const panelRef = shownTarget?.kind === "server" ? rightPanelHostRef(shownTarget.threadRef) : null;
-  const notesFullScreen = useRightPanelStore(
+  const maximizedNotes = useRightPanelStore(
     (state) =>
       selectThreadRightPanelState(state.byThreadKey, panelRef).maximized === true &&
       selectActiveRightPanel(state.byThreadKey, panelRef) === "notes",
   );
-  return (enabled || notesFullScreen) && wide && shownTarget !== null;
+  return maximizedNotes && wide;
+}
+
+/**
+ * Whether the chrome is hidden right now: only on a thread, where the header's exit button is
+ * on screen, and never on phones, whose layout has its own chrome. A full-screen note sheet hides
+ * it too, until the sheet is restored.
+ */
+export function useStudyFocusModeActive(): boolean {
+  const enabled = useStudyFocusModeEnabled();
+  const wide = useMediaQuery({ min: STUDY_FOCUS_MODE_MIN_WIDTH_PX });
+  const threadShown = useShownThreadRouteTarget().shownTarget !== null;
+  const notesFullScreen = useNoteSheetFullScreen();
+  return notesFullScreen || (enabled && wide && threadShown);
 }
 
 /** Shows the once-per-device focus mode tip when the notes panel opens on a cramped screen. */

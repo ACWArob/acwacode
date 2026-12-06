@@ -238,3 +238,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-06 — Lightsail user data failed on Bash's `pipefail` because Lightsail prepends a `/bin/sh` wrapper — keep launch scripts POSIX-compatible even when they have a shebang.
 - 2026-12-06 — The phone Settings list grew to its full content height and the modal clipped it — set `min-h-0` on the flex item that contains its scroll viewport.
 - 2026-12-06 — A page drawn on the iPad never reached a message sent from the Mac — the send path only read the sheet open on the sending device; resolve the page from the server copy at send time.
+- 2026-12-06 — Fetching the server note sheet at send time made sends wait and broke four ChatView send tests — fetch in the background while the user types; a send decides from what is already loaded and never waits on the network.

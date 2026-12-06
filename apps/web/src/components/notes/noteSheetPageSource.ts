@@ -22,12 +22,10 @@ export interface NoteSheetServerSheet {
   readonly document: string | null;
 }
 
-/** The thread's sheet as the server holds it, so ink from another device reaches this send. */
-export interface NoteSheetServerCopy {
-  /** Leaves `document` null when `sinceRevision` is current; null when the server can't answer. */
-  readonly fetch: (sinceRevision: number | undefined) => Promise<NoteSheetServerSheet | null>;
-  readonly render: (sheet: NoteSheet) => Promise<File>;
-}
+/** Leaves `document` null when `sinceRevision` is current; null when the server can't answer. */
+export type FetchNoteSheet = (
+  sinceRevision: number | undefined,
+) => Promise<NoteSheetServerSheet | null>;
 
 export interface NoteSheetPage {
   readonly file: File;
@@ -35,8 +33,10 @@ export interface NoteSheetPage {
 }
 
 const sources = new Map<string, NoteSheetPageSource>();
-/** Server sheets fetched for sends on a device without the sheet open, by thread. */
+/** The latest server sheet seen for each thread, refreshed while the user types. */
 const serverCopies = new Map<string, { readonly revision: number; readonly sheet: NoteSheet }>();
+const refreshing = new Map<string, Promise<void>>();
+const refreshAgain = new Set<string>();
 const lastSentByThread = new Map<string, string>();
 const preferenceListeners = new Set<() => void>();
 
@@ -77,19 +77,50 @@ export function sheetPageFingerprint(sheet: NoteSheet): string | null {
 }
 
 /**
- * Which copy of the sheet holds the newest page. Ink this device has not saved wins; otherwise
- * the server's, which only sends a document when it is newer than the revision asked about.
+ * Which copy of the sheet holds the newest page. Ink this device has not saved wins; otherwise the
+ * server copy when it is newer than what this device's open sheet builds on.
  */
 export function chooseSendSheet(input: {
   readonly local: { readonly revision: number; readonly dirty: boolean } | "unsynced" | null;
-  readonly cachedRevision: number | null;
-  readonly server: { readonly revision: number; readonly hasDocument: boolean } | null;
-}): "local" | "server" | "cached" | "none" {
-  const { local, server } = input;
+  readonly serverRevision: number | null;
+}): "local" | "server" | "none" {
+  const { local, serverRevision } = input;
   if (local === "unsynced" || local?.dirty) return "local";
-  if (server?.hasDocument) return "server";
-  if (local !== null) return "local";
-  return server !== null && server.revision === input.cachedRevision ? "cached" : "none";
+  if (serverRevision !== null && (local === null || serverRevision > local.revision)) {
+    return "server";
+  }
+  return local === null ? "none" : "local";
+}
+
+/**
+ * Fetches the thread's server sheet in the background so a send never waits on the network: one
+ * request at a time, with one more queued when asked again meanwhile. Resolves when it settles.
+ */
+export function refreshNoteSheetServerCopy(
+  threadKey: string,
+  fetch: FetchNoteSheet,
+): Promise<void> {
+  const running = refreshing.get(threadKey);
+  if (running) {
+    refreshAgain.add(threadKey);
+    return running;
+  }
+  const since =
+    sources.get(threadKey)?.syncPoint()?.revision ?? serverCopies.get(threadKey)?.revision;
+  const run = fetch(since)
+    .then((remote) => {
+      if (remote === null) return;
+      if (remote.revision === 0) serverCopies.delete(threadKey);
+      const sheet = remote.document === null ? null : parseSheet(remote.document);
+      if (sheet) serverCopies.set(threadKey, { revision: remote.revision, sheet });
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      refreshing.delete(threadKey);
+      if (refreshAgain.delete(threadKey)) void refreshNoteSheetServerCopy(threadKey, fetch);
+    });
+  refreshing.set(threadKey, run);
+  return run;
 }
 
 export function shouldAutoAttach(input: {
@@ -147,57 +178,54 @@ export function useNoteSheetAutoSend(threadKey: string): boolean {
 
 /**
  * The page to add to a message, or null when nothing is due: the current page of whichever device
- * edited the sheet last, once per change. A failed fetch or render resolves to null.
+ * edited the sheet last, once per change. Decided without the network, from the open sheet and the
+ * last refreshed server copy, so a send without either never waits. A failed render resolves to null.
  */
 export function noteSheetPageForSend(
   threadKey: string,
   attachmentNames: ReadonlyArray<string>,
-  server: NoteSheetServerCopy | null,
+  renderServerSheet: ((sheet: NoteSheet) => Promise<File>) | null,
 ): Promise<NoteSheetPage | null> | null {
   const source = sources.get(threadKey);
+  const copy = renderServerSheet ? serverCopies.get(threadKey) : undefined;
   if (
-    (!source && !server) ||
+    (!source && !copy) ||
     !readNoteSheetAutoSend(threadKey) ||
     attachmentNames.some(isNoteSheetPageName)
   ) {
     return null;
   }
-  const due = (fingerprint: string | null): fingerprint is string =>
-    shouldAutoAttach({
+  const choice = chooseSendSheet({
+    local: source ? (source.syncPoint() ?? "unsynced") : null,
+    serverRevision: copy?.revision ?? null,
+  });
+  const picked =
+    choice === "local" && source
+      ? { fingerprint: source.fingerprint(), render: source.render }
+      : choice === "server" && copy && renderServerSheet
+        ? {
+            fingerprint: sheetPageFingerprint(copy.sheet),
+            render: () => renderServerSheet(copy.sheet),
+          }
+        : null;
+  if (
+    !picked ||
+    !shouldAutoAttach({
       enabled: true,
-      fingerprint,
+      fingerprint: picked.fingerprint,
       lastSent: lastSentByThread.get(threadKey),
       alreadyAttachedNoteImage: false,
-    });
-  const fromLocal = async (open: NoteSheetPageSource) => {
-    const fingerprint = open.fingerprint();
-    return due(fingerprint) ? { file: await open.render(), fingerprint } : null;
-  };
-  const fromSheet = async (sheet: NoteSheet, render: NoteSheetServerCopy["render"]) => {
-    const fingerprint = sheetPageFingerprint(sheet);
-    return due(fingerprint) ? { file: await render(sheet), fingerprint } : null;
-  };
-  const resolve = async (): Promise<NoteSheetPage | null> => {
-    const sync = source?.syncPoint() ?? null;
-    const local = source ? (sync ?? "unsynced") : null;
-    const cached = serverCopies.get(threadKey) ?? null;
-    const skipFetch = !server || local === "unsynced" || sync?.dirty === true;
-    const remote = skipFetch ? null : await server.fetch(sync?.revision ?? cached?.revision);
-    const sheet = remote?.document ? parseSheet(remote.document) : null;
-    const choice = chooseSendSheet({
-      local,
-      cachedRevision: cached?.revision ?? null,
-      server: remote && { revision: remote.revision, hasDocument: sheet !== null },
-    });
-    if (choice === "local" && source) return fromLocal(source);
-    if (choice === "server" && sheet && remote && server) {
-      serverCopies.set(threadKey, { revision: remote.revision, sheet });
-      return fromSheet(sheet, server.render);
-    }
-    if (choice === "cached" && cached && server) return fromSheet(cached.sheet, server.render);
+    })
+  ) {
     return null;
-  };
-  return resolve().catch(() => null);
+  }
+  const fingerprint = picked.fingerprint!;
+  return Promise.resolve()
+    .then(() => picked.render())
+    .then(
+      (file) => ({ file, fingerprint }),
+      () => null,
+    );
 }
 
 export function markNoteSheetPageSent(threadKey: string, fingerprint: string): void {

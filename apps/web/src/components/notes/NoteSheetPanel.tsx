@@ -14,12 +14,16 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
 } from "react";
 import { flushSync } from "react-dom";
 
 import { LETTER_POINTS } from "@t3tools/shared/noteCheatSheet";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
+import { rightPanelHostRef, useRightPanelStore } from "~/rightPanelStore";
+import { useNoteSheetFullScreen } from "~/studyFocusMode";
 import { Button } from "../ui/button";
 import {
   canvasRatio,
@@ -157,6 +161,7 @@ import {
 import { NotePdfImportButton } from "./NotePdfImportButton";
 import { NoteSheetSearchButton } from "./NoteSheetSearchButton";
 import { NoteStudyBar } from "./NoteStudyBar";
+import { isTwoFingerTap, type TwoFingerTouch } from "./noteChrome.logic";
 import {
   type NoteSheetAttachOptions,
   type NoteSheetAttachPages,
@@ -878,6 +883,14 @@ export function NoteSheetPanel(props: {
   const [colorIndex, setColorIndex] = useState(0);
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
+  const fullScreen = useNoteSheetFullScreen();
+  // Full screen gives the paper every pixel: the Pencil tucks the toolbar away until asked back.
+  const [toolsTucked, setToolsTucked] = useState(false);
+  if (!fullScreen && toolsTucked) setToolsTucked(false);
+  const twoFingerRef = useRef<{
+    readonly start: ReadonlyMap<number, { readonly x: number; readonly y: number }>;
+    touch: TwoFingerTouch;
+  } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const pageRef = useRef<HTMLDivElement>(null);
@@ -1674,6 +1687,7 @@ export function NoteSheetPanel(props: {
 
   const onPointerDown = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (event.pointerType === "pen") {
+      if (fullScreen && !toolsTucked) setToolsTucked(true);
       markPenSeen();
       penAtRef.current = event.timeStamp;
       lastTapRef.current = null;
@@ -2376,12 +2390,85 @@ export function NoteSheetPanel(props: {
     [threadKey, runVoiceCommand],
   );
 
+  const toolbar = (
+    <NoteSheetToolbar
+      threadKey={threadKey}
+      syncStatus={sync.status}
+      view={view}
+      tool={tool}
+      colorIndex={colorIndex}
+      widthIndex={widthIndex}
+      busy={busy}
+      pageStripOpen={stripOpen}
+      actions={actions}
+      {...(fullScreen
+        ? {
+            fullScreen: {
+              study: <NoteStudyBar inline disabled={!view.hasInk || busy} onStudy={study} />,
+              onExit: () =>
+                useRightPanelStore
+                  .getState()
+                  .setMaximized(rightPanelHostRef(props.threadRef), false),
+            },
+          }
+        : {})}
+      search={<NoteSheetSearchButton threadRef={props.threadRef} />}
+      pdfImport={
+        <NotePdfImportButton
+          threadRef={props.threadRef}
+          disabled={busy}
+          onImported={onPdfImported}
+        />
+      }
+    />
+  );
+  const studyBar = <NoteStudyBar disabled={!view.hasInk || busy} onStudy={study} />;
+  const toolsShown = fullScreen && !toolsTucked;
+
+  const onTwoFingerStart = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const { touches } = event;
+    if (touches.length === 2) {
+      const start = new Map(
+        Array.from(touches, (touch) => [touch.identifier, { x: touch.clientX, y: touch.clientY }]),
+      );
+      twoFingerRef.current = {
+        start,
+        touch: { startedAt: event.timeStamp, moved: 0, crowded: false },
+      };
+    } else if (touches.length > 2 && twoFingerRef.current) {
+      twoFingerRef.current.touch = { ...twoFingerRef.current.touch, crowded: true };
+    }
+  };
+  const onTwoFingerMove = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const current = twoFingerRef.current;
+    if (!current) return;
+    let moved = current.touch.moved;
+    for (const touch of Array.from(event.touches)) {
+      const start = current.start.get(touch.identifier);
+      if (start)
+        moved = Math.max(moved, Math.hypot(touch.clientX - start.x, touch.clientY - start.y));
+    }
+    current.touch = { ...current.touch, moved };
+  };
+  const onTwoFingerEnd = (event: ReactTouchEvent<HTMLDivElement>) => {
+    const current = twoFingerRef.current;
+    if (!current || event.touches.length > 0) return;
+    twoFingerRef.current = null;
+    if (isTwoFingerTap(current.touch, event.timeStamp)) setToolsTucked(false);
+  };
+
   return (
     <div
       ref={rootRef}
       tabIndex={-1}
-      className="flex h-full min-h-0 flex-col bg-background outline-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]"
+      className={cn(
+        "flex h-full min-h-0 flex-col bg-background outline-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none]",
+        fullScreen && "pr-safe pb-safe pl-safe",
+      )}
       onPaste={onPaste}
+      onTouchStart={fullScreen ? onTwoFingerStart : undefined}
+      onTouchMove={fullScreen ? onTwoFingerMove : undefined}
+      onTouchEnd={fullScreen ? onTwoFingerEnd : undefined}
       onCopy={(event) => {
         const { target } = event;
         if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return;
@@ -2390,26 +2477,8 @@ export function NoteSheetPanel(props: {
         selectionActions.copy();
       }}
     >
-      <NoteSheetToolbar
-        threadKey={threadKey}
-        syncStatus={sync.status}
-        view={view}
-        tool={tool}
-        colorIndex={colorIndex}
-        widthIndex={widthIndex}
-        busy={busy}
-        pageStripOpen={stripOpen}
-        actions={actions}
-        search={<NoteSheetSearchButton threadRef={props.threadRef} />}
-        pdfImport={
-          <NotePdfImportButton
-            threadRef={props.threadRef}
-            disabled={busy}
-            onImported={onPdfImported}
-          />
-        }
-      />
-      <NoteStudyBar disabled={!view.hasInk || busy} onStudy={study} />
+      {fullScreen ? null : toolbar}
+      {fullScreen ? null : studyBar}
       <input
         ref={imageInputRef}
         type="file"
@@ -2422,8 +2491,24 @@ export function NoteSheetPanel(props: {
         }}
       />
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {/* Over the paper, so tucking the toolbar never resizes the page under the pen. */}
+        {toolsShown ? (
+          <div className="absolute inset-x-0 top-0 z-30 border-b bg-background shadow-sm">
+            {toolbar}
+          </div>
+        ) : null}
+        {fullScreen && !toolsShown ? (
+          <button
+            type="button"
+            aria-label="Show tools"
+            className="absolute top-0 left-1/2 z-30 flex h-6 w-24 -translate-x-1/2 items-start justify-center"
+            onClick={() => setToolsTucked(false)}
+          >
+            <span className="mt-1.5 h-1 w-12 rounded-full bg-muted-foreground/40" />
+          </button>
+        ) : null}
         {clip && (tool === "lasso" || tool === "move") ? (
-          <div className="absolute top-3 left-3 z-20">
+          <div className={cn("absolute left-3 z-20", toolsShown ? "top-14" : "top-3")}>
             <Button size="sm" variant="outline" onClick={pasteSelection}>
               <ClipboardPasteIcon />
               Paste
@@ -2431,7 +2516,7 @@ export function NoteSheetPanel(props: {
           </div>
         ) : null}
         {zoomPercent > 100 ? (
-          <div className="absolute top-3 right-3 z-20">
+          <div className={cn("absolute right-3 z-20", toolsShown ? "top-14" : "top-3")}>
             <Button
               size="sm"
               variant="outline"
@@ -2521,7 +2606,7 @@ export function NoteSheetPanel(props: {
           </div>
         </div>
       </div>
-      {stripOpen ? (
+      {stripOpen && !fullScreen ? (
         <NotePageStrip
           entries={strip}
           current={view.current}

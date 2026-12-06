@@ -479,8 +479,11 @@ palette, `mod+shift+.`, or by saying **focus mode**. The same button (or **exit 
 turns it off; Escape does not. The choice is saved per device. Phones keep their own layout, so
 focus mode is not offered there.
 
-Maximizing the note sheet (the expand button at the top right of the panel) is focus mode for the
-sheet alone: only the sheet shows until you press the same button again to restore it.
+Maximizing the note sheet (the expand button at the top right of the panel) makes it full screen:
+only the paper and one slim toolbar show, with Hint, Check and Solution in it and Ask about this
+page and Save PDF in its **⋯** menu. Writing with the Pencil tucks the toolbar away; tap the handle
+at the top edge or tap with two fingers to bring it back. **Exit full screen** at its end restores
+the panel.
 
 ## Install as a Mac app
 

@@ -20,6 +20,7 @@ import {
   PrinterIcon,
   ScrollTextIcon,
   PenLineIcon,
+  ShrinkIcon,
   Redo2Icon,
   SlashIcon,
   Trash2Icon,
@@ -29,6 +30,7 @@ import {
 import type { ReactNode } from "react";
 
 import { Button } from "../ui/button";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import {
   Menu,
   MenuCheckboxItem,
@@ -142,13 +144,86 @@ export function NoteSheetToolbar(props: {
   /** The PDF import button, shown beside Add page. */
   readonly pdfImport?: ReactNode;
   readonly search?: ReactNode;
+  /**
+   * Full screen: one row that scrolls sideways, colours behind one swatch, page actions in the
+   * menu, the study buttons inline, and a way out at the end.
+   */
+  readonly fullScreen?: {
+    readonly study: ReactNode;
+    readonly onExit: () => void;
+  };
 }) {
-  const { view, actions } = props;
+  const { view, actions, fullScreen } = props;
   const autoSend = useNoteSheetAutoSend(props.threadKey);
   const palette = props.tool === "highlighter" ? HIGHLIGHTER_COLORS : NOTE_COLORS;
   const syncLabel = SYNC_LABELS[props.syncStatus];
+  const inkControls =
+    props.tool === "eraser" || props.tool === "lasso" || props.tool === "move" ? null : (
+      <div className="flex items-center" role="group" aria-label="Colour and width">
+        {palette.map((color, index) => (
+          <button
+            key={color}
+            type="button"
+            aria-label={`Colour ${index + 1}`}
+            aria-pressed={props.colorIndex === index}
+            className="flex size-9 items-center justify-center rounded-md pointer-coarse:size-11"
+            onClick={() => actions.onColor(index)}
+          >
+            <span
+              className={
+                props.colorIndex === index
+                  ? "size-5 rounded-full ring-2 ring-foreground ring-offset-2 ring-offset-background"
+                  : "size-5 rounded-full"
+              }
+              style={{ backgroundColor: color }}
+            />
+          </button>
+        ))}
+        {NOTE_WIDTHS.map((width, index) => (
+          <button
+            key={width}
+            type="button"
+            aria-label={props.tool === "text" ? `Text size ${index + 1}` : `Width ${index + 1}`}
+            aria-pressed={props.widthIndex === index}
+            className={
+              props.widthIndex === index
+                ? "flex size-9 items-center justify-center rounded-md bg-secondary pointer-coarse:size-11"
+                : "flex size-9 items-center justify-center rounded-md pointer-coarse:size-11"
+            }
+            onClick={() => actions.onWidth(index)}
+          >
+            <span
+              className="rounded-full bg-foreground"
+              style={{ width: 3 + index * 4, height: 3 + index * 4 }}
+            />
+          </button>
+        ))}
+      </div>
+    );
+  const pageActions = (
+    <>
+      <MenuItem
+        density="touch"
+        onClick={actions.onAskAboutPage}
+        disabled={!view.hasInk || props.busy}
+      >
+        <MessageSquarePlusIcon />
+        Ask about this page
+      </MenuItem>
+      <MenuItem density="touch" onClick={actions.onSavePdf} disabled={!view.anyInk || props.busy}>
+        <FileDownIcon />
+        Save PDF
+      </MenuItem>
+    </>
+  );
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1">
+    <div
+      className={
+        fullScreen
+          ? "flex items-center gap-x-1 overflow-x-auto px-2 py-0.5 [scrollbar-width:none] [&>*]:shrink-0"
+          : "flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-2 py-1"
+      }
+    >
       <div className="flex items-center" role="group" aria-label="Tool">
         {TOOLS.map((entry) => (
           <ToolButton
@@ -161,47 +236,22 @@ export function NoteSheetToolbar(props: {
           </ToolButton>
         ))}
       </div>
-      {props.tool === "eraser" || props.tool === "lasso" || props.tool === "move" ? null : (
-        <div className="flex items-center" role="group" aria-label="Colour and width">
-          {palette.map((color, index) => (
-            <button
-              key={color}
-              type="button"
-              aria-label={`Colour ${index + 1}`}
-              aria-pressed={props.colorIndex === index}
-              className="flex size-9 items-center justify-center rounded-md pointer-coarse:size-11"
-              onClick={() => actions.onColor(index)}
-            >
-              <span
-                className={
-                  props.colorIndex === index
-                    ? "size-5 rounded-full ring-2 ring-foreground ring-offset-2 ring-offset-background"
-                    : "size-5 rounded-full"
-                }
-                style={{ backgroundColor: color }}
-              />
-            </button>
-          ))}
-          {NOTE_WIDTHS.map((width, index) => (
-            <button
-              key={width}
-              type="button"
-              aria-label={props.tool === "text" ? `Text size ${index + 1}` : `Width ${index + 1}`}
-              aria-pressed={props.widthIndex === index}
-              className={
-                props.widthIndex === index
-                  ? "flex size-9 items-center justify-center rounded-md bg-secondary pointer-coarse:size-11"
-                  : "flex size-9 items-center justify-center rounded-md pointer-coarse:size-11"
-              }
-              onClick={() => actions.onWidth(index)}
-            >
-              <span
-                className="rounded-full bg-foreground"
-                style={{ width: 3 + index * 4, height: 3 + index * 4 }}
-              />
-            </button>
-          ))}
-        </div>
+      {fullScreen && inkControls ? (
+        <Popover>
+          <PopoverTrigger
+            render={
+              <Button type="button" size="icon" variant="ghost" aria-label="Colour and width" />
+            }
+          >
+            <span
+              className="size-5 rounded-full ring-2 ring-border"
+              style={{ backgroundColor: palette[props.colorIndex] ?? palette[0] }}
+            />
+          </PopoverTrigger>
+          <PopoverPopup align="start">{inkControls}</PopoverPopup>
+        </Popover>
+      ) : (
+        inkControls
       )}
       <div className="flex items-center" role="group" aria-label="History">
         <ToolButton label="Undo" disabled={!view.canUndo} onClick={actions.onUndo}>
@@ -235,15 +285,19 @@ export function NoteSheetToolbar(props: {
         <ToolButton label="Add page" onClick={actions.onAddPage}>
           <FilePlus2Icon />
         </ToolButton>
-        <ToolButton
-          label={props.pageStripOpen ? "Hide pages" : "Show pages"}
-          pressed={props.pageStripOpen}
-          onClick={actions.onTogglePageStrip}
-        >
-          <GalleryHorizontalEndIcon />
-        </ToolButton>
-        {props.pdfImport}
-        {props.search}
+        {fullScreen ? null : (
+          <>
+            <ToolButton
+              label={props.pageStripOpen ? "Hide pages" : "Show pages"}
+              pressed={props.pageStripOpen}
+              onClick={actions.onTogglePageStrip}
+            >
+              <GalleryHorizontalEndIcon />
+            </ToolButton>
+            {props.pdfImport}
+            {props.search}
+          </>
+        )}
         <Menu>
           <MenuTrigger
             render={<Button type="button" size="icon" variant="ghost" aria-label="Page menu" />}
@@ -251,6 +305,7 @@ export function NoteSheetToolbar(props: {
             <EllipsisIcon />
           </MenuTrigger>
           <MenuPopup align="end">
+            {fullScreen ? pageActions : null}
             <MenuItem density="touch" onClick={actions.onCopyPage} disabled={!view.hasInk}>
               <ClipboardCopyIcon />
               Copy page
@@ -342,33 +397,54 @@ export function NoteSheetToolbar(props: {
           </MenuPopup>
         </Menu>
       </div>
-      <div className="ms-auto flex items-center gap-1">
-        {syncLabel ? (
-          <span className="px-1 text-xs text-muted-foreground" aria-live="polite">
-            {syncLabel}
-          </span>
-        ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={!view.hasInk || props.busy}
-          onClick={actions.onAskAboutPage}
-        >
-          <MessageSquarePlusIcon />
-          Ask about this page
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="ghost"
-          disabled={!view.anyInk || props.busy}
-          onClick={actions.onSavePdf}
-        >
-          <FileDownIcon />
-          Save PDF
-        </Button>
-      </div>
+      {fullScreen ? (
+        <>
+          {fullScreen.study}
+          {syncLabel && props.syncStatus !== "synced" ? (
+            <span className="px-1 text-xs text-muted-foreground" aria-live="polite">
+              {syncLabel}
+            </span>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="ms-auto shrink-0"
+            onClick={fullScreen.onExit}
+          >
+            <ShrinkIcon />
+            Exit full screen
+          </Button>
+        </>
+      ) : (
+        <div className="ms-auto flex items-center gap-1">
+          {syncLabel ? (
+            <span className="px-1 text-xs text-muted-foreground" aria-live="polite">
+              {syncLabel}
+            </span>
+          ) : null}
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!view.hasInk || props.busy}
+            onClick={actions.onAskAboutPage}
+          >
+            <MessageSquarePlusIcon />
+            Ask about this page
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={!view.anyInk || props.busy}
+            onClick={actions.onSavePdf}
+          >
+            <FileDownIcon />
+            Save PDF
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

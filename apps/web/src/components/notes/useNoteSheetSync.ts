@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
@@ -11,6 +12,7 @@ import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { registerNoteSheetAgentReload } from "./noteSheetAgentPages";
+import { refreshNoteSheetServerCopy } from "./noteSheetPageSource";
 import {
   noteSheetGet,
   noteSheetRecent,
@@ -332,31 +334,41 @@ export function useNoteSheetSync(options: {
   };
 }
 
-/** A slow link must not hold a send for long; the send goes without the page instead. */
-const SEND_FETCH_TIMEOUT_MS = 1_000;
+const PREFETCH_INTERVAL_MS = 1_500;
+const prefetchTimers = new Map<string, number>();
+const lastPrefetchAt = new Map<string, number>();
 
-/** Reads the thread's server sheet for a send; null when it fails or takes too long. */
-export function fetchNoteSheetForSend(
-  threadRef: ScopedThreadRef,
-  sinceRevision: number | undefined,
-): Promise<{ readonly revision: number; readonly document: string | null } | null> {
-  const request = runAtomCommand(
-    appAtomRegistry,
-    noteSheetGet,
-    {
-      environmentId: threadRef.environmentId,
-      input: {
-        threadId: threadRef.threadId,
-        ...(sinceRevision === undefined ? {} : { sinceRevision }),
-      },
+/**
+ * While the user types, keeps the thread's server sheet fresh for the send path, so a page drawn
+ * on another device rides along without the send waiting: one request per interval at most, and
+ * one more after the last keystroke.
+ */
+export function prefetchNoteSheetForSend(threadRef: ScopedThreadRef): void {
+  const threadKey = scopedThreadKey(threadRef);
+  if (prefetchTimers.has(threadKey)) return;
+  const since = Date.now() - (lastPrefetchAt.get(threadKey) ?? Number.NEGATIVE_INFINITY);
+  const timer = window.setTimeout(
+    () => {
+      prefetchTimers.delete(threadKey);
+      lastPrefetchAt.set(threadKey, Date.now());
+      void refreshNoteSheetServerCopy(threadKey, (sinceRevision) =>
+        runAtomCommand(
+          appAtomRegistry,
+          noteSheetGet,
+          {
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              ...(sinceRevision === undefined ? {} : { sinceRevision }),
+            },
+          },
+          QUIET,
+        ).then((result) => (result._tag === "Success" ? result.value : null)),
+      );
     },
-    QUIET,
-  ).then((result) => (result._tag === "Success" ? result.value : null));
-  let timer: number | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = window.setTimeout(() => resolve(null), SEND_FETCH_TIMEOUT_MS);
-  });
-  return Promise.race([request, timeout]).finally(() => window.clearTimeout(timer));
+    Math.max(0, PREFETCH_INTERVAL_MS - since),
+  );
+  prefetchTimers.set(threadKey, timer);
 }
 
 export type SaveNoteSheetPdfResult =

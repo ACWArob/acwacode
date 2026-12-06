@@ -6,6 +6,7 @@ import {
   fingerprintStrokes,
   markNoteSheetPageSent,
   noteSheetPageForSend,
+  refreshNoteSheetServerCopy,
   registerNoteSheetPageSource,
   shouldAutoAttach,
 } from "./noteSheetPageSource";
@@ -41,41 +42,15 @@ describe("shouldAutoAttach", () => {
 describe("chooseSendSheet", () => {
   const synced = { revision: 4, dirty: false };
   it.each([
-    [
-      "unsaved ink on this device",
-      { revision: 4, dirty: true },
-      null,
-      { revision: 5, hasDocument: true },
-      "local",
-    ],
-    ["an open sheet that does not sync", "unsynced", null, null, "local"],
-    [
-      "another device saved since this sheet synced",
-      synced,
-      null,
-      { revision: 5, hasDocument: true },
-      "server",
-    ],
-    ["this sheet is current", synced, null, { revision: 4, hasDocument: false }, "local"],
-    ["server unreachable, sheet open here", synced, null, null, "local"],
-    [
-      "no sheet open here, server has one",
-      null,
-      null,
-      { revision: 2, hasDocument: true },
-      "server",
-    ],
-    [
-      "no sheet open here, earlier fetch still current",
-      null,
-      2,
-      { revision: 2, hasDocument: false },
-      "cached",
-    ],
-    ["no sheet anywhere", null, null, { revision: 0, hasDocument: false }, "none"],
-    ["no sheet open here, server unreachable", null, 2, null, "none"],
-  ] as const)("%s", (_name, local, cachedRevision, server, expected) => {
-    expect(chooseSendSheet({ local, cachedRevision, server })).toBe(expected);
+    ["unsaved ink on this device", { revision: 4, dirty: true }, 5, "local"],
+    ["an open sheet that does not sync", "unsynced", 5, "local"],
+    ["another device saved since this sheet synced", synced, 5, "server"],
+    ["this sheet is current", synced, 4, "local"],
+    ["no server copy yet, sheet open here", synced, null, "local"],
+    ["no sheet open here, server copy known", null, 2, "server"],
+    ["no sheet anywhere", null, null, "none"],
+  ] as const)("%s", (_name, local, serverRevision, expected) => {
+    expect(chooseSendSheet({ local, serverRevision })).toBe(expected);
   });
 });
 
@@ -116,26 +91,20 @@ describe("noteSheetPageForSend", () => {
     })!;
   const server = (revision: number, document: string | null) => {
     const asked: Array<number | undefined> = [];
-    const rendered: number[] = [];
     return {
       asked,
-      rendered,
-      copy: {
-        fetch: (since: number | undefined) => {
-          asked.push(since);
-          return Promise.resolve(
-            since !== undefined && revision <= since
-              ? { revision, document: null }
-              : { revision, document },
-          );
-        },
-        render: (sheet: { current: number }) => {
-          rendered.push(sheet.current);
-          return Promise.resolve(new File(["png"], `notes-page-${sheet.current + 1}.png`));
-        },
+      fetch: (since: number | undefined) => {
+        asked.push(since);
+        return Promise.resolve(
+          since !== undefined && revision <= since
+            ? { revision, document: null }
+            : { revision, document },
+        );
       },
     };
   };
+  const renderServer = (sheet: { current: number }) =>
+    Promise.resolve(new File(["png"], `notes-page-${sheet.current + 1}.png`));
 
   it("offers a changed page once, until its ink changes again", async () => {
     const threadKey = "env:once";
@@ -143,7 +112,7 @@ describe("noteSheetPageForSend", () => {
     const page = await noteSheetPageForSend(threadKey, [], null);
     expect(page).toEqual({ file, fingerprint: "0:1:a" });
     markNoteSheetPageSent(threadKey, "0:1:a");
-    expect(await noteSheetPageForSend(threadKey, [], null)).toBeNull();
+    expect(noteSheetPageForSend(threadKey, [], null)).toBeNull();
     unregister();
     registerNoteSheetPageSource(threadKey, source("0:1:b"));
     expect(await noteSheetPageForSend(threadKey, [], null)).toEqual({ file, fingerprint: "0:1:b" });
@@ -174,10 +143,13 @@ describe("noteSheetPageForSend", () => {
 
   it("sends the page another device is on when no sheet is open here, once per change", async () => {
     const ipad = server(3, inkedDocument(2));
-    const first = await noteSheetPageForSend("env:mac", [], ipad.copy);
+    expect(noteSheetPageForSend("env:mac", [], renderServer)).toBeNull();
+    await refreshNoteSheetServerCopy("env:mac", ipad.fetch);
+    const first = await noteSheetPageForSend("env:mac", [], renderServer);
     expect(first?.file.name).toBe("notes-page-3.png");
     markNoteSheetPageSent("env:mac", first!.fingerprint);
-    expect(await noteSheetPageForSend("env:mac", [], ipad.copy)).toBeNull();
+    await refreshNoteSheetServerCopy("env:mac", ipad.fetch);
+    expect(noteSheetPageForSend("env:mac", [], renderServer)).toBeNull();
     expect(ipad.asked).toEqual([undefined, 3]);
   });
 
@@ -187,22 +159,24 @@ describe("noteSheetPageForSend", () => {
       source("0:1:mac", undefined, () => ({ revision: 2, dirty: false })),
     );
     const ipad = server(5, inkedDocument(1));
-    expect((await noteSheetPageForSend("env:stale", [], ipad.copy))?.file.name).toBe(
+    await refreshNoteSheetServerCopy("env:stale", ipad.fetch);
+    expect((await noteSheetPageForSend("env:stale", [], renderServer))?.file.name).toBe(
       "notes-page-2.png",
     );
     expect(ipad.asked).toEqual([2]);
   });
 
-  it("keeps this device's unsaved ink without asking the server", async () => {
+  it("keeps this device's unsaved ink over a newer server copy", async () => {
+    let dirty = false;
     registerNoteSheetPageSource(
       "env:drawing",
-      source("0:1:here", undefined, () => ({ revision: 2, dirty: true })),
+      source("0:1:here", undefined, () => ({ revision: 2, dirty })),
     );
-    const ipad = server(5, inkedDocument(1));
-    expect(await noteSheetPageForSend("env:drawing", [], ipad.copy)).toEqual({
+    await refreshNoteSheetServerCopy("env:drawing", server(5, inkedDocument(1)).fetch);
+    dirty = true;
+    expect(await noteSheetPageForSend("env:drawing", [], renderServer)).toEqual({
       file,
       fingerprint: "0:1:here",
     });
-    expect(ipad.asked).toEqual([]);
   });
 });

@@ -78,7 +78,6 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { markNoteSheetPageSent, noteSheetPageForSend } from "../notes/noteSheetPageSource";
-import { fetchNoteSheetForSend } from "../notes/useNoteSheetSync";
 import type { NoteSheet } from "../notes/NoteSheet.logic";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -1010,8 +1009,9 @@ export function useComposerSend(input: ComposerSendInput) {
     }
     // The note sheet's current page joins agent turns when its ink changed since it last went,
     // from whichever device drew it last.
-    const notePageThreadRef = scopeThreadRef(activeThread.environmentId, threadIdForSend);
-    const notePageThreadKey = scopedThreadKey(notePageThreadRef);
+    const notePageThreadKey = scopedThreadKey(
+      scopeThreadRef(activeThread.environmentId, threadIdForSend),
+    );
     const pendingNotePage =
       postAsNote ||
       multipleModelSelections !== null ||
@@ -1025,12 +1025,7 @@ export function useComposerSend(input: ComposerSendInput) {
         : noteSheetPageForSend(
             notePageThreadKey,
             composerAttachmentsSnapshot.map((attachment) => attachment.name),
-            isServerThread
-              ? {
-                  fetch: (sinceRevision) => fetchNoteSheetForSend(notePageThreadRef, sinceRevision),
-                  render: (sheet) => renderNoteSheetPage(sheet),
-                }
-              : null,
+            isServerThread ? renderNoteSheetPage : null,
           );
     let sentNotePageFingerprint: string | null = null;
     if (pendingNotePage) {
