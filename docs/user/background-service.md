@@ -3,6 +3,8 @@
 On Linux, macOS, and Windows, T3 Code can run as a service for your user so you
 do not need to keep a terminal open.
 
+For a kotrai fork hosted on an Ubuntu VPS, see [Run kotrai on an always-on Ubuntu server](./always-on-server.md).
+
 ## Manage the service
 
 Install the `t3` CLI first ([Install T3 Code](./install.md#command-line)), then

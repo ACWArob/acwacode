@@ -92,6 +92,8 @@ cannot add more until you are under the limit again.
 
 Use direct pairing when the other device can reach the host's network address.
 
+To set up a kotrai VPS on Tailscale, see [Run kotrai on an always-on Ubuntu server](./always-on-server.md).
+
 On a desktop host, open **Settings → Sharing & access**, enable **Network access**,
 then create a pairing link using an address the other device can reach. Changing
 network access restarts the desktop app. You can turn it off in the same place.

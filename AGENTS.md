@@ -235,3 +235,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-04 — An extension fix did not show in a headless re-run — a persisted Chrome profile keeps the old service worker, so start from a fresh profile.
 - 2026-12-05 — The shared tab hid every form value though only password, code and card fields were asked for, so agents could not check a filled form — add privacy limits only where the plan or Adam asks.
 - 2026-12-05 — Matching the extension's pairing by client label missed a real one — a pairing link's label replaces the client's own name on its session, so match by scopes.
+- 2026-12-06 — Lightsail user data failed on Bash's `pipefail` because Lightsail prepends a `/bin/sh` wrapper — keep launch scripts POSIX-compatible even when they have a shebang.
