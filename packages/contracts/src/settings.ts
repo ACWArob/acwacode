@@ -1408,7 +1408,17 @@ const DEFAULT_SPARE_RESETS: ReadonlyArray<SpareReset> = [
   { id: "reset-2", label: "Full reset" },
 ];
 
+const TelegramQuietTime = Schema.String.check(
+  Schema.isPattern(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/),
+);
+const TelegramHourlyLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }));
+
 export const ServerSettings = Schema.Struct({
+  telegramNotifications: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  telegramNotifyWhenDone: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  telegramQuietStart: TelegramQuietTime.pipe(Schema.withDecodingDefault(Effect.succeed("23:00"))),
+  telegramQuietEnd: TelegramQuietTime.pipe(Schema.withDecodingDefault(Effect.succeed("08:30"))),
+  telegramHourlyLimit: TelegramHourlyLimit.pipe(Schema.withDecodingDefault(Effect.succeed(6))),
   spareResets: Schema.Array(SpareReset).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SPARE_RESETS)),
   ),
@@ -1852,6 +1862,11 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  telegramNotifications: Schema.optionalKey(Schema.Boolean),
+  telegramNotifyWhenDone: Schema.optionalKey(Schema.Boolean),
+  telegramQuietStart: Schema.optionalKey(TelegramQuietTime),
+  telegramQuietEnd: Schema.optionalKey(TelegramQuietTime),
+  telegramHourlyLimit: Schema.optionalKey(TelegramHourlyLimit),
   // Edits one reset at a time, so a save built from a stale list can't undo the one before it.
   editSpareReset: Schema.optionalKey(
     Schema.Struct({

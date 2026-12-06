@@ -29,3 +29,29 @@ export function pushAlertFor(thread: AgentAwarenessThread, nowMillis: number) {
     at: DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt),
   };
 }
+
+export function telegramAlertFor(
+  thread: AgentAwarenessThread,
+  now: number,
+  notifyWhenDone: boolean,
+) {
+  const attention = pushAlertFor(thread, now);
+  if (attention?.key.startsWith("request:")) return attention;
+  if (thread.archivedAt !== null || isSnoozed(thread, now)) return null;
+  if (thread.settledOverride === "active" && thread.unsettledAt) {
+    return {
+      key: `needs-user:${DateTime.toEpochMillis(thread.unsettledAt)}`,
+      title: "Needs Adam",
+      at: DateTime.toEpochMillis(thread.unsettledAt),
+    };
+  }
+  if (!notifyWhenDone) return null;
+  if (attention !== null) return attention;
+  if ((thread.activityRunStatus ?? thread.status) !== "completed" || !thread.latestRunCompletedAt)
+    return null;
+  return {
+    key: `completed:${thread.latestRunId}`,
+    title: "Thread finished",
+    at: DateTime.toEpochMillis(thread.latestRunCompletedAt),
+  };
+}

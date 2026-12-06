@@ -1,7 +1,7 @@
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
 
-import { pushAlertFor } from "./pushAlert.ts";
+import { pushAlertFor, telegramAlertFor } from "./pushAlert.ts";
 
 const at = (millis: number) => DateTime.makeUnsafe(millis);
 const thread = (extra: object) =>
@@ -50,4 +50,17 @@ it.each([
   ],
 ])("stays quiet for %s", (_, extra) => {
   expect(pushAlertFor(thread(extra), 10)).toBeNull();
+});
+
+it("sends attention to Telegram and makes run results opt-in", () => {
+  expect(
+    telegramAlertFor(thread({ pendingRuntimeRequest: request("user_input") }), 10, false)?.title,
+  ).toBe("Input needed");
+  expect(
+    telegramAlertFor(thread({ settledOverride: "active", unsettledAt: at(6) }), 10, false)?.title,
+  ).toBe("Needs Adam");
+  expect(telegramAlertFor(thread({ status: "failed" }), 10, false)).toBeNull();
+  expect(telegramAlertFor(thread({ status: "failed" }), 10, true)?.title).toBe("Thread failed");
+  expect(telegramAlertFor(thread({}), 10, false)).toBeNull();
+  expect(telegramAlertFor(thread({}), 10, true)?.title).toBe("Thread finished");
 });

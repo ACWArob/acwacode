@@ -11,6 +11,8 @@ import {
 } from "../../threadNotifications";
 import { disablePush, enablePush, isPushEnabled, isPushSupported } from "../../webPush";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Input } from "../ui/input";
+import { useSettingsScope } from "./SettingsScopeContext";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
@@ -135,5 +137,108 @@ export function PushNotificationSettings() {
         />
       }
     />
+  );
+}
+
+export function TelegramNotificationSettings() {
+  const { environment } = useSettingsScope();
+  const settings = useScopedSettings();
+  const update = useUpdateScopedSettings();
+  const status = environment?.serverConfig?.telegramStatus;
+  if (status === undefined) return null;
+  const description =
+    status === "paired"
+      ? settings.telegramNotifications
+        ? "Connected"
+        : "Paused"
+      : status === "unpaired"
+        ? "Waiting for the bot’s start command"
+        : "Set up the bot in the server’s service.env";
+  return (
+    <>
+      <SettingsRow
+        title="Telegram notifications"
+        description={description}
+        serverScoped
+        settingKeys={["telegramNotifications"]}
+        control={
+          <Switch
+            aria-label="Telegram notifications"
+            checked={settings.telegramNotifications && status !== "off"}
+            disabled={status === "off"}
+            onCheckedChange={(telegramNotifications) => update({ telegramNotifications })}
+          />
+        }
+      />
+      {status !== "off" && (
+        <>
+          <SettingsRow
+            title="Telegram run results"
+            description="Send a Telegram alert when a run finishes or fails."
+            serverScoped
+            settingKeys={["telegramNotifyWhenDone"]}
+            control={
+              <Switch
+                aria-label="Telegram run results"
+                checked={settings.telegramNotifyWhenDone}
+                onCheckedChange={(telegramNotifyWhenDone) => update({ telegramNotifyWhenDone })}
+              />
+            }
+          />
+          <SettingsRow
+            title="Telegram quiet hours"
+            description="America/Denver time. Alerts wait for a digest until quiet hours end."
+            serverScoped
+            settingKeys={["telegramQuietStart", "telegramQuietEnd"]}
+            control={
+              <div className="flex gap-2">
+                <Input
+                  type="time"
+                  aria-label="Quiet hours start"
+                  value={settings.telegramQuietStart}
+                  onChange={(event) => {
+                    if (event.currentTarget.value)
+                      update({ telegramQuietStart: event.currentTarget.value });
+                  }}
+                />
+                <Input
+                  type="time"
+                  aria-label="Quiet hours end"
+                  value={settings.telegramQuietEnd}
+                  onChange={(event) => {
+                    if (event.currentTarget.value)
+                      update({ telegramQuietEnd: event.currentTarget.value });
+                  }}
+                />
+              </div>
+            }
+          />
+          <SettingsRow
+            title="Telegram alerts per hour"
+            serverScoped
+            settingKeys={["telegramHourlyLimit"]}
+            control={
+              <Select
+                value={String(settings.telegramHourlyLimit)}
+                onValueChange={(value) => {
+                  if (value) update({ telegramHourlyLimit: Number(value) });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label="Telegram alerts per hour">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {[1, 2, 3, 4, 5, 6].map((limit) => (
+                    <SelectItem key={limit} value={String(limit)}>
+                      {limit}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
+        </>
+      )}
+    </>
   );
 }

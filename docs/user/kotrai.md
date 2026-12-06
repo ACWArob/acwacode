@@ -538,3 +538,19 @@ palette.
 
 If a run fails because the provider rejects its model, the error offers **Retry with …**. It
 resends your message to the last agent that worked in the chat and keeps the chat on that agent.
+
+## Receive Telegram notifications
+
+Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_KOTRAI_URL` (the HTTPS origin you open on your
+phone) and a random, private `TELEGRAM_PAIR_CODE` in the Linux server's
+[`service.env`](./background-service.md#configure-the-service-environment).
+Restart the service and send `/start YOUR_PAIR_CODE` to the bot in a private
+chat. The server remembers that chat and grants it access to respond to
+approvals and send messages to your threads.
+
+Open **Settings → General → Notifications** to pause Telegram, change quiet
+hours or the hourly limit, or opt in to run results. By default the bot sends
+up to six alerts per hour and holds alerts from 23:00 to 08:30 Mountain time
+for a digest. Use **Open in kotrai** to jump to a thread. Approve or deny a
+pending request from its buttons, or reply directly to a single-thread alert
+to send a message to that thread.

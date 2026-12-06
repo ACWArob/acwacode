@@ -15,7 +15,8 @@ import {
   shouldPublishAgentAwarenessEvent,
 } from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
-import { pushAlertFor } from "./pushAlert.ts";
+import { pushAlertFor, telegramAlertFor } from "./pushAlert.ts";
+import * as Telegram from "./Telegram.ts";
 import * as WebPush from "./WebPush.ts";
 
 /** Pushes to subscribed devices when a thread starts needing the user, or fails. */
@@ -24,7 +25,9 @@ export const start = Effect.fn("ThreadPush.start")(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const background = yield* BackgroundPolicy.BackgroundPolicy;
   const push = yield* WebPush.WebPush;
+  const telegram = yield* Telegram.start();
   const startedAt = yield* Clock.currentTimeMillis;
+  const telegramAlerted = new Map<ThreadId, string>();
   const alerted = new Map<ThreadId, string>();
 
   const read = (threadId: ThreadId) =>
@@ -46,12 +49,24 @@ export const start = Effect.fn("ThreadPush.start")(function* () {
     );
 
   const publish = Effect.fnUntraced(function* (threadId: ThreadId) {
-    if (!(yield* push.hasSubscriptions)) return;
+    const subscribed = yield* push.hasSubscriptions;
+    if (!subscribed && telegram === null) return;
     const thread = yield* read(threadId);
     if (thread === null) return;
-    const alert = pushAlertFor(thread, yield* Clock.currentTimeMillis);
-    // Old news stays quiet: an unrelated update must not re-announce it after a restart.
-    if (alert === null || alert.at < startedAt || alerted.get(threadId) === alert.key) return;
+    const now = yield* Clock.currentTimeMillis;
+    const alert = pushAlertFor(thread, now);
+    const preferences = telegram === null ? null : yield* telegram.preferences;
+    const telegramAlert =
+      preferences === null
+        ? null
+        : telegramAlertFor(thread, now, preferences.telegramNotifyWhenDone);
+    const webDue =
+      subscribed && alert !== null && alert.at >= startedAt && alerted.get(threadId) !== alert.key;
+    const telegramDue =
+      telegramAlert !== null &&
+      telegramAlert.at >= startedAt &&
+      telegramAlerted.get(threadId) !== telegramAlert.key;
+    if (!webDue && !telegramDue) return;
     // A subagent's request that only the user can answer is announced on its top-level thread.
     let shown = thread;
     if (!isListedThreadLineage(thread.lineage)) {
@@ -66,14 +81,32 @@ export const start = Effect.fn("ThreadPush.start")(function* () {
         shown = parent;
       }
     }
+    const environmentId = yield* environment.getEnvironmentId;
+    const path = `/${environmentId}/${shown.id}`;
+    if (telegram !== null && telegramDue) {
+      telegramAlerted.set(threadId, telegramAlert.key);
+      const request = thread.pendingRuntimeRequest;
+      yield* telegram.notify({
+        threadId: shown.id,
+        title: telegramAlert.title,
+        body: shown.title,
+        path,
+        ...(request !== null &&
+        telegramAlert.key === `request:${request.id}` &&
+        request.kind !== "user_input" &&
+        request.kind !== "auth_refresh"
+          ? { approval: { threadId: thread.id, requestId: request.id } }
+          : {}),
+      });
+    }
+    if (!webDue) return;
     alerted.set(threadId, alert.key);
     if (yield* beingWatched(shown.id)) return;
-    const environmentId = yield* environment.getEnvironmentId;
     yield* push.send(
       {
         title: alert.title,
         body: shown.title,
-        path: `/${environmentId}/${shown.id}`,
+        path,
         tag: threadNotificationTag(environmentId, shown.id),
       },
       alert.at,

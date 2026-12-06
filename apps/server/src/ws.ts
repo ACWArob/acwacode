@@ -128,6 +128,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as CouncilMode from "./orchestration-v2/CouncilMode.ts";
 import * as ControllerDispatch from "./orchestration-v2/ControllerDispatch.ts";
+import * as Telegram from "./notifications/Telegram.ts";
 import * as WebPush from "./notifications/WebPush.ts";
 import { findLoggedRuns } from "./orchestration-v2/UpdateVerdicts.ts";
 import { requestControllerDispatch } from "./textGeneration/controllerDispatch.ts";
@@ -1906,6 +1907,7 @@ export const layerWsRpc = (
           ...(serverSettings.managedPolicy === undefined
             ? {}
             : { managedPolicy: serverSettings.managedPolicy }),
+          telegramStatus: yield* Telegram.status(),
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
