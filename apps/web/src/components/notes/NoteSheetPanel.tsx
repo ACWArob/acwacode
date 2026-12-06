@@ -2491,14 +2491,17 @@ export function NoteSheetPanel(props: {
         }}
       />
       <div className="relative flex min-h-0 flex-1 flex-col">
-        {/* Over the paper, so tucking the toolbar never resizes the page under the pen. */}
+        {/* Floats over the bottom of the paper, clear of the status bar, whose top inset iPadOS
+            can report as 0 in a Home Screen app; tucking it never resizes the page under the pen. */}
         {toolsShown ? (
-          <div className="absolute inset-x-0 top-0 z-30 border-b bg-background shadow-sm">
-            {toolbar}
+          <div className="absolute inset-x-2 bottom-2 z-30 flex justify-center">
+            <div className="max-w-full rounded-2xl border bg-background/95 shadow-md">
+              {toolbar}
+            </div>
           </div>
         ) : null}
         {fullScreen && !toolsShown ? (
-          <div className="absolute top-1.5 left-1/2 z-30 -translate-x-1/2">
+          <div className="absolute bottom-2 left-1/2 z-30 -translate-x-1/2">
             <NoteSheetQuickStrip
               view={view}
               tool={tool}
@@ -2508,7 +2511,7 @@ export function NoteSheetPanel(props: {
           </div>
         ) : null}
         {clip && (tool === "lasso" || tool === "move") ? (
-          <div className={cn("absolute left-3 z-20", fullScreen ? "top-14" : "top-3")}>
+          <div className={cn("absolute left-3 z-20", fullScreen ? "top-8" : "top-3")}>
             <Button size="sm" variant="outline" onClick={pasteSelection}>
               <ClipboardPasteIcon />
               Paste
@@ -2516,7 +2519,7 @@ export function NoteSheetPanel(props: {
           </div>
         ) : null}
         {zoomPercent > 100 ? (
-          <div className={cn("absolute right-3 z-20", fullScreen ? "top-14" : "top-3")}>
+          <div className={cn("absolute right-3 z-20", fullScreen ? "top-8" : "top-3")}>
             <Button
               size="sm"
               variant="outline"

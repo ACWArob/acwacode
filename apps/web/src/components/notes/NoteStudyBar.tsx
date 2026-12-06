@@ -30,7 +30,7 @@ export function NoteStudyBar(props: {
         <div key={entry.action} className="flex items-center">
           <Button
             type="button"
-            size="sm"
+            size={props.inline ? "lg" : "sm"}
             variant="outline"
             title={entry.chat}
             disabled={props.disabled}
@@ -46,7 +46,7 @@ export function NoteStudyBar(props: {
                 render={
                   <Button
                     type="button"
-                    size="icon-sm"
+                    size={props.inline ? "icon-lg" : "icon-sm"}
                     variant="ghost"
                     aria-label={`${entry.label} options`}
                   />
