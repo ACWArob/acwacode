@@ -2699,3 +2699,12 @@ code {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .dashboard-project-card {
+    transition:
+      var(--project-transition, transform 150ms ease),
+      scale 150ms ease,
+      box-shadow 150ms ease;
+  }
+}

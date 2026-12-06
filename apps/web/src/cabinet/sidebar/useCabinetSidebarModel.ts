@@ -1,6 +1,5 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { groupPinnedAt, pinnedFirst } from "@t3tools/client-runtime/state/project-grouping";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
 import type { ScopedThreadRef } from "@t3tools/contracts";
@@ -182,10 +181,7 @@ export function useCabinetSidebarModel(input: {
       : routeThreadOnly(generalThreadsAll, routeRowThreadKey),
   };
 
-  const shownGroups = pinnedFirst(
-    projectGroups.filter((group) => !group.isScratch && !group.archived),
-    (group) => (group.pinned ? groupPinnedAt(group.memberProjects) : null),
-  );
+  const shownGroups = projectGroups.filter((group) => !group.isScratch && !group.archived);
   // Pinned threads leave their folders for the card grid above them.
   const pinned = pinnedThreadCards(
     scratchGroup ? [scratchGroup, ...shownGroups] : shownGroups,

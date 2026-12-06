@@ -1,6 +1,10 @@
+import { applyProjectOrder } from "./projectOrder";
+import { useProjectOrders } from "./useProjectOrder";
 import { orderItemsByPreferredIds, sortSidebarV2ProjectGroups } from "../components/Sidebar.logic";
 import {
   getProjectOrderKey,
+  groupPinnedAt,
+  pinnedFirst,
   selectProjectGroupingSettings,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
@@ -11,6 +15,7 @@ import { useClientSettings } from "./useSettings";
 
 export function useSidebarProjectGroups() {
   const projects = useProjects();
+  const orders = useProjectOrders();
   // Activity order lags a running thread's streaming ticks until its next
   // real change; reading every tick re-rendered the whole sidebar with it.
   const threads = useQuietThreadShells();
@@ -39,5 +44,13 @@ export function useSidebarProjectGroups() {
     primaryEnvironmentId,
     resolveEnvironmentLabel: (environmentId) => labels.get(environmentId) ?? null,
   });
-  return sortSidebarV2ProjectGroups(unsortedGroups, threads, sortOrder, delegatedUnderParent);
+  return applyProjectOrder(
+    pinnedFirst(
+      sortSidebarV2ProjectGroups(unsortedGroups, threads, sortOrder, delegatedUnderParent),
+      (group) => (group.pinned ? groupPinnedAt(group.memberProjects) : null),
+    ),
+    (group) => group.memberProjects,
+    orders,
+    (group) => group.pinned,
+  );
 }

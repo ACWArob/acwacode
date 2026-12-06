@@ -1633,6 +1633,7 @@ export const ServerSettings = Schema.Struct({
   ),
 
   // Schema.Unknown preserves unknown-driver configs across versions; see providerInstance.ts.
+  projectOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -2048,6 +2049,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sourceControlHosts: Schema.optionalKey(Schema.Record(Schema.String, SourceControlHostSettings)),
   offeredSourceControlProviders: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   // Replace whole maps to avoid half-merged driver configs.
+  projectOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   // Merge per source to avoid racing other edits; null removes an entry.
   usageLimitSources: Schema.optionalKey(

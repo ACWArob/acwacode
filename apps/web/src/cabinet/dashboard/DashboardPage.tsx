@@ -1,4 +1,21 @@
 import {
+  DndContext,
+  MouseSensor,
+  TouchSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { SortableContext, rectSortingStrategy, useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { AuthSettingsWriteScope } from "@t3tools/contracts";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { applyProjectOrder, moveProject, projectOrderGroup } from "~/hooks/projectOrder";
+import { useProjectOrders } from "~/hooks/useProjectOrder";
+import { serverEnvironment } from "~/state/server";
+import { useEnvironmentsWithScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
+import {
   scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
@@ -13,6 +30,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import {
   ChevronRightIcon,
+  EllipsisIcon,
   PinIcon,
   PlusIcon,
   SearchIcon,
@@ -60,6 +78,9 @@ type ThreadStatus = ReturnType<typeof cabinetThreadStatus>;
 const threadKeyOf = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
 
+const keyOfProject = (project: EnvironmentProject) =>
+  scopedProjectKey(scopeProjectRef(project.environmentId, project.id));
+
 export function DashboardPage() {
   const gt = useGT();
   const router = useRouter();
@@ -92,12 +113,41 @@ export function DashboardPage() {
     const key = threadKeyOf(thread);
     statusByKey.set(key, cabinetThreadStatus(thread, lastVisitedAtById[key]));
   }
-  const summaries = summarizeDashboardProjects({
-    projects,
-    threads: listed,
-    statusOf: (thread) => statusByKey.get(threadKeyOf(thread))?.status ?? "idle",
-    query,
-  });
+  const orders = useProjectOrders();
+  const persistOrder = useAtomCommand(serverEnvironment.updateSettings, "project order");
+  const writable = useEnvironmentsWithScope(
+    [...new Set(projects.map((project) => project.environmentId))].map((environmentId) => ({
+      environmentId,
+    })),
+    AuthSettingsWriteScope,
+  );
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } }),
+  );
+  const summaries = applyProjectOrder(
+    summarizeDashboardProjects({
+      projects,
+      threads: listed,
+      statusOf: (thread) => statusByKey.get(threadKeyOf(thread))?.status ?? "idle",
+      query,
+    }),
+    (summary) => [summary.project],
+    orders,
+    (summary) => summary.project.pinnedAt != null,
+  );
+  const visibleProjects = summaries.map(({ project }) => project);
+  const projectsByKey = new Map(visibleProjects.map((project) => [keyOfProject(project), project]));
+  const move = (source: EnvironmentProject, target: EnvironmentProject) => {
+    if (query.trim() || !writable.has(source.environmentId)) return;
+    const projectOrder = moveProject(visibleProjects, source, target);
+    if (projectOrder) {
+      void persistOrder({
+        environmentId: source.environmentId,
+        input: { patch: { projectOrder } },
+      });
+    }
+  };
   const nowMs = Date.parse(`${nowMinute}:00Z`);
   const nowPlaying = orderDashboardNowPlaying({
     threads: listed,
@@ -192,24 +242,62 @@ export function DashboardPage() {
             </section>
           ) : null}
           {summaries.length > 0 ? (
-            <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {summaries.map((summary) => (
-                <DashboardProjectCard
-                  key={`${summary.project.environmentId}:${summary.project.id}`}
-                  summary={summary}
-                  settingsKey={settingsKeyByProject.get(
-                    scopedProjectKey(
-                      scopeProjectRef(summary.project.environmentId, summary.project.id),
-                    ),
-                  )}
-                  statusByKey={statusByKey}
-                  nowMs={nowMs}
-                  onOpenThread={openThread}
-                  onNewThread={startThread}
-                  pin={projectPin}
-                />
-              ))}
-            </ul>
+            <DndContext
+              id="dashboard-projects"
+              sensors={sensors}
+              collisionDetection={(args) =>
+                closestCenter({
+                  ...args,
+                  droppableContainers: args.droppableContainers.filter(
+                    (container) =>
+                      container.data.current?.group === args.active.data.current?.group,
+                  ),
+                })
+              }
+              onDragEnd={({ active, over }) => {
+                const source = projectsByKey.get(String(active.id));
+                const target = projectsByKey.get(String(over?.id));
+                if (source && target) move(source, target);
+              }}
+            >
+              <SortableContext
+                items={visibleProjects.map(keyOfProject)}
+                strategy={rectSortingStrategy}
+              >
+                <ul className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {summaries.map((summary) => {
+                    const { project } = summary;
+                    const peers = visibleProjects.filter(
+                      (candidate) => projectOrderGroup(candidate) === projectOrderGroup(project),
+                    );
+                    const index = peers.indexOf(project);
+                    const earlier = peers[index - 1];
+                    const later = peers[index + 1];
+                    const canMove =
+                      !query.trim() && writable.has(project.environmentId) && peers.length > 1;
+                    return (
+                      <DashboardProjectCard
+                        key={`${summary.project.environmentId}:${summary.project.id}`}
+                        summary={summary}
+                        settingsKey={settingsKeyByProject.get(
+                          scopedProjectKey(
+                            scopeProjectRef(summary.project.environmentId, summary.project.id),
+                          ),
+                        )}
+                        statusByKey={statusByKey}
+                        nowMs={nowMs}
+                        onOpenThread={openThread}
+                        onNewThread={startThread}
+                        pin={projectPin}
+                        canMove={canMove}
+                        moveEarlier={canMove && earlier ? () => move(project, earlier) : undefined}
+                        moveLater={canMove && later ? () => move(project, later) : undefined}
+                      />
+                    );
+                  })}
+                </ul>
+              </SortableContext>
+            </DndContext>
           ) : hasProjects ? (
             <Empty>
               <EmptyHeader>
@@ -245,9 +333,18 @@ function DashboardProjectCard(props: {
   onOpenThread: (thread: EnvironmentThreadShell) => void;
   onNewThread: (project: EnvironmentProject) => void;
   pin: ReturnType<typeof useProjectPin>;
+  canMove: boolean;
+  moveEarlier: (() => void) | undefined;
+  moveLater: (() => void) | undefined;
 }) {
   const gt = useGT();
   const { project, runningCount, attentionCount, lastActiveAt, threads } = props.summary;
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: keyOfProject(project),
+    data: { group: projectOrderGroup(project) },
+    disabled: !props.canMove,
+    transition: { duration: 150, easing: "ease" },
+  });
   const expansionKey = `dashboard:${scopedProjectKey(scopeProjectRef(project.environmentId, project.id))}`;
   const expanded = useUiStateStore((state) => state.projectExpandedById[expansionKey] ?? true);
   const setExpanded = useUiStateStore((state) => state.setProjectExpanded);
@@ -278,10 +375,30 @@ function DashboardProjectCard(props: {
       : gt("active {when}", { when: formatRelativeTimeLabel(lastActiveAt, props.nowMs) }),
   ].filter((part) => part !== null);
   return (
-    <li className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-3 text-card-foreground">
+    <li
+      ref={setNodeRef}
+      style={
+        {
+          transform: CSS.Translate.toString(transform),
+          "--project-transition": transition,
+        } as React.CSSProperties
+      }
+      className={cn(
+        "flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-3 text-card-foreground",
+        "dashboard-project-card",
+        "[@media(hover:hover)]:hover:shadow-sm motion-safe:[@media(hover:hover)]:hover:scale-[1.01]",
+        isDragging && "relative z-10 shadow-lg motion-safe:scale-[1.025]",
+      )}
+    >
       <div className="flex min-w-0 items-start gap-2">
         <ProjectFavicon project={project} className="mt-0.5 size-4 shrink-0" />
-        <div className="min-w-0 flex-1">
+        <div
+          {...listeners}
+          className={cn(
+            "min-w-0 flex-1",
+            props.canMove && "cursor-grab select-none active:cursor-grabbing",
+          )}
+        >
           <h2 className="min-w-0 text-sm font-semibold">
             <button
               type="button"
@@ -295,6 +412,24 @@ function DashboardProjectCard(props: {
           </h2>
           <p className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</p>
         </div>
+        {props.canMove ? (
+          <Menu>
+            <MenuTrigger
+              render={<Button size="icon-xs" variant="ghost-muted" />}
+              aria-label={gt("Reorder {project}", { project: title })}
+            >
+              <EllipsisIcon />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem disabled={!props.moveEarlier} onClick={props.moveEarlier}>
+                {gt("Move earlier")}
+              </MenuItem>
+              <MenuItem disabled={!props.moveLater} onClick={props.moveLater}>
+                {gt("Move later")}
+              </MenuItem>
+            </MenuPopup>
+          </Menu>
+        ) : null}
         {props.settingsKey !== undefined ? (
           <Button
             size="icon-xs"
