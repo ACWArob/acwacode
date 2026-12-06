@@ -14,7 +14,6 @@ import { useGT, useMessages } from "gt-react";
 import {
   ChevronRightIcon,
   PinIcon,
-  PinOffIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
@@ -31,6 +30,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "~/components/u
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { Switch } from "~/components/ui/switch";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useProjectPin } from "~/hooks/useProjectGroupUpdate";
 import { useNowMinute } from "~/hooks/useNowMinute";
@@ -295,22 +295,6 @@ function DashboardProjectCard(props: {
           </h2>
           <p className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</p>
         </div>
-        {props.pin.canPinProjectGroup(pinTarget) ? (
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label={
-              pinTarget.pinned
-                ? gt("Unpin {project}", { project: title })
-                : gt("Pin {project}", { project: title })
-            }
-            aria-pressed={pinTarget.pinned}
-            onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
-          >
-            {pinTarget.pinned ? <PinOffIcon /> : <PinIcon />}
-          </Button>
-        ) : null}
         {props.settingsKey !== undefined ? (
           <Button
             size="icon-xs"
@@ -320,6 +304,31 @@ function DashboardProjectCard(props: {
           >
             <SettingsIcon />
           </Button>
+        ) : null}
+        {props.pin.canPinProjectGroup(pinTarget) ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost-muted"
+                  aria-label={
+                    pinTarget.pinned
+                      ? gt("Unpin {project}", { project: title })
+                      : gt("Pin {project}", { project: title })
+                  }
+                  aria-pressed={pinTarget.pinned}
+                  onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
+                >
+                  <PinIcon className={pinTarget.pinned ? "fill-current" : undefined} />
+                </Button>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {pinTarget.pinned ? gt("Unpin project") : gt("Pin project")}
+            </TooltipPopup>
+          </Tooltip>
         ) : null}
         <Button
           type="button"
