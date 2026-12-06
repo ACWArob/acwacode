@@ -9,7 +9,8 @@ describe("resolvePhoneTab", () => {
     ["/updates", "chats"],
     ["/settings/sections", "settings"],
     ["/settings/appearance", "settings"],
-    ["/settings/projects", "projects"],
+    ["/dashboard", "projects"],
+    ["/settings/projects", "settings"],
     ["/settings/scheduled-tasks", "tasks"],
   ] as const)("%s", (pathname, tab) => {
     expect(resolvePhoneTab(pathname)).toBe(tab);

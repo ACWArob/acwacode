@@ -2,7 +2,7 @@ import { Link, useLocation } from "@tanstack/react-router";
 import { CalendarClockIcon, FolderIcon, MessageSquareIcon, SettingsIcon } from "lucide-react";
 import { useSyncExternalStore } from "react";
 
-import { type PhoneTab, resolvePhoneTab } from "./phoneTabBar.logic";
+import { PHONE_PROJECTS_PATH, type PhoneTab, resolvePhoneTab } from "./phoneTabBar.logic";
 
 export const PHONE_TAB_BAR_HEIGHT = "calc(3.5rem + env(safe-area-inset-bottom))";
 
@@ -51,7 +51,7 @@ export function PhoneTabBar() {
         <MessageSquareIcon className="size-5" />
         Chats
       </Link>
-      <Link to="/settings/projects" className={TAB_CLASS} aria-current={current("projects")}>
+      <Link to={PHONE_PROJECTS_PATH} className={TAB_CLASS} aria-current={current("projects")}>
         <FolderIcon className="size-5" />
         Projects
       </Link>

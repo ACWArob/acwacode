@@ -9,7 +9,7 @@ import type {
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
-import { useRouter } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { useGT, useMessages } from "gt-react";
 import {
   ChevronRightIcon,
@@ -17,12 +17,14 @@ import {
   PinOffIcon,
   PlusIcon,
   SearchIcon,
+  SettingsIcon,
   SquarePenIcon,
 } from "lucide-react";
 import { useState } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
 import { ProjectFavicon } from "~/components/ProjectFavicon";
+import { useSettingsProjectGroups } from "~/components/settings/useSettingsProjectGroups";
 import { filterSidebarV2VisibleThreads } from "~/components/Sidebar.logic";
 import { Button } from "~/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "~/components/ui/empty";
@@ -63,6 +65,18 @@ export function DashboardPage() {
   const router = useRouter();
   const handleNewThread = useNewThreadHandler();
   const projects = useProjects();
+  const settingsGroups = useSettingsProjectGroups();
+  const settingsKeyByProject = new Map(
+    settingsGroups.flatMap((group) =>
+      group.memberProjects.map(
+        (project) =>
+          [
+            scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
+            group.projectKey,
+          ] as const,
+      ),
+    ),
+  );
   const projectsReady = useAllEnvironmentProjectSnapshotsReady();
   // Quiet shells, so streaming replies do not re-render every card.
   const threads = useQuietThreadShells();
@@ -183,6 +197,11 @@ export function DashboardPage() {
                 <DashboardProjectCard
                   key={`${summary.project.environmentId}:${summary.project.id}`}
                   summary={summary}
+                  settingsKey={settingsKeyByProject.get(
+                    scopedProjectKey(
+                      scopeProjectRef(summary.project.environmentId, summary.project.id),
+                    ),
+                  )}
                   statusByKey={statusByKey}
                   nowMs={nowMs}
                   onOpenThread={openThread}
@@ -220,6 +239,7 @@ export function DashboardPage() {
 
 function DashboardProjectCard(props: {
   summary: DashboardProjectSummary<EnvironmentProject, EnvironmentThreadShell>;
+  settingsKey: string | undefined;
   statusByKey: ReadonlyMap<string, ThreadStatus>;
   nowMs: number;
   onOpenThread: (thread: EnvironmentThreadShell) => void;
@@ -289,6 +309,16 @@ function DashboardProjectCard(props: {
             onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
           >
             {pinTarget.pinned ? <PinOffIcon /> : <PinIcon />}
+          </Button>
+        ) : null}
+        {props.settingsKey !== undefined ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            render={<Link to="/projects/$projectKey" params={{ projectKey: props.settingsKey }} />}
+            aria-label={gt("Project settings for {project}", { project: title })}
+          >
+            <SettingsIcon />
           </Button>
         ) : null}
         <Button
