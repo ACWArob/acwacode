@@ -522,7 +522,10 @@ export function AppSidebarLayout({
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
       <SidebarProvider
-        className={cn("min-h-0! flex-col", keyboardHeight === null && "h-dvh!")}
+        className={cn(
+          "min-h-0! flex-col",
+          keyboardHeight === null && "h-[calc(100dvh-env(safe-area-inset-top))]!",
+        )}
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         storageKey="chat_thread_sidebar_open"
         forceCollapsed={studyFocusMode}

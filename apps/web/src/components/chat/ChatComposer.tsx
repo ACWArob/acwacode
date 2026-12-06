@@ -2664,10 +2664,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       window.cancelAnimationFrame(mobileComposerExpandReleaseFrameRef.current);
     }
     mobileComposerExpandInFlightRef.current = true;
-    setIsComposerFocused(true);
+    // iOS opens the soft keyboard only for a focus inside the tap, so reveal and focus synchronously.
+    flushSync(() => setIsComposerFocused(true));
+    composerEditorRef.current?.focusAtEnd();
     mobileComposerExpandFrameRef.current = window.requestAnimationFrame(() => {
       mobileComposerExpandFrameRef.current = null;
-      composerEditorRef.current?.focusAtEnd();
       mobileComposerExpandReleaseFrameRef.current = window.requestAnimationFrame(() => {
         mobileComposerExpandReleaseFrameRef.current = null;
         mobileComposerExpandInFlightRef.current = false;
@@ -3052,7 +3053,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const insertComposerTextAtEnd: ChatComposerHandle["insertTextAtEnd"] = (text, options) => {
     const inserted = insertComposerText(text, "end", options);
     if (inserted && isComposerCollapsedMobile) {
-      // Reveal the mobile editor before its focus frame.
       expandMobileComposer();
     }
     return inserted;
@@ -3828,6 +3828,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     <form
       ref={composerFormRef}
       onSubmit={submitComposerStable}
+      onClick={(event) => {
+        // A tap on the card's empty space focuses the editor inside the tap, so iOS opens the keyboard.
+        const target = event.target;
+        if (isComposerCollapsedMobile || !(target instanceof Element)) return;
+        const control = target.closest(
+          "button, a, input, textarea, select, label, [contenteditable], [role], [tabindex], form",
+        );
+        if (control !== event.currentTarget) return;
+        composerEditorRef.current?.focusAtEnd();
+      }}
       onFocusCapture={(event) => {
         const activeElement = event.target;
         if (

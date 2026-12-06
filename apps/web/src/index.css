@@ -1809,9 +1809,11 @@ body {
   }
 }
 
+/* The page itself never scrolls: a taller document lets iOS leave it scrolled under the status bar. */
 html,
 body {
-  min-height: calc(100svh + env(safe-area-inset-top));
+  height: 100%;
+  overflow: hidden;
   overscroll-behavior: none;
 }
 
