@@ -725,6 +725,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   RemoteUiCommands.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(
+  Layer.provideMerge(
+    SpeechService.layer.pipe(
+      Layer.provide(layerServerSettings),
+      Layer.provide(SpeechModelStore.layer),
+    ),
+  ),
   Layer.provideMerge(layerOrchestrationApplication),
   // Provider sessions read it to give agents Cabinet's MCP tools and first-turn priming.
   Layer.provideMerge(CabinetAgentContext.layer.pipe(Layer.provide(CabinetService.layer))),
@@ -873,12 +879,6 @@ const layerMakeRoutes = Layer.mergeAll(
     PeerForwarding.layer.pipe(
       Layer.provideMerge(PeerMcpClient.layer),
       Layer.provideMerge(PeerLinks.layer),
-    ),
-  ),
-  Layer.provide(
-    SpeechService.layer.pipe(
-      Layer.provide(layerServerSettings),
-      Layer.provide(SpeechModelStore.layer),
     ),
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),

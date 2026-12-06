@@ -18,6 +18,12 @@ export interface TelegramMessage {
   readonly chat: { readonly id: number; readonly type: string };
   readonly from?: { readonly id: number };
   readonly text?: string;
+  readonly message_id?: number;
+  readonly voice?: {
+    readonly file_id: string;
+    readonly duration: number;
+    readonly file_size?: number;
+  };
   readonly reply_to_message?: { readonly message_id: number };
 }
 
@@ -35,4 +41,18 @@ export function replyTarget<T>(
   if (!isPairedPrivateChat(chatId, message) || !message.text?.trim()) return undefined;
   const replyId = message.reply_to_message?.message_id;
   return replyId === undefined ? undefined : messages.get(replyId);
+}
+
+export function voiceTarget<T>(
+  chatId: number,
+  messages: ReadonlyMap<number, T>,
+  message: TelegramMessage,
+) {
+  if (!isPairedPrivateChat(chatId, message) || !message.voice) return undefined;
+  const replyId = message.reply_to_message?.message_id;
+  if (replyId === undefined) return { type: "new" } as const;
+  const thread = messages.get(replyId);
+  return thread === undefined
+    ? ({ type: "unknown-reply" } as const)
+    : ({ type: "reply", thread } as const);
 }

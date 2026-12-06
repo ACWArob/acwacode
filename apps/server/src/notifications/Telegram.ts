@@ -25,8 +25,11 @@ import {
   isPairedPrivateChat,
   isQuiet,
   replyTarget,
+  voiceTarget,
   type TelegramMessage,
 } from "./telegramPolicy.ts";
+
+import * as TelegramVoice from "./telegramVoice.ts";
 
 interface Notice {
   readonly threadId: ThreadId;
@@ -67,12 +70,43 @@ async function telegramRequest<T>(
   return payload.result;
 }
 
+async function downloadVoice(token: string, path: string, signal: AbortSignal) {
+  if (!/^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+$/.test(path)) {
+    throw new Error("Invalid Telegram file path");
+  }
+  // @effect-diagnostics-next-line globalFetch:off -- The bot token is in the URL and must stay out of HTTP spans.
+  const response = await fetch(`https://api.telegram.org/file/bot${token}/${path}`, {
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+  });
+  if (!response.ok || !response.body) throw new Error("Telegram file unavailable");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, length);
+      length += value.byteLength;
+      if (length > TelegramVoice.MAX_VOICE_FILE_BYTES) throw new Error("Telegram file too large");
+      chunks.push(value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+}
+
 function configuration() {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   const origin = URL.parse(process.env.TELEGRAM_KOTRAI_URL ?? "");
   if (!token || origin?.protocol !== "https:" || process.env.TELEGRAM_NOTIFICATIONS === "off")
     return null;
-  return { token, origin, pairCode: process.env.TELEGRAM_PAIR_CODE };
+  return {
+    token,
+    origin,
+    pairCode: process.env.TELEGRAM_PAIR_CODE,
+    voiceProjectId: process.env.TELEGRAM_VOICE_PROJECT_ID?.trim(),
+  };
 }
 
 const storedPairing = Effect.fn("Telegram.storedPairing")(function* (token: string) {
@@ -96,13 +130,20 @@ export const status = Effect.fn("Telegram.status")(function* () {
 export const start = Effect.fn("Telegram.start")(function* () {
   const config = configuration();
   if (config === null) return null;
-  const { token, origin, pairCode } = config;
+  const { token, origin, pairCode, voiceProjectId } = config;
   const pairing = yield* storedPairing(token);
   let chatId = pairing.chatId;
 
   const threads = yield* ThreadManagement.ThreadManagementService;
   const deliveries = new Map<number, readonly Notice[]>();
   const replyThreads = new Map<number, ThreadId>();
+  const rememberReply = (messageId: number, threadId: ThreadId) => {
+    replyThreads.set(messageId, threadId);
+    if (replyThreads.size > 1000) {
+      const oldest = replyThreads.keys().next().value;
+      if (oldest !== undefined) replyThreads.delete(oldest);
+    }
+  };
   const queued = new Map<ThreadId, Notice>();
   let sent: number[] = [];
   let offset = 0;
@@ -171,11 +212,7 @@ ${body.slice(0, 240)}`,
     }
     const first = notices[0];
     if (notices.length === 1 && first !== undefined)
-      replyThreads.set(result.message_id, first.threadId);
-    if (replyThreads.size > 1000) {
-      const oldest = replyThreads.keys().next().value;
-      if (oldest !== undefined) replyThreads.delete(oldest);
-    }
+      rememberReply(result.message_id, first.threadId);
   });
 
   // The server administrator grants the paired private chat orchestration access.
@@ -227,6 +264,100 @@ ${body.slice(0, 240)}`,
     });
   });
 
+  const sendReply = (id: string, threadId: ThreadId, text: string) =>
+    operate({
+      type: "message.dispatch",
+      commandId: CommandId.make(id),
+      messageId: MessageId.make(id),
+      threadId,
+      text,
+      attachments: [],
+      dispatchMode: { type: "queue_after_active" },
+      createdBy: "user",
+      creationSource: "mobile",
+    });
+
+  const handleVoice = Effect.fn("Telegram.handleVoice")(function* (
+    id: string,
+    pairedChat: number,
+    message: TelegramMessage,
+  ) {
+    const voice = message.voice;
+    const target = voiceTarget(pairedChat, replyThreads, message);
+    if (!voice || !target) return;
+    const echo = (text: string) =>
+      call<{ message_id: number }>("sendMessage", {
+        chat_id: pairedChat,
+        text,
+        ...(message.message_id === undefined
+          ? {}
+          : {
+              reply_parameters: {
+                message_id: message.message_id,
+                allow_sending_without_reply: true,
+              },
+            }),
+      });
+    const transcript = yield* Effect.gen(function* () {
+      if (
+        voice.duration > TelegramVoice.MAX_VOICE_SECONDS ||
+        (voice.file_size ?? 0) > TelegramVoice.MAX_VOICE_FILE_BYTES
+      ) {
+        return yield* Effect.fail("Voice notes can be up to five minutes and 20 MB.");
+      }
+      const file = yield* call<{ file_path?: string }>("getFile", { file_id: voice.file_id });
+      if (!file.file_path) return yield* Effect.fail("Telegram did not return the voice file.");
+      const path = file.file_path;
+      const audio = yield* Effect.tryPromise({
+        try: (signal) => downloadVoice(token, path, signal),
+        catch: () => "Could not download the voice note from Telegram.",
+      });
+      return yield* TelegramVoice.transcribe(audio).pipe(
+        Effect.timeoutOrElse({
+          duration: "5 minutes",
+          orElse: () => Effect.fail("Voice transcription timed out."),
+        }),
+      );
+    }).pipe(Effect.result);
+
+    if (!(yield* settings.getSettings).telegramNotifications) return;
+    if (transcript._tag === "Failure") {
+      yield* echo(transcript.failure);
+      return;
+    }
+    const text = transcript.success;
+    if (!text) {
+      yield* echo("No speech was recognized in the voice note.");
+      return;
+    }
+
+    const route = yield* Effect.gen(function* () {
+      switch (target.type) {
+        case "unknown-reply":
+          return yield* Effect.fail(
+            "The replied-to message has no active thread link. Send the note on its own to start a thread.",
+          );
+        case "reply":
+          if (yield* sendReply(id, target.thread, text)) return target.thread;
+          return yield* Effect.fail("The Telegram chat cannot send messages to that thread.");
+        case "new":
+          return yield* TelegramVoice.launchVoiceThread(id, text, voiceProjectId);
+      }
+    }).pipe(
+      Effect.mapError((error) =>
+        typeof error === "string" ? error : "Could not send the transcript to kotrai.",
+      ),
+      Effect.result,
+    );
+    const heading = route._tag === "Success" ? "Transcript sent to kotrai" : route.failure;
+    const characters = Array.from(text);
+    for (let index = 0; index < characters.length; index += 1800) {
+      const chunk = characters.slice(index, index + 1800).join("");
+      const sent = yield* echo(index === 0 ? `${heading}\n\n${chunk}` : chunk);
+      if (route._tag === "Success") rememberReply(sent.message_id, route.success);
+    }
+  });
+
   const poll = Effect.gen(function* () {
     if (!(yield* settings.getSettings).telegramNotifications) return;
     const updates = yield* call<Update[]>("getUpdates", {
@@ -251,22 +382,18 @@ ${body.slice(0, 240)}`,
         yield* call("sendMessage", { chat_id: chatId, text: "kotrai notifications connected." });
       }
       if (chatId !== null && message && isPairedPrivateChat(chatId, message)) {
-        const threadId = replyTarget(chatId, replyThreads, message);
-        if (threadId && message.text) {
-          const id = `telegram:${chatId}:${update.update_id}`;
-          yield* operate({
-            type: "message.dispatch",
-            commandId: CommandId.make(id),
-            messageId: MessageId.make(id),
-            threadId,
-            text: message.text,
-            attachments: [],
-            dispatchMode: { type: "queue_after_active" },
-            createdBy: "user",
-            creationSource: "mobile",
-          }).pipe(
-            Effect.catchCause(() => Effect.logWarning("Telegram reply could not be delivered")),
+        const id = `telegram:${chatId}:${update.update_id}`;
+        if (message.voice) {
+          yield* handleVoice(id, chatId, message).pipe(
+            Effect.catch(() => Effect.logWarning("Telegram voice response could not be delivered")),
           );
+        } else {
+          const threadId = replyTarget(chatId, replyThreads, message);
+          if (threadId && message.text) {
+            yield* sendReply(id, threadId, message.text).pipe(
+              Effect.catchCause(() => Effect.logWarning("Telegram reply could not be delivered")),
+            );
+          }
         }
       }
       offset = update.update_id + 1;

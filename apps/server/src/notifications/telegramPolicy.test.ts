@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { canPing, isQuiet, replyTarget } from "./telegramPolicy.ts";
+import { canPing, isQuiet, replyTarget, voiceTarget } from "./telegramPolicy.ts";
 
 it.each([
   ["2026-12-07T05:59:00Z", false],
@@ -31,4 +31,23 @@ it("routes replies only from the paired private chat to a known message", () => 
   expect(
     replyTarget(42, messages, { ...reply, reply_to_message: { message_id: 12 } }),
   ).toBeUndefined();
+});
+
+it("routes voice replies and distinguishes new voice tasks from unknown replies", () => {
+  const messages = new Map([[13, "thread"]]);
+  const note = {
+    chat: { id: 42, type: "private" },
+    from: { id: 42 },
+    voice: { file_id: "voice-file", duration: 15 },
+  };
+  expect(voiceTarget(42, messages, note)).toEqual({ type: "new" });
+  expect(voiceTarget(42, messages, { ...note, reply_to_message: { message_id: 13 } })).toEqual({
+    type: "reply",
+    thread: "thread",
+  });
+  expect(voiceTarget(42, messages, { ...note, reply_to_message: { message_id: 99 } })).toEqual({
+    type: "unknown-reply",
+  });
+  expect(voiceTarget(71, messages, note)).toBeUndefined();
+  expect(voiceTarget(42, messages, { chat: note.chat, from: note.from })).toBeUndefined();
 });

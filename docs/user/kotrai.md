@@ -554,3 +554,16 @@ up to six alerts per hour and holds alerts from 23:00 to 08:30 Mountain time
 for a digest. Use **Open in kotrai** to jump to a thread. Approve or deny a
 pending request from its buttons, or reply directly to a single-thread alert
 to send a message to that thread.
+
+### Send a voice task
+
+Install FFmpeg on the Linux server and make sure it is on the kotrai service's
+`PATH`. In **Settings → Voice → Transcription**, select the Linux environment,
+download and select **Whisper Small**, and set acceleration to **CPU** under
+**Advanced**. The bot uses that local model with automatic language detection
+and echoes the transcript in Telegram.
+
+Reply to a thread alert or a transcript to continue that thread. Send a
+standalone voice note to start a thread. If you have multiple active projects,
+set `TELEGRAM_VOICE_PROJECT_ID` in `service.env` to the destination project's
+ID and restart the service. Voice notes can be up to five minutes.
