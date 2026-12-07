@@ -264,9 +264,10 @@ export function createSyncEngine(config: {
     inFlight = false;
     if (disposed) return settleLoad();
     if (result === NO_ANSWER || result._tag === "Failure") {
-      if (result === NO_ANSWER || isAtomCommandInterrupted(result)) unanswered();
+      if (result !== NO_ANSWER && isAtomCommandInterrupted(result)) unanswered();
       else {
-        failed(result);
+        if (result === NO_ANSWER) unanswered();
+        else failed(result);
         config.onFirstLoad();
       }
       settleLoad();
