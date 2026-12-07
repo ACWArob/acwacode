@@ -16,7 +16,7 @@ import type {
 } from "../../sidebarProjectGrouping";
 import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
 
-import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { resolveProjectDefaultProviderModelSelection } from "../../providerInstances";
 import {
   scheduledTaskDefaultModel,
   defaultScheduledTaskProjectId,
@@ -389,16 +389,32 @@ describe("scheduled task model defaults", () => {
   const resolve = (
     value: ServerConfig,
     project: { id: typeof projectId; defaultModelSelection?: typeof projectSelection } | null,
-  ) =>
-    scheduledTaskDefaultModel(
-      value.settings,
-      project,
-      deriveProviderInstanceEntries(value.providers),
-    );
+  ) => scheduledTaskDefaultModel(value.settings, project, value.providers);
   it("uses the advertised default instead of catalog order when no default is configured", () => {
     expect(
       resolve({ ...config, settings: { ...config.settings, defaultModelSelection: null } }, null),
     ).toEqual({ instanceId, model: "catalog-default" });
+  });
+  it("picks what a new thread would get when no default is configured", () => {
+    const claude = {
+      ...config.providers[0]!,
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: "claudeAgent",
+      displayName: "Claude",
+      models: [{ slug: "claude-opus", name: "Opus", isCustom: false, capabilities: null }],
+    };
+    const providers = [claude, ...config.providers] as unknown as ServerConfig["providers"];
+    const settings = { ...config.settings, defaultModelSelection: null };
+    expect(resolve({ ...config, settings, providers }, null)).toEqual(
+      resolveProjectDefaultProviderModelSelection(providers, settings, null),
+    );
+    expect(resolve({ ...config, settings, providers }, null)?.instanceId).toBe("claudeAgent");
+  });
+  it("keeps a configured default even when its provider reports a problem", () => {
+    const limited = [
+      { ...config.providers[0]!, status: "error" },
+    ] as unknown as ServerConfig["providers"];
+    expect(resolve({ ...config, providers: limited }, null)).toEqual(environmentSelection);
   });
   it("falls back to the environment default when the project provider is unavailable", () => {
     expect(
