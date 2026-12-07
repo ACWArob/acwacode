@@ -27,6 +27,7 @@ import {
   ThreadId,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
+  type ChatAttachment,
   type OrchestrationV2UserInputQuestion,
   type ProviderOptionDescriptor,
   type ProviderUserInputAnswers,
@@ -866,7 +867,11 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   let ordinal = 0;
   const sessionId = "mock-session-1";
   return {
-    runTurn: Effect.fnUntraced(function* (messageText: string, expectedStatus = "completed") {
+    runTurn: Effect.fnUntraced(function* (
+      messageText: string,
+      expectedStatus = "completed",
+      attachments: ReadonlyArray<ChatAttachment> = [],
+    ) {
       yield* runtime.startTurn(
         makeTurnInput({
           threadId,
@@ -876,6 +881,7 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
           now,
           ordinal: ++ordinal,
           messageText,
+          attachments,
         }),
       );
       const terminal = yield* runtime.events.pipe(
@@ -2765,6 +2771,24 @@ describe("AcpAdapterV2", () => {
           "Continue after the undelivered prompt.",
         );
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("sends an image to an agent without image input as a text notice, not a failure", () =>
+    Effect.gen(function* () {
+      const { runTurn } = yield* makeInstructionCompactionHarness({});
+      const blocks = yield* runTurn("Check my work on page 2.", "completed", [
+        {
+          type: "image",
+          id: "notes-page-2",
+          name: "notes-page-2.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+        },
+      ]);
+      const text = blocks.map((block) => block.text).join("\n");
+      assert.include(text, 'Attached image "notes-page-2.png"');
+      assert.include(text, "can't view images");
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.live(

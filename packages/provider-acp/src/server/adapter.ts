@@ -643,6 +643,9 @@ export interface AcpAdapterV2Flavor {
   ) => boolean;
 }
 
+const TEXT_ONLY_IMAGE_NOTICE =
+  "[This model can't view images, so the attached images were not sent. Their saved paths are listed above; ask the user to describe them if you need what they show.]";
+
 function acpSupportsImagePrompts(input: {
   readonly flavorSupportsImagePrompts?: boolean | undefined;
   readonly negotiatedImage?: boolean | undefined;
@@ -8513,25 +8516,25 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       childProcessSpawner,
                     ),
                   );
-          const messageText = yield* providerMessageTextWithAttachmentPaths({
+          const listedText = yield* providerMessageTextWithAttachmentPaths({
             text: userText,
             attachments: turnInput.message.attachments,
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
           const isNativeSlashCommand = userText.trimStart().startsWith("/");
-          if (
+          // A text-only agent still gets the turn; the attachment list above names each image.
+          const dropsImages =
             !supportsImagePrompts &&
-            turnInput.message.attachments.some(isProviderNativeImageAttachment)
-          ) {
-            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
-              driver,
-              detail: "ACP driver did not negotiate image prompt support",
-            });
-          }
-          const attachmentBlocks = flavor.buildAttachmentPrompt
-            ? []
-            : yield* imageAttachmentBlocks(turnInput.message.attachments);
+            !flavor.buildAttachmentPrompt &&
+            turnInput.message.attachments.some(isProviderNativeImageAttachment);
+          const messageText = dropsImages
+            ? `${listedText}\n\n${TEXT_ONLY_IMAGE_NOTICE}`
+            : listedText;
+          const attachmentBlocks =
+            flavor.buildAttachmentPrompt || dropsImages
+              ? []
+              : yield* imageAttachmentBlocks(turnInput.message.attachments);
           if (flavor.buildAttachmentPrompt) {
             const setup = yield* Ref.get(activeSessionSetup);
             const modelOption = findModelConfigOption(yield* runtime.getConfigOptions);

@@ -1,4 +1,5 @@
 import {
+  type ChatAttachment,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -264,6 +265,7 @@ export function makeTurnInput(input: {
   readonly messageCreatedBy?: "user" | "agent";
   readonly messageCreationSource?: "web" | "mobile" | "mcp" | "provider" | "server";
   readonly messageText?: string;
+  readonly attachments?: ReadonlyArray<ChatAttachment>;
 }): ProviderAdapter.ProviderAdapterV2TurnInput {
   const ordinal = input.ordinal ?? 1;
   const suffix = `${input.threadId}:${ordinal}`;
@@ -309,7 +311,7 @@ export function makeTurnInput(input: {
       creationSource: input.messageCreationSource ?? "web",
       messageId: MessageId.make(`message:${suffix}`),
       text: input.messageText ?? "test prompt",
-      attachments: [],
+      attachments: input.attachments ?? [],
     },
     modelSelection,
     runtimePolicy: input.runtimePolicy,
