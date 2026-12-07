@@ -563,7 +563,7 @@ export function AppSidebarLayout({
                   storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
                   onResize: setSidebarWidth,
                 }}
-                className="top-(--workspace-topbar-height)! h-[calc(100svh-var(--workspace-topbar-height))]!"
+                className="top-[calc(var(--workspace-topbar-height)+env(safe-area-inset-top))]! h-[calc(100svh-var(--workspace-topbar-height)-env(safe-area-inset-top))]!"
                 style={windowControlsInsetStyle}
               >
                 <ThreadSidebar routeReveal={sidebarRouteReveal} />
