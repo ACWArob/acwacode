@@ -1291,8 +1291,9 @@ export function NoteSheetPanel(props: {
   useEffect(
     () =>
       registerNoteSheetPageSource(threadKey, {
-        fingerprint: () => sheetPageFingerprint(sheetRef.current),
-        render: () => pageFile(sheetRef.current, sheetRef.current.current),
+        fingerprint: (pageIndex) => sheetPageFingerprint(sheetRef.current, pageIndex),
+        render: (pageIndex) => pageFile(sheetRef.current, pageIndex ?? sheetRef.current.current),
+        pageCount: () => sheetRef.current.pages.length,
         // Ink still waiting for the pen to rest has not reached sync, but it is newer than the server.
         syncPoint: () => {
           const point = syncPoint();

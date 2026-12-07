@@ -8,11 +8,12 @@ import {
   parseSheet,
 } from "./NoteSheet.logic";
 
-/** The open note sheet's current page, offered to the send path of its thread. */
+/** The open note sheet, offered to the send path of its thread. Pages default to the current one. */
 export interface NoteSheetPageSource {
   /** Cheap; null when the page has no ink. */
-  readonly fingerprint: () => string | null;
-  readonly render: () => Promise<File>;
+  readonly fingerprint: (pageIndex?: number) => string | null;
+  readonly render: (pageIndex?: number) => Promise<File>;
+  readonly pageCount: () => number;
   /** The server revision this copy builds on; null while it does not sync. */
   readonly syncPoint: () => { readonly revision: number; readonly dirty: boolean } | null;
 }
@@ -30,6 +31,8 @@ export type FetchNoteSheet = (
 export interface NoteSheetPage {
   readonly file: File;
   readonly fingerprint: string;
+  /** The message named this page; it does not count toward the once-per-change rule. */
+  readonly named?: true;
 }
 
 const sources = new Map<string, NoteSheetPageSource>();
@@ -68,12 +71,19 @@ export function fingerprintStrokes(strokes: PageStrokes, pageIndex: number): str
   return `${pageIndex}:${strokes.length}:${(hash >>> 0).toString(36)}`;
 }
 
-/** The fingerprint the open sheet reports for its current page. */
-export function sheetPageFingerprint(sheet: NoteSheet): string | null {
-  const page = currentPage(sheet);
-  const ink = fingerprintStrokes(page.strokes, sheet.current);
+/** The fingerprint the open sheet reports for a page, by default its current one. */
+export function sheetPageFingerprint(sheet: NoteSheet, pageIndex = sheet.current): string | null {
+  const page = sheet.pages[pageIndex] ?? currentPage(sheet);
+  const ink = fingerprintStrokes(page.strokes, pageIndex);
   const extras = pageExtrasFingerprint(page);
-  return extras === null ? ink : `${ink ?? sheet.current}:${extras}`;
+  return extras === null ? ink : `${ink ?? pageIndex}:${extras}`;
+}
+
+/** The 1-based page a message names, as in "check my work on page 3"; null when it names none. */
+export function requestedNotePage(text: string): number | null {
+  const match = /\bpage\s*(?:#|no\.?\s*|number\s*)?(\d{1,4})\b/i.exec(text);
+  const page = match ? Number(match[1]) : 0;
+  return page >= 1 ? page : null;
 }
 
 /**
@@ -178,13 +188,15 @@ export function useNoteSheetAutoSend(threadKey: string): boolean {
 
 /**
  * The page to add to a message, or null when nothing is due: the current page of whichever device
- * edited the sheet last, once per change. Decided without the network, from the open sheet and the
- * last refreshed server copy, so a send without either never waits. A failed render resolves to null.
+ * edited the sheet last, once per change, or the 1-based `requestedPage` whenever the message names
+ * one that exists. Decided without the network, from the open sheet and the last refreshed server
+ * copy, so a send without either never waits. A failed render resolves to null.
  */
 export function noteSheetPageForSend(
   threadKey: string,
   attachmentNames: ReadonlyArray<string>,
-  renderServerSheet: ((sheet: NoteSheet) => Promise<File>) | null,
+  renderServerSheet: ((sheet: NoteSheet, pageIndex: number) => Promise<File>) | null,
+  requestedPage: number | null = null,
 ): Promise<NoteSheetPage | null> | null {
   const source = sources.get(threadKey);
   const copy = renderServerSheet ? serverCopies.get(threadKey) : undefined;
@@ -199,13 +211,21 @@ export function noteSheetPageForSend(
     local: source ? (source.syncPoint() ?? "unsynced") : null,
     serverRevision: copy?.revision ?? null,
   });
+  const pageCount =
+    choice === "local" && source
+      ? source.pageCount()
+      : choice === "server" && copy
+        ? copy.sheet.pages.length
+        : 0;
+  const named =
+    requestedPage !== null && requestedPage <= pageCount ? requestedPage - 1 : undefined;
   const picked =
     choice === "local" && source
-      ? { fingerprint: source.fingerprint(), render: source.render }
+      ? { fingerprint: source.fingerprint(named), render: () => source.render(named) }
       : choice === "server" && copy && renderServerSheet
         ? {
-            fingerprint: sheetPageFingerprint(copy.sheet),
-            render: () => renderServerSheet(copy.sheet),
+            fingerprint: sheetPageFingerprint(copy.sheet, named),
+            render: () => renderServerSheet(copy.sheet, named ?? copy.sheet.current),
           }
         : null;
   if (
@@ -213,7 +233,8 @@ export function noteSheetPageForSend(
     !shouldAutoAttach({
       enabled: true,
       fingerprint: picked.fingerprint,
-      lastSent: lastSentByThread.get(threadKey),
+      // A page the message names goes again even when it went before.
+      lastSent: named === undefined ? lastSentByThread.get(threadKey) : undefined,
       alreadyAttachedNoteImage: false,
     })
   ) {
@@ -223,7 +244,7 @@ export function noteSheetPageForSend(
   return Promise.resolve()
     .then(() => picked.render())
     .then(
-      (file) => ({ file, fingerprint }),
+      (file) => (named === undefined ? { file, fingerprint } : { file, fingerprint, named: true }),
       () => null,
     );
 }

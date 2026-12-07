@@ -8,6 +8,7 @@ import {
   noteSheetPageForSend,
   refreshNoteSheetServerCopy,
   registerNoteSheetPageSource,
+  requestedNotePage,
   shouldAutoAttach,
 } from "./noteSheetPageSource";
 
@@ -54,6 +55,21 @@ describe("chooseSendSheet", () => {
   });
 });
 
+describe("requestedNotePage", () => {
+  it.each([
+    ["check my work on page 3", 3],
+    ["Look at Page #12 please", 12],
+    ["page 2.", 2],
+    ["what's on page no. 4?", 4],
+    ["check my work", null],
+    ["pages 2 and 3", null],
+    ["page 0", null],
+    ["homepage 5", null],
+  ])("%s → %s", (text, page) => {
+    expect(requestedNotePage(text)).toBe(page);
+  });
+});
+
 describe("fingerprintStrokes", () => {
   const page = [stroke([[10, 10]]), stroke([[20, 20]])];
   it("is null for an empty page", () => {
@@ -82,7 +98,7 @@ describe("noteSheetPageForSend", () => {
     fingerprint: string | null,
     render = () => Promise.resolve(file),
     syncPoint: () => { revision: number; dirty: boolean } | null = () => null,
-  ) => ({ fingerprint: () => fingerprint, render, syncPoint });
+  ) => ({ fingerprint: () => fingerprint, render, syncPoint, pageCount: () => 1 });
   const inkedDocument = (current: number) =>
     serializeSheet({
       ...emptySheet(),
@@ -103,8 +119,38 @@ describe("noteSheetPageForSend", () => {
       },
     };
   };
-  const renderServer = (sheet: { current: number }) =>
-    Promise.resolve(new File(["png"], `notes-page-${sheet.current + 1}.png`));
+  const renderServer = (sheet: { current: number }, pageIndex = sheet.current) =>
+    Promise.resolve(new File(["png"], `notes-page-${pageIndex + 1}.png`));
+
+  it("sends the page the message names instead of the current one", async () => {
+    const rendered: Array<number | undefined> = [];
+    registerNoteSheetPageSource("env:named", {
+      fingerprint: (pageIndex?: number) => `${pageIndex ?? 0}:1:a`,
+      render: (pageIndex?: number) => {
+        rendered.push(pageIndex);
+        return Promise.resolve(file);
+      },
+      syncPoint: () => null,
+      pageCount: () => 3,
+    });
+    markNoteSheetPageSent("env:named", "0:1:a");
+    expect(await noteSheetPageForSend("env:named", [], null, 3)).toEqual({
+      file,
+      fingerprint: "2:1:a",
+      named: true,
+    });
+    // Asking again still sends it; a page number past the end falls back to the current page.
+    expect((await noteSheetPageForSend("env:named", [], null, 3))?.fingerprint).toBe("2:1:a");
+    expect(noteSheetPageForSend("env:named", [], null, 9)).toBeNull();
+    expect(rendered).toEqual([2, 2]);
+  });
+
+  it("sends the named page from another device's sheet", async () => {
+    await refreshNoteSheetServerCopy("env:named-server", server(3, inkedDocument(0)).fetch);
+    expect((await noteSheetPageForSend("env:named-server", [], renderServer, 2))?.file.name).toBe(
+      "notes-page-2.png",
+    );
+  });
 
   it("offers a changed page once, until its ink changes again", async () => {
     const threadKey = "env:once";

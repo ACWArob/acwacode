@@ -77,7 +77,11 @@ import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
-import { markNoteSheetPageSent, noteSheetPageForSend } from "../notes/noteSheetPageSource";
+import {
+  markNoteSheetPageSent,
+  noteSheetPageForSend,
+  requestedNotePage,
+} from "../notes/noteSheetPageSource";
 import type { NoteSheet } from "../notes/NoteSheet.logic";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
@@ -174,8 +178,8 @@ import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
 
 /** Loaded on demand: the panel module already imports the send path's note helpers. */
-const renderNoteSheetPage = (sheet: NoteSheet) =>
-  import("../notes/NoteSheetPanel").then((panel) => panel.pageFile(sheet, sheet.current));
+const renderNoteSheetPage = (sheet: NoteSheet, pageIndex: number) =>
+  import("../notes/NoteSheetPanel").then((panel) => panel.pageFile(sheet, pageIndex));
 
 const ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE = 3;
 
@@ -1008,7 +1012,7 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     // The note sheet's current page joins agent turns when its ink changed since it last went,
-    // from whichever device drew it last.
+    // from whichever device drew it last; "page N" in the message sends that page instead.
     const notePageThreadKey = scopedThreadKey(
       scopeThreadRef(activeThread.environmentId, threadIdForSend),
     );
@@ -1026,6 +1030,7 @@ export function useComposerSend(input: ComposerSendInput) {
             notePageThreadKey,
             composerAttachmentsSnapshot.map((attachment) => attachment.name),
             isServerThread ? renderNoteSheetPage : null,
+            requestedNotePage(typedMessageText),
           );
     let sentNotePageFingerprint: string | null = null;
     if (pendingNotePage) {
@@ -1059,7 +1064,7 @@ export function useComposerSend(input: ComposerSendInput) {
         } satisfies ComposerImageAttachment;
         sendSnapshot.images.push(image);
         composerAttachmentsSnapshot.push(image);
-        sentNotePageFingerprint = notePage.fingerprint;
+        sentNotePageFingerprint = notePage.named ? null : notePage.fingerprint;
       }
     }
     const {
