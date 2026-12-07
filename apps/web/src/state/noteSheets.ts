@@ -46,3 +46,8 @@ export const noteSheetRestore = createEnvironmentRpcCommand(connectionAtomRuntim
   label: "environment-data:note-sheets:restore",
   tag: WS_METHODS.noteSheetsRestore,
 });
+
+export const noteSheetGetAgentPages = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:get-agent-pages",
+  tag: WS_METHODS.noteSheetsGetAgentPages,
+});

@@ -96,26 +96,6 @@ export function onServerLoaded(
   };
 }
 
-/**
- * For a load an agent's new pages triggered: a merge opens on the page the server marked current
- * (adopting already does). The page is found by shared ink, since the merge renumbers pages.
- */
-export function landOnServerPage(result: NoteSheetLoadResult): NoteSheetLoadResult {
-  if (result.decision.kind !== "merge") return result;
-  const merged = parseSheet(result.decision.document);
-  const server = parseSheet(result.decision.conflictCopy);
-  const target = server?.pages[server.current];
-  if (!merged || !target || !pageHasContent(target)) return result;
-  const current = bestMatch(contentKeys(target), merged.pages.map(contentKeys));
-  if (current < 0 || current === merged.current) return result;
-  const document = serializeSheet({ ...merged, current });
-  if (document === null) return result;
-  return {
-    state: { ...result.state, localDoc: document },
-    decision: { ...result.decision, document },
-  };
-}
-
 export function onLocalEdit(
   state: NoteSheetSyncState,
   document: string | null,

@@ -70,12 +70,14 @@ const Block = Schema.Union([
 // and plan mode may use it, as with html_render.
 const NoteSheetAddPageTool = Tool.make(NOTE_SHEET_ADD_PAGE_TOOL_NAME, {
   description:
-    'Add a page to the user\'s handwriting note sheet beside this thread, laid out from blocks in agent ink. Answer in chat by default; use this only when the user\'s message asks for their sheet, a page, paper, the PDF or their notes ("hint on my sheet", "work it out on the note sheet") or to answer by hand, never just because the sheet is open. For questions the user will answer by hand, such as exam practice, give each question a space block and leave the answer out. Write math as LaTeX so it is typeset: inline in $…$ in text and table cells (e.g. $T(n) = \\Theta(n^{\\log_b a})$, $\\frac{n}{2}$). Long content continues on more pages. Don\'t repeat the page in your reply.',
+    'Add a page to the agent pages beside this thread, laid out from blocks in agent ink. Agent pages show on the user\'s Mac and never change their handwritten sheet; they copy a page onto it themselves. Answer in chat by default; use this only when the user\'s message asks for their sheet, a page, paper, the PDF or their notes ("hint on my sheet", "work it out on the note sheet") or to answer by hand, never just because the sheet is open. For questions the user will answer by hand, such as exam practice, give each question a space block and leave the answer out. Write math as LaTeX so it is typeset: inline in $…$ in text and table cells (e.g. $T(n) = \\Theta(n^{\\log_b a})$, $\\frac{n}{2}$). Long content continues on more pages. Don\'t repeat the page in your reply.',
   parameters: Schema.Struct({
     title: Schema.String,
     blocks: Schema.Array(Block),
     focus: Schema.optional(
-      Schema.Boolean.annotate({ description: "Turn the sheet to the new page. Default true." }),
+      Schema.Boolean.annotate({
+        description: "Open the agent pages on the new page. Default true.",
+      }),
     ),
   }),
   success: Schema.Struct({
@@ -137,10 +139,10 @@ const NoteSheetReadTool = Tool.make("note_sheet_read", {
 // Like add_page it changes only the caller's thread's note sheet, never its workspace.
 const NoteSheetDeletePagesTool = Tool.make("note_sheet_delete_pages", {
   description:
-    "Delete pages from the user's note sheet for this thread. Use only when the user asks to delete, remove or clear pages. Call note_sheet_read first and pass its 0-based page indexes. Deleting every page leaves one blank page.",
+    "Delete agent pages (pages note_sheet_add_page added) for this thread. The user's handwritten sheet is never changed. Use only when the user asks to delete agent pages. Pass the 0-based agent page indexes from earlier note_sheet_add_page results.",
   parameters: Schema.Struct({
     pageIndexes: Schema.Array(Schema.Int).annotate({
-      description: "0-based page indexes from note_sheet_read.",
+      description: "0-based agent page indexes.",
     }),
   }),
   success: Schema.Struct({
@@ -202,9 +204,9 @@ const NoteSheetGoToPageTool = Tool.make("note_sheet_go_to_page", {
 // Like add_page it changes only the caller's thread's note sheet, never its workspace.
 const NoteSheetReplacePageTool = Tool.make("note_sheet_replace_page", {
   description:
-    "Rewrite the agent-written content of one page of the user's note sheet, in place. Their handwriting, typed text, images and PDF page stay. Use when they ask to redo, fix or update a page. Takes blocks as note_sheet_add_page does, and they must fit one page. Call note_sheet_read first.",
+    "Rewrite one agent page (one note_sheet_add_page added) in place. The user's handwritten sheet is never changed. Use when they ask to redo, fix or update a page you made. Takes blocks as note_sheet_add_page does, and they must fit one page.",
   parameters: Schema.Struct({
-    pageIndex: SheetPageIndex,
+    pageIndex: Schema.Int.annotate({ description: "0-based agent page index." }),
     title: Schema.String,
     blocks: Schema.Array(Block),
   }),
@@ -231,7 +233,7 @@ const NoteSheetReplacePageTool = Tool.make("note_sheet_replace_page", {
 // Like add_page it changes only the caller's thread's note sheet, never its workspace.
 const NoteSheetCheatSheetTool = Tool.make("note_sheet_make_cheatsheet", {
   description:
-    "Make a one-page printable exam cheat sheet on the user's note sheet: US letter, columns, the largest type that fits and never under 7 pt. Pick the key formulas, definitions and patterns from their pages; keep lines short and write math as `$…$`. If it does not fit, it says how much to cut. It adds a new page each time.",
+    "Make a one-page printable exam cheat sheet as a new agent page (never on the user's handwritten sheet): US letter, columns, the largest type that fits and never under 7 pt. Pick the key formulas, definitions and patterns from their pages; keep lines short and write math as `$…$`. If it does not fit, it says how much to cut. It adds a new page each time.",
   parameters: Schema.Struct({
     title: Schema.String,
     sections: Schema.Array(

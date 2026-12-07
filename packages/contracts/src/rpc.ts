@@ -614,6 +614,7 @@ export const WS_METHODS = {
   noteSheetsSavePdf: "noteSheets.savePdf",
   noteSheetsListHistory: "noteSheets.listHistory",
   noteSheetsRestore: "noteSheets.restore",
+  noteSheetsGetAgentPages: "noteSheets.getAgentPages",
   uiSendCommand: "ui.sendCommand",
   uiSubscribeCommands: "ui.subscribeCommands",
   serverGetSettings: "server.getSettings",
@@ -1145,6 +1146,12 @@ const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
     NoteSheetStorageError,
     EnvironmentAuthorizationError,
   ]),
+});
+
+const WsNoteSheetsGetAgentPagesRpc = Rpc.make(WS_METHODS.noteSheetsGetAgentPages, {
+  payload: NoteSheetGetInput,
+  success: NoteSheetGetResult,
+  error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
 });
 
 const WsNoteSheetsListHistoryRpc = Rpc.make(WS_METHODS.noteSheetsListHistory, {
@@ -2517,6 +2524,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsNoteSheetsSavePdfRpc,
   WsNoteSheetsListHistoryRpc,
   WsNoteSheetsRestoreRpc,
+  WsNoteSheetsGetAgentPagesRpc,
   WsUiSendCommandRpc,
   WsUiSubscribeCommandsRpc,
   WsPeerLinksLinkRpc,

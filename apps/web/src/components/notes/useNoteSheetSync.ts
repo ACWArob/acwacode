@@ -11,7 +11,6 @@ import type { AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { registerNoteSheetAgentReload } from "./noteSheetAgentPages";
 import { refreshNoteSheetServerCopy } from "./noteSheetPageSource";
 import {
   noteSheetGet,
@@ -22,7 +21,6 @@ import {
 import {
   bytesToBase64,
   initialSyncState,
-  landOnServerPage,
   type NoteSheetSyncState,
   onLocalEdit,
   onSaveConflict,
@@ -97,8 +95,6 @@ function createSyncEngine(config: {
   // Announced while this device's own save is in flight; that save may be the one announced.
   let sending = false;
   let announcedWhileSending = 0;
-  // The revision an agent's pages were saved at; the first load that reaches it opens on them.
-  let agentRevision: number | null = null;
   let lastPushAt: number | null = null;
   let timer: number | null = null;
   let trouble: Failure | null = null;
@@ -178,10 +174,7 @@ function createSyncEngine(config: {
     }
     // Ink drawn while the load was in flight joins the merge too.
     takePending();
-    const loadedOutcome = onServerLoaded(state, result.value);
-    const reachedAgentPages = agentRevision !== null && result.value.revision >= agentRevision;
-    if (reachedAgentPages) agentRevision = null;
-    const outcome = reachedAgentPages ? landOnServerPage(loadedOutcome) : loadedOutcome;
+    const outcome = onServerLoaded(state, result.value);
     commit(outcome.state);
     loaded = true;
     // A merge too large to store holds this device's ink here instead of overwriting the server.
@@ -264,10 +257,6 @@ function createSyncEngine(config: {
         waitingForNextLoad.push(resolve);
         void reload();
       }),
-    reloadForAgentPages: (revision: number) => {
-      agentRevision = Math.max(agentRevision ?? revision, revision);
-      void reload();
-    },
     edit: (document: string | null) => {
       const next = onLocalEdit(state, document);
       if (next === state) return;
@@ -355,10 +344,6 @@ export function useNoteSheetSync(options: {
     engineRef.current = engine;
     openEngines.set(threadKey, engine);
     engine.reload();
-    const unregisterAgentReload = registerNoteSheetAgentReload(
-      threadKey,
-      engine.reloadForAgentPages,
-    );
     const onVisibility = () => {
       if (document.visibilityState === "hidden") engine.flush();
       else engine.reload();
@@ -370,7 +355,6 @@ export function useNoteSheetSync(options: {
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("pagehide", engine.flush);
       window.removeEventListener("online", engine.reload);
-      unregisterAgentReload();
       if (openEngines.get(threadKey) === engine) openEngines.delete(threadKey);
       engineRef.current = null;
       engine.dispose();

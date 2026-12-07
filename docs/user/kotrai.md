@@ -456,12 +456,12 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   send it yourself. **Convert to typed notes** attaches the page with a transcription request.
 - **Hint**, **Check**, and **Solution** under the toolbar send the current page right away with
   "Give me a hint.", "Check my work.", or "Work it out.", and the answer comes in the chat. Anything
-  you had already typed is sent with it. To have the agent write on the sheet instead, use the
+  you had already typed is sent with it. To get the answer as a written page instead, use the
   arrow beside **Hint** or **Solution** and pick **on the note sheet**.
 - **Save PDF** downloads every written page as one PDF. On an iPad, choose **Save to Files**.
 - For an exam cheat sheet, pick **Make cheat sheet** in the **⋯** menu, say which pages or topics
-  to use, and send. The agent fills one letter page in columns, no smaller than 7 pt. Print it with
-  **Save page as letter PDF**, which warns if any typed text would come out too small.
+  to use, and send. The agent fills one letter page in columns, no smaller than 7 pt. Open it from
+  the chat, tap **Add to my sheet**, and print it with **Save page as letter PDF**, which warns if any typed text would come out too small.
 - Notes sync between your devices through the kotrai server, and **Save PDF** also puts the file in
   the project's `notes/` folder. When you send a message, the page you are on in the sheet goes with
   it if its ink changed, even when you drew it on another device and the sheet is closed where you
@@ -474,8 +474,9 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   earlier version**.
 - The search button in the toolbar finds typed text, agent text, and page titles across your note
   sheets on this server, and opens the page you pick. Handwriting is not searched.
-- When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap
-  it to open the sheet on that page.
+- Pages an agent makes (hints, solutions, worksheets, cheat sheets) never go onto your handwritten
+  sheet. They are kept as **Agent pages**: its step in the chat shows **Agent pages → Page N**, and
+  on a Mac they open by themselves. Tap **Add to my sheet** to copy one onto your sheet.
 
 ### Focus mode
 

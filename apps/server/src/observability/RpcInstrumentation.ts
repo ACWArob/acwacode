@@ -103,6 +103,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.noteSheetsSave]: "noteSheets",
   [WS_METHODS.noteSheetsRestore]: "noteSheets",
   [WS_METHODS.noteSheetsListHistory]: "noteSheets",
+  [WS_METHODS.noteSheetsGetAgentPages]: "noteSheets",
   [WS_METHODS.noteSheetsSavePdf]: "noteSheets",
   [WS_METHODS.uiSendCommand]: "ui",
   [WS_METHODS.uiSubscribeCommands]: "ui",

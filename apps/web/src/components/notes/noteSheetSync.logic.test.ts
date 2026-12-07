@@ -4,7 +4,6 @@ import { emptySheet, type NoteSheet, pageOf, parseSheet, serializeSheet } from "
 import {
   bytesToBase64,
   initialSyncState,
-  landOnServerPage,
   mergeSheets,
   NOTE_SHEET_PUSH_INTERVAL_MS,
   type NoteSheetSyncState,
@@ -146,31 +145,6 @@ describe("onServerLoaded", () => {
       baseRevision: 3,
       serverDoc: server,
     });
-  });
-});
-
-describe("landOnServerPage", () => {
-  it("opens a merge on the page the server marked current", () => {
-    const local = doc([1], [2]);
-    const server = serializeSheet({ ...parseSheet(doc([1], [8], [9]))!, current: 2 })!;
-    const loaded = onServerLoaded(state({ localDoc: local, localDirty: true, baseRevision: 1 }), {
-      document: server,
-      revision: 3,
-    });
-    const landed = landOnServerPage(loaded);
-    expect(landed.decision.kind).toBe("merge");
-    if (landed.decision.kind !== "merge") return;
-    expect(pageXs(landed.decision.document)).toEqual([[1], [2], [8], [9]]);
-    expect(parseSheet(landed.decision.document)!.current).toBe(3);
-    expect(landed.state.localDoc).toBe(landed.decision.document);
-  });
-
-  it("leaves adopt and keep decisions alone", () => {
-    const adopted = onServerLoaded(state({ localDoc: doc([1]) }), {
-      document: doc([2]),
-      revision: 2,
-    });
-    expect(landOnServerPage(adopted)).toBe(adopted);
   });
 });
 

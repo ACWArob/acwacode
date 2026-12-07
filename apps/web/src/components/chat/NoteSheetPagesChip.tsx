@@ -5,9 +5,10 @@ import { PenLineIcon } from "lucide-react";
 
 import { InlineButton } from "../ui/button";
 import { openNoteSheet } from "./ComposerNotesButton";
-import { noteSheetPagesLabel, requestNoteSheetJump } from "./noteSheetJump";
+import { requestAgentPagesView } from "../notes/noteSheetAgentPages";
+import { noteSheetPagesLabel } from "./noteSheetJump";
 
-/** "On your sheet → Page 4" on an agent's add-page step; opens the sheet on that page. */
+/** "Agent pages → Page 4" on an agent's add-page step; opens the agent pages on that page. */
 export function NoteSheetPagesChip(props: {
   readonly environmentId: EnvironmentId;
   readonly pages: NoteSheetPagesReference;
@@ -16,17 +17,14 @@ export function NoteSheetPagesChip(props: {
   const label = noteSheetPagesLabel(pages);
   const open = () => {
     const threadRef = scopeThreadRef(props.environmentId, ThreadId.make(pages.threadId));
-    requestNoteSheetJump(scopedThreadKey(threadRef), {
-      pageIndex: pages.firstPageIndex,
-      revision: pages.revision,
-    });
+    requestAgentPagesView(scopedThreadKey(threadRef), pages.firstPageIndex);
     openNoteSheet(threadRef);
   };
   return (
     <span className="flex shrink-0 text-xs">
       <InlineButton
         touchTarget="padded"
-        aria-label={`Open the note sheet at ${label}`}
+        aria-label={`Open agent pages at ${label}`}
         data-note-sheet-pages-chip=""
         onClick={(event) => {
           event.stopPropagation();
@@ -35,7 +33,7 @@ export function NoteSheetPagesChip(props: {
         onKeyDown={(event) => event.stopPropagation()}
       >
         <PenLineIcon aria-hidden className="size-3" />
-        On your sheet → {label}
+        Agent pages → {label}
       </InlineButton>
     </span>
   );

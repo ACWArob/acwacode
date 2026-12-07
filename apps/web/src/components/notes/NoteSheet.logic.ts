@@ -232,10 +232,10 @@ function insertAfterCurrent(sheet: NoteSheet, page: NotePage): NoteSheet {
 
 export const addPage = (sheet: NoteSheet): NoteSheet => insertAfterCurrent(sheet, pageOf());
 
-/** A blank page after the last one, which becomes current. */
-export function appendPage(sheet: NoteSheet): NoteSheet {
+/** A page (blank by default) after the last one, which becomes current. */
+export function appendPage(sheet: NoteSheet, page: NotePage = pageOf()): NoteSheet {
   if (sheet.pages.length >= MAX_PAGES) return sheet;
-  return { ...sheet, pages: [...sheet.pages, pageOf()], current: sheet.pages.length };
+  return { ...sheet, pages: [...sheet.pages, page], current: sheet.pages.length };
 }
 
 /** Turns to a blank last page, adding one only when the last page is in use and there is room. */

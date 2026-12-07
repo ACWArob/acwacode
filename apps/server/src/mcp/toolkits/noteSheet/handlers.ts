@@ -64,7 +64,7 @@ const handlers = {
           : `pages ${added.firstPageIndex + 1}-${added.firstPageIndex + added.pageCount}`;
       return {
         noteSheetPages: { threadId: thread.threadId, ...added },
-        message: `Added ${range} to the user's note sheet. Don't repeat its content in your reply.`,
+        message: `Added ${range} to the agent pages on the user's Mac; their handwritten sheet is unchanged. Don't repeat its content in your reply.`,
       };
     }),
   ),
@@ -93,7 +93,7 @@ const handlers = {
           revision: deleted.revision,
         },
         removed: deleted.removed,
-        message: `Deleted ${deleted.removed} page${deleted.removed === 1 ? "" : "s"}; the sheet has ${deleted.pageCount} now.`,
+        message: `Deleted ${deleted.removed} agent page${deleted.removed === 1 ? "" : "s"}; ${deleted.pageCount} left.`,
       };
     }),
   ),
@@ -145,7 +145,7 @@ const handlers = {
           pageCount: 1,
           revision,
         },
-        message: `Rewrote page ${input.pageIndex + 1}; the user's own writing on it stayed. Don't repeat its content in your reply.`,
+        message: `Rewrote agent page ${input.pageIndex + 1}. Don't repeat its content in your reply.`,
       };
     }),
   ),
@@ -179,9 +179,9 @@ const handlers = {
       return {
         noteSheetPages: { threadId, ...saved },
         message: [
-          `Cheat sheet is on page ${saved.firstPageIndex + 1}: ${report}`,
+          `Cheat sheet is agent page ${saved.firstPageIndex + 1}: ${report}`,
           ...sheet.warnings,
-          "Tell the user to print it with Save page as letter PDF in the sheet's ⋯ menu.",
+          "Tell the user to open it from the chat, tap Add to my sheet, then print it with Save page as letter PDF in the sheet's ⋯ menu.",
         ].join(" "),
       };
     }),

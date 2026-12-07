@@ -301,57 +301,45 @@ describe("NoteSheets", () => {
           focus: true,
         }),
       ).toEqual({ firstPageIndex: 0, pageCount: 2, revision: 1 });
-      const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+      const stored = JSON.parse(
+        (yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!,
+      );
       expect(stored).toMatchObject({ v: 1, current: 0, paper: "lined" });
       expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["Problem 1", "Problem 2"]);
-      expect(yield* sheets.summarize({ threadId: WORKTREE_THREAD })).toMatchObject({
-        pageCount: 2,
-        currentPage: 0,
-        pages: [
-          { index: 0, title: "Problem 1", typedText: "Problem 1\nShow that 2 + 2 = 4." },
-          { index: 1, title: "Problem 2", hasBackground: false },
-        ],
-      });
+      expect((yield* sheets.get({ threadId: WORKTREE_THREAD })).document).toBeNull();
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect(
-    "appends after a legacy sheet's ink, writing on its blank last page, and stale saves conflict",
-    () => {
-      const { layer } = setup();
-      return Effect.gen(function* () {
-        const sheets = yield* NoteSheets.NoteSheets;
-        yield* sheets.save({
-          threadId: WORKTREE_THREAD,
-          document: LEGACY_DOCUMENT,
-          baseRevision: 0,
-        });
-        const appended = yield* sheets.appendPages({
-          threadId: WORKTREE_THREAD,
-          pages: agentPages("Exam"),
-          focus: false,
-        });
-        expect(appended).toEqual({ firstPageIndex: 1, pageCount: 1, revision: 2 });
-        const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
-        expect(stored.paper).toBe("grid");
-        expect(stored.current).toBe(0);
-        expect(stored.pages).toHaveLength(2);
-        expect(stored.pages[0]).toEqual(JSON.parse(LEGACY_DOCUMENT).pages[0]);
-        expect((yield* sheets.summarize({ threadId: WORKTREE_THREAD })).pages[0]).toEqual({
-          index: 0,
-          typedText: "",
-          strokeCount: 1,
-          hasBackground: false,
-        });
-
-        // The client that loaded revision 1 must reload before it can save over the new page.
-        const conflict = yield* sheets
-          .save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 1 })
-          .pipe(Effect.flip);
-        expect(conflict).toMatchObject({ _tag: "NoteSheetConflictError", currentRevision: 2 });
-      }).pipe(Effect.provide(layer));
-    },
-  );
+  it.effect("agent pages never touch the user's sheet, so a device's save never conflicts", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      yield* sheets.save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 });
+      const appended = yield* sheets.appendPages({
+        threadId: WORKTREE_THREAD,
+        pages: agentPages("Exam"),
+        focus: false,
+      });
+      expect(appended).toEqual({ firstPageIndex: 0, pageCount: 1, revision: 1 });
+      yield* sheets.replacePage({
+        threadId: WORKTREE_THREAD,
+        pageIndex: 0,
+        page: agentPages("B")[0]!,
+      });
+      yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0] });
+      expect(yield* sheets.get({ threadId: WORKTREE_THREAD })).toMatchObject({
+        document: LEGACY_DOCUMENT,
+        revision: 1,
+      });
+      // The iPad that loaded revision 1 saves straight over it.
+      const saved = yield* sheets.save({
+        threadId: WORKTREE_THREAD,
+        document: '{"pages":[1]}',
+        baseRevision: 1,
+      });
+      expect(saved.revision).toBe(2);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect(
     "deletes pages by index, keeps the current page in place, and rejects bad indexes",
@@ -372,7 +360,9 @@ describe("NoteSheets", () => {
           currentPage: 0,
           revision: 2,
         });
-        const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+        const stored = JSON.parse(
+          (yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!,
+        );
         expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["P 3"]);
         expect(stored.current).toBe(0);
         const error = yield* sheets
@@ -381,44 +371,30 @@ describe("NoteSheets", () => {
         expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 1 });
         yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0] });
         expect(
-          JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!).pages,
+          JSON.parse((yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!).pages,
         ).toEqual([[]]);
       }).pipe(Effect.provide(layer));
     },
   );
 
-  it.effect("rewrites a page's agent content and keeps the user's own", () => {
+  it.effect("rewrites an agent page in place", () => {
     const { layer } = setup();
-    const userInk = { t: "p", c: "#111827", w: 2, d: [1, 2, 0.5, 3, 4, 0.5] };
-    const userText = { k: "t", id: "mine", x: 9, y: 9, w: 200, text: "my note", z: 28, a: "m" };
-    const image = {
-      k: "i",
-      id: "photo",
-      x: 0,
-      y: 0,
-      w: 10,
-      h: 10,
-      src: "data:image/png;base64,AA",
-    };
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
-      const [first] = agentPages("Old");
-      const mixed = { ...first!, s: [...first!.s, userInk], i: [...first!.i, userText, image] };
-      yield* sheets.save({
+      yield* sheets.appendPages({
         threadId: WORKTREE_THREAD,
-        document: JSON.stringify({ v: 1, current: 1, paper: "grid", pages: [mixed, []] }),
-        baseRevision: 0,
+        pages: agentPages("Old", 2),
+        focus: false,
       });
       const [next] = agentPages("New");
       expect(
         yield* sheets.replacePage({ threadId: WORKTREE_THREAD, pageIndex: 0, page: next! }),
       ).toEqual({ revision: 2 });
-      const stored = JSON.parse((yield* sheets.get({ threadId: WORKTREE_THREAD })).document!);
+      const stored = JSON.parse(
+        (yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!,
+      );
       expect(stored.current).toBe(0);
-      expect(stored.pages).toHaveLength(2);
-      expect(stored.pages[0].n).toBe("New 1");
-      expect(stored.pages[0].s).toEqual([...next!.s, userInk]);
-      expect(stored.pages[0].i).toEqual([...next!.i, userText, image]);
+      expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["New 1", "Old 2"]);
       const error = yield* sheets
         .replacePage({ threadId: WORKTREE_THREAD, pageIndex: 2, page: next! })
         .pipe(Effect.flip);
@@ -432,10 +408,10 @@ describe("NoteSheets", () => {
       const sheets = yield* NoteSheets.NoteSheets;
       const commands = yield* RemoteUiCommands.RemoteUiCommands;
       const ipad = yield* Stream.toPull(yield* commands.subscribe({ clientId: "ipad" }));
-      yield* sheets.appendPages({
+      yield* sheets.save({
         threadId: WORKTREE_THREAD,
-        pages: agentPages("P", 3),
-        focus: true,
+        document: '{"v":1,"current":0,"pages":[[],[],[]]}',
+        baseRevision: 0,
       });
       expect(yield* sheets.showPage({ threadId: WORKTREE_THREAD, pageIndex: 2 })).toEqual({
         pageCount: 3,
@@ -483,10 +459,8 @@ describe("NoteSheets", () => {
           else announced.push({ command, revision });
         }
       }
-      expect(announced).toEqual([
-        { command: "sheet-saved", revision: 1 },
-        { command: "sheet-saved", revision: 2 },
-      ]);
+      // Agent pages are not the sheet, so they announce nothing.
+      expect(announced).toEqual([{ command: "sheet-saved", revision: 1 }]);
     }).pipe(Effect.scoped, Effect.provide(layer));
   });
 
@@ -505,10 +479,10 @@ describe("NoteSheets", () => {
         }),
         baseRevision: 0,
       });
-      yield* sheets.appendPages({
+      yield* sheets.save({
         threadId: PROJECT_THREAD,
-        pages: agentPages("Limits"),
-        focus: true,
+        document: JSON.stringify({ v: 1, current: 0, pages: agentPages("Limits") }),
+        baseRevision: 0,
       });
       expect(yield* sheets.search({ query: "rule chain" })).toEqual({
         hits: [{ threadId: WORKTREE_THREAD, pageIndex: 1, snippet: "the Chain rule" }],
@@ -529,29 +503,24 @@ describe("NoteSheets", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("refuses pages past the page cap without changing the sheet", () => {
+  it.effect("refuses agent pages past the page cap without changing them", () => {
     const { layer } = setup();
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
-      const full = JSON.stringify({
-        v: 1,
-        current: 0,
-        paper: "lined",
-        pages: Array.from({ length: 199 }, () => []),
+      yield* sheets.appendPages({
+        threadId: WORKTREE_THREAD,
+        pages: agentPages("P", 199),
+        focus: false,
       });
-      yield* sheets.save({ threadId: WORKTREE_THREAD, document: full, baseRevision: 0 });
       const error = yield* sheets
         .appendPages({ threadId: WORKTREE_THREAD, pages: agentPages("Q", 3), focus: true })
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "NoteSheetFullError", limit: "pages" });
-      expect(yield* sheets.get({ threadId: WORKTREE_THREAD })).toMatchObject({
-        document: full,
-        revision: 1,
-      });
+      expect((yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).revision).toBe(1);
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("refuses to change or summarize a document it does not understand", () => {
+  it.effect("refuses to summarize a document it does not understand, and leaves it alone", () => {
     const { layer } = setup();
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
@@ -562,10 +531,8 @@ describe("NoteSheets", () => {
       ].entries()) {
         const threadId = ThreadId.make(`malformed-${index}`);
         yield* sheets.save({ threadId, document, baseRevision: 0 });
-        const appendError = yield* sheets
-          .appendPages({ threadId, pages: agentPages("Q"), focus: true })
-          .pipe(Effect.flip);
-        expect(appendError._tag).toBe("NoteSheetMalformedError");
+        // Agent pages are a separate document, so an unreadable sheet does not block them.
+        yield* sheets.appendPages({ threadId, pages: agentPages("Q"), focus: true });
         const summaryError = yield* sheets.summarize({ threadId }).pipe(Effect.flip);
         expect(summaryError._tag).toBe("NoteSheetMalformedError");
         expect(yield* sheets.get({ threadId })).toMatchObject({ document, revision: 1 });

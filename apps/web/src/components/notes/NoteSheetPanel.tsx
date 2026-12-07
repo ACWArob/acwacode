@@ -187,6 +187,8 @@ import {
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
+import { NoteAgentPagesDialog } from "./NoteAgentPagesDialog";
+import { closeAgentPagesView, useAgentPagesView } from "./noteSheetAgentPages";
 import { NoteSheetHistoryDialog } from "./NoteSheetHistoryDialog";
 import { NoteSheetQuickStrip, NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
@@ -673,6 +675,8 @@ function contentRegion(page: DrawablePage): PageRegion {
 const pagePng = async (page: DrawablePage, paper: PaperStyle, region = contentRegion(page)) =>
   canvasBlob(await renderPage(page, paper, 1, region, EXPORT_LOOK), "image/png");
 
+const renderAgentPage = (page: NotePage, paper: PaperStyle) => pagePng(page, paper);
+
 export async function pageFile(sheet: NoteSheet, index: number): Promise<File> {
   const blob = await pagePng(sheet.pages[index]!, sheet.paper);
   return new File([blob], `notes-page-${index + 1}.png`, { type: "image/png" });
@@ -888,6 +892,7 @@ export function NoteSheetPanel(props: {
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const agentPagesAt = useAgentPagesView(threadKey);
   const fullScreen = useNoteSheetFullScreen();
   // Full screen: the Pencil tucks the toolbar into a slim strip of pen, eraser and pages.
   const [toolsTucked, setToolsTucked] = useState(false);
@@ -2438,6 +2443,20 @@ export function NoteSheetPanel(props: {
         open={historyOpen}
         onOpenChange={setHistoryOpen}
         onRestored={() => void sync.fresh(FRESH_PAGE_TIMEOUT_MS)}
+      />
+      <NoteAgentPagesDialog
+        threadRef={props.threadRef}
+        request={agentPagesAt}
+        onClose={() => closeAgentPagesView(threadKey)}
+        renderPage={renderAgentPage}
+        onAddToSheet={(page) => {
+          const next = appendPage(sheetRef.current, page);
+          if (next === sheetRef.current) {
+            toastManager.add({ type: "error", title: "The note sheet has no room for more pages" });
+            return;
+          }
+          commit(next, true);
+        }}
       />
       <NoteSheetToolbar
         threadKey={threadKey}

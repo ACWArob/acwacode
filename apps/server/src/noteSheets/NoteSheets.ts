@@ -94,6 +94,8 @@ const StoredNoteSheetJson = Schema.fromJsonString(StoredNoteSheet);
 const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
 const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
 
+type SheetKind = "user" | "agent";
+
 /** `<revision>-<pageCount>-<savedAtMillis>.json` in a sheet's history folder. */
 const HISTORY_FILE_NAME = /^(\d+)-(\d+)-(\d+)\.json$/;
 /** A save keeps the version it replaces when the newest kept one is older than this. */
@@ -173,10 +175,11 @@ export class NoteSheets extends Context.Service<
       | NoteSheetWorkspaceNotFoundError
       | NoteSheetStorageError
     >;
-    /**
-     * Appends pages after the last one and bumps the revision, so an open client's next save
-     * conflicts and reloads. `focus` makes the first new page current.
-     */
+    /** The thread's agent-made pages, kept apart from the user's handwritten sheet. */
+    readonly getAgentPages: (
+      input: NoteSheetGetInput,
+    ) => Effect.Effect<NoteSheetGetResult, NoteSheetStorageError>;
+    /** Appends pages to the agent pages; `focus` makes the first new page current. */
     readonly appendPages: (input: {
       readonly threadId: ThreadId;
       readonly pages: ReadonlyArray<NotePageJson>;
@@ -185,7 +188,7 @@ export class NoteSheets extends Context.Service<
       { readonly firstPageIndex: number; readonly pageCount: number; readonly revision: number },
       NoteSheetMalformedError | NoteSheetFullError | NoteSheetStorageError
     >;
-    /** Removes 0-based pages and bumps the revision, so an open client reloads. */
+    /** Removes 0-based agent pages. */
     readonly deletePages: (input: {
       readonly threadId: ThreadId;
       readonly pageIndexes: ReadonlyArray<number>;
@@ -198,10 +201,7 @@ export class NoteSheets extends Context.Service<
       },
       NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
     >;
-    /**
-     * Rewrites one page's agent content, keeping the user's, makes it current and bumps the
-     * revision, so an open client reloads.
-     */
+    /** Rewrites one agent page's content and makes it current. */
     readonly replacePage: (input: {
       readonly threadId: ThreadId;
       readonly pageIndex: number;
@@ -240,6 +240,16 @@ const make = Effect.gen(function* () {
   // Hex keeps any thread id a portable file name, even on case-insensitive disks.
   const sheetPath = (threadId: ThreadId) =>
     path.join(sheetsDir, `${Buffer.from(threadId, "utf8").toString("hex")}.json`);
+  // Agent-made pages live apart from the user's handwriting, so an agent never edits the sheet a
+  // device is writing on.
+  const agentPagesPath = (threadId: ThreadId) =>
+    path.join(
+      config.stateDir,
+      "note-sheet-agent-pages",
+      `${Buffer.from(threadId, "utf8").toString("hex")}.json`,
+    );
+  const docPath = (threadId: ThreadId, kind: SheetKind) =>
+    kind === "agent" ? agentPagesPath(threadId) : sheetPath(threadId);
 
   // A sibling folder, so the sheet listing never sees history files.
   const historyDir = (threadId: ThreadId) =>
@@ -313,8 +323,11 @@ const make = Effect.gen(function* () {
     Effect.catchCause((cause) => Effect.logWarning("note sheet history not kept", cause)),
   );
 
-  const readStored = Effect.fn("NoteSheets.readStored")(function* (threadId: ThreadId) {
-    const raw = yield* fileSystem.readFileString(sheetPath(threadId)).pipe(
+  const readStored = Effect.fn("NoteSheets.readStored")(function* (
+    threadId: ThreadId,
+    kind: SheetKind = "user",
+  ) {
+    const raw = yield* fileSystem.readFileString(docPath(threadId, kind)).pipe(
       Effect.asSome,
       Effect.catchTags({
         PlatformError: (cause) =>
@@ -338,18 +351,21 @@ const make = Effect.gen(function* () {
     revision: number,
     document: string,
     previous: Option.Option<typeof StoredNoteSheet.Type>,
-    forceKeep = false,
+    options: { readonly forceKeep?: boolean; readonly kind?: SheetKind } = {},
   ) {
-    yield* keepVersion(threadId, previous, document, forceKeep);
+    const kind = options.kind ?? "user";
+    if (kind === "user")
+      yield* keepVersion(threadId, previous, document, options.forceKeep ?? false);
     const next = { revision, updatedAt: DateTime.formatIso(yield* DateTime.now), document };
     const writeError = (cause: unknown) =>
       new NoteSheetStorageError({ threadId, operation: "write", cause });
     const contents = yield* encodeStoredNoteSheet(next).pipe(Effect.mapError(writeError));
-    yield* writeFileStringAtomically({ filePath: sheetPath(threadId), contents }).pipe(
+    yield* writeFileStringAtomically({ filePath: docPath(threadId, kind), contents }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.mapError(writeError),
     );
+    if (kind === "agent") return { revision: next.revision, updatedAt: next.updatedAt };
     yield* remoteUi.publish({
       threadId,
       command: "sheet-saved",
@@ -360,8 +376,8 @@ const make = Effect.gen(function* () {
     return { revision: next.revision, updatedAt: next.updatedAt };
   });
 
-  const get: NoteSheets["Service"]["get"] = Effect.fn("NoteSheets.get")(function* (input) {
-    const stored = yield* readStored(input.threadId);
+  const getKind = Effect.fnUntraced(function* (input: NoteSheetGetInput, kind: SheetKind) {
+    const stored = yield* readStored(input.threadId, kind);
     return Option.match(stored, {
       onNone: () => ({ document: null, revision: 0, updatedAt: null }),
       onSome: (sheet) =>
@@ -369,6 +385,16 @@ const make = Effect.gen(function* () {
           ? { ...sheet, document: null, unchanged: true as const }
           : sheet,
     });
+  });
+
+  const get: NoteSheets["Service"]["get"] = Effect.fn("NoteSheets.get")(function* (input) {
+    return yield* getKind(input, "user");
+  });
+
+  const getAgentPages: NoteSheets["Service"]["getAgentPages"] = Effect.fn(
+    "NoteSheets.getAgentPages",
+  )(function* (input) {
+    return yield* getKind(input, "agent");
   });
 
   /** Every saved sheet's thread and file time, newest first. */
@@ -488,7 +514,9 @@ const make = Effect.gen(function* () {
             onNone: () => 1,
             onSome: (current) => current.revision + 1,
           });
-          return yield* writeStored(input.threadId, revision, version.document, stored, true);
+          return yield* writeStored(input.threadId, revision, version.document, stored, {
+            forceKeep: true,
+          });
         }),
       );
     },
@@ -498,7 +526,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* writeLock.withPermits(1)(
         Effect.gen(function* () {
-          const stored = yield* readStored(input.threadId);
+          const stored = yield* readStored(input.threadId, "agent");
           const sheet = Option.match(stored, {
             onNone: emptyStoredSheet,
             onSome: (current) => parseStoredSheet(current.document),
@@ -517,7 +545,9 @@ const make = Effect.gen(function* () {
             onNone: () => 1,
             onSome: (current) => current.revision + 1,
           });
-          yield* writeStored(input.threadId, revision, outcome.document, stored);
+          yield* writeStored(input.threadId, revision, outcome.document, stored, {
+            kind: "agent",
+          });
           return {
             firstPageIndex: outcome.firstPageIndex,
             pageCount: input.pages.length,
@@ -532,7 +562,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* writeLock.withPermits(1)(
         Effect.gen(function* () {
-          const stored = yield* readStored(input.threadId);
+          const stored = yield* readStored(input.threadId, "agent");
           if (Option.isNone(stored)) {
             return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
           }
@@ -548,7 +578,9 @@ const make = Effect.gen(function* () {
             });
           }
           const revision = stored.value.revision + 1;
-          yield* writeStored(input.threadId, revision, outcome.document, stored);
+          yield* writeStored(input.threadId, revision, outcome.document, stored, {
+            kind: "agent",
+          });
           return {
             removed: outcome.removed,
             pageCount: outcome.pageCount,
@@ -564,7 +596,7 @@ const make = Effect.gen(function* () {
     function* (input) {
       return yield* writeLock.withPermits(1)(
         Effect.gen(function* () {
-          const stored = yield* readStored(input.threadId);
+          const stored = yield* readStored(input.threadId, "agent");
           if (Option.isNone(stored)) {
             return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
           }
@@ -583,7 +615,9 @@ const make = Effect.gen(function* () {
             return yield* new NoteSheetFullError({ threadId: input.threadId, limit: "size" });
           }
           const revision = stored.value.revision + 1;
-          yield* writeStored(input.threadId, revision, outcome.document, stored);
+          yield* writeStored(input.threadId, revision, outcome.document, stored, {
+            kind: "agent",
+          });
           return { revision };
         }),
       );
@@ -685,6 +719,7 @@ const make = Effect.gen(function* () {
     save,
     listHistory,
     restore,
+    getAgentPages,
     savePdf,
     appendPages,
     deletePages,
