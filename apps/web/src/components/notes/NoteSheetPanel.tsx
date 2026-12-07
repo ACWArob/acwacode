@@ -186,7 +186,7 @@ import {
   setNotePdfContext,
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
-import { liveSnapshotDevice } from "./liveSnapshot.logic";
+import { liveSnapshotDevice, sendsLiveSnapshot } from "./liveSnapshot.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
 import { NoteAgentPagesDialog } from "./NoteAgentPagesDialog";
 import { closeAgentPagesView, useAgentPagesView } from "./noteSheetAgentPages";
@@ -201,6 +201,7 @@ import {
 const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
 const LIVE_SNAPSHOT_IDLE_MS = 1_000;
+const touchDevice = () => navigator.maxTouchPoints > 1;
 /** How long Check or Refresh waits for the server's newest page before using the one shown. */
 const FRESH_PAGE_TIMEOUT_MS = 4_000;
 /** The Sync button waits this long for the save and the load before saying the server is slow. */
@@ -1245,6 +1246,14 @@ export function NoteSheetPanel(props: {
     }, LIVE_SNAPSHOT_IDLE_MS);
   };
 
+  const sendOpeningSnapshot = useEffectEvent(() => {
+    if (sendsLiveSnapshot({ touch: touchDevice(), wroteHere: false, change: "open" })) {
+      scheduleLiveSnapshot();
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the page a pen device opens on, so Check works before any new ink
+  useEffect(() => sendOpeningSnapshot(), []);
+
   const commit = (next: NoteSheet, redraw: boolean, deferSave = false, remote = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
@@ -1259,7 +1268,11 @@ export function NoteSheetPanel(props: {
     if (!remote) {
       const contentEdit = next.pages !== previous.pages || next.paper !== previous.paper;
       if (contentEdit) wroteHereRef.current = true;
-      if (wroteHereRef.current && (contentEdit || next.current !== previous.current)) {
+      const change = contentEdit ? "ink" : next.current !== previous.current ? "turn" : null;
+      if (
+        change &&
+        sendsLiveSnapshot({ touch: touchDevice(), wroteHere: wroteHereRef.current, change })
+      ) {
         scheduleLiveSnapshot();
       }
     }

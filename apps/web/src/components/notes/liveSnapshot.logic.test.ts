@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   chooseLiveSnapshot,
+  sendsLiveSnapshot,
   liveSnapshotCaption,
   liveSnapshotFileName,
   LIVE_SNAPSHOT_MAX_AGE_MS,
@@ -39,5 +40,38 @@ describe("liveSnapshotCaption", () => {
     expect(liveSnapshotCaption(liveSnapshotFileName({ ...snapshot, ageMs: 125_000 }))).toBe(
       "iPad page 4 · 2m ago",
     );
+  });
+});
+
+describe("sendsLiveSnapshot", () => {
+  it.each([
+    [
+      "a touch device sends the page it opens on",
+      { touch: true, wroteHere: false, change: "open" },
+      true,
+    ],
+    [
+      "a touch device sends a page turn before any ink",
+      { touch: true, wroteHere: false, change: "turn" },
+      true,
+    ],
+    [
+      "a viewing desktop never sends a page turn",
+      { touch: false, wroteHere: false, change: "turn" },
+      false,
+    ],
+    [
+      "a viewing desktop never sends on open",
+      { touch: false, wroteHere: false, change: "open" },
+      false,
+    ],
+    [
+      "a desktop that wrote sends its page turns",
+      { touch: false, wroteHere: true, change: "turn" },
+      true,
+    ],
+    ["any device sends its own ink", { touch: false, wroteHere: true, change: "ink" }, true],
+  ] as const)("%s", (_name, input, expected) => {
+    expect(sendsLiveSnapshot(input)).toBe(expected);
   });
 });
