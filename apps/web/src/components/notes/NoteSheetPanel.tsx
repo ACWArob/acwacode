@@ -201,7 +201,7 @@ import {
 const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
 const LIVE_SNAPSHOT_IDLE_MS = 1_000;
-const touchDevice = () => navigator.maxTouchPoints > 1;
+const touchDevice = () => navigator.maxTouchPoints > 0;
 /** How long Check or Refresh waits for the server's newest page before using the one shown. */
 const FRESH_PAGE_TIMEOUT_MS = 4_000;
 /** The Sync button waits this long for the save and the load before saying the server is slow. */
