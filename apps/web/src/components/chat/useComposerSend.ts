@@ -88,6 +88,7 @@ import type { NoteSheet } from "../notes/NoteSheet.logic";
 import {
   asksToCheckWork,
   chooseLiveSnapshot,
+  isSheetWriterDevice,
   liveSnapshotFileName,
   withNoteCopy,
 } from "../notes/liveSnapshot.logic";
@@ -1070,9 +1071,25 @@ export function useComposerSend(input: ComposerSendInput) {
       }
       sendInFlightRef.current = false;
     }
+    // Adam's rule: Check my work sends only the iPad's live page, never a copy saved earlier.
+    // On the iPad itself the page it renders here is that live page.
+    const checkWithoutLivePage =
+      fetchesNotePage &&
+      !isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints) &&
+      liveNotePage === null &&
+      asksToCheckWork(typedMessageText) &&
+      readNoteSheetAutoSend(notePageThreadKey) &&
+      !composerAttachmentsSnapshot.some((attachment) => attachment.name.startsWith("notes-page-"));
+    if (checkWithoutLivePage) {
+      toastManager.add({
+        type: "warning",
+        title: "No live page from the iPad",
+        description: "Open the sheet on the iPad, then send again to attach the page it shows.",
+      });
+    }
     const pendingNotePage = liveNotePage
       ? Promise.resolve(liveNotePage)
-      : mayCarryNotePage
+      : mayCarryNotePage && !checkWithoutLivePage
         ? noteSheetPageForSend(
             notePageThreadKey,
             composerAttachmentsSnapshot.map((attachment) => attachment.name),

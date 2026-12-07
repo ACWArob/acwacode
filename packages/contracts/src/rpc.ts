@@ -377,6 +377,7 @@ import {
   NoteSheetKeepCopyResult,
   NoteSheetRestoreCopyInput,
   NoteSheetCopyNotFoundError,
+  NoteSheetReadOnlyDeviceError,
   NoteSheetPutLiveSnapshotInput,
   NoteSheetGetLiveSnapshotInput,
   NoteSheetGetLiveSnapshotResult,
@@ -1152,6 +1153,7 @@ const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
   payload: NoteSheetSaveInput,
   success: NoteSheetSaveResult,
   error: Schema.Union([
+    NoteSheetReadOnlyDeviceError,
     NoteSheetConflictError,
     NoteSheetTooLargeError,
     NoteSheetStorageError,
@@ -1186,6 +1188,7 @@ const WsNoteSheetsRestoreRpc = Rpc.make(WS_METHODS.noteSheetsRestore, {
   payload: NoteSheetRestoreInput,
   success: NoteSheetSaveResult,
   error: Schema.Union([
+    NoteSheetReadOnlyDeviceError,
     NoteSheetVersionNotFoundError,
     NoteSheetStorageError,
     EnvironmentAuthorizationError,
@@ -1202,6 +1205,7 @@ const WsNoteSheetsRestoreCopyRpc = Rpc.make(WS_METHODS.noteSheetsRestoreCopy, {
   payload: NoteSheetRestoreCopyInput,
   success: NoteSheetSaveResult,
   error: Schema.Union([
+    NoteSheetReadOnlyDeviceError,
     NoteSheetCopyNotFoundError,
     NoteSheetStorageError,
     EnvironmentAuthorizationError,

@@ -19,6 +19,7 @@ import {
 } from "@t3tools/shared/remote";
 
 import { PrimaryEnvironmentHttpClient } from "./httpClient";
+import { currentClientMetadata } from "../../connection/platform";
 import { runPrimaryHttp } from "../../lib/runtime";
 
 const PrimaryEnvironmentRequestOperation = Schema.Literals([
@@ -220,7 +221,12 @@ async function exchangeBootstrapCredential(credential: string): Promise<AuthBrow
     try {
       return await runPrimaryHttp(
         PrimaryEnvironmentHttpClient.pipe(
-          Effect.flatMap((client) => client.auth.browserSession({ payload: { credential } })),
+          Effect.flatMap((client) => {
+            const deviceType = currentClientMetadata().deviceType;
+            return client.auth.browserSession({
+              payload: { credential, ...(deviceType ? { client_device_type: deviceType } : {}) },
+            });
+          }),
         ),
       );
     } catch (error) {

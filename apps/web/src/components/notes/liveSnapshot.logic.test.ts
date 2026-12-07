@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   chooseLiveSnapshot,
-  sendsLiveSnapshot,
+  isSheetWriterDevice,
   liveSnapshotCaption,
   liveSnapshotFileName,
   LIVE_SNAPSHOT_MAX_AGE_MS,
@@ -56,35 +56,15 @@ describe("liveSnapshotCaption", () => {
   });
 });
 
-describe("sendsLiveSnapshot", () => {
+describe("isSheetWriterDevice", () => {
+  const MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15";
   it.each([
-    [
-      "a touch device sends the page it opens on",
-      { touch: true, wroteHere: false, change: "open" },
-      true,
-    ],
-    [
-      "a touch device sends a page turn before any ink",
-      { touch: true, wroteHere: false, change: "turn" },
-      true,
-    ],
-    [
-      "a viewing desktop never sends a page turn",
-      { touch: false, wroteHere: false, change: "turn" },
-      false,
-    ],
-    [
-      "a viewing desktop never sends on open",
-      { touch: false, wroteHere: false, change: "open" },
-      false,
-    ],
-    [
-      "a desktop that wrote sends its page turns",
-      { touch: false, wroteHere: true, change: "turn" },
-      true,
-    ],
-    ["any device sends its own ink", { touch: false, wroteHere: true, change: "ink" }, true],
-  ] as const)("%s", (_name, input, expected) => {
-    expect(sendsLiveSnapshot(input)).toBe(expected);
+    ["an iPad, which reports a Mac user agent with touch", MAC, 5, true],
+    ["an older iPad user agent", "Mozilla/5.0 (iPad; CPU OS 12_2 like Mac OS X)", 5, true],
+    ["the Mac", MAC, 0, false],
+    ["an iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X)", 5, false],
+    ["an Android phone", "Mozilla/5.0 (Linux; Android 10; K) Mobile Safari/537.36", 5, false],
+  ] as const)("%s", (_name, userAgent, touchPoints, expected) => {
+    expect(isSheetWriterDevice(userAgent, touchPoints)).toBe(expected);
   });
 });

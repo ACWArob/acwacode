@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { isSheetWriterDevice } from "./liveSnapshot.logic";
 import { noteSheetRestoreCopy } from "../../state/noteSheets";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
@@ -16,7 +17,10 @@ export function NoteCopyRestoreButton(props: {
   const { environmentId, threadId } = props.threadRef;
   const canRestore = useAtomValue(noteSheetRestoreCopy.permissionAtom(environmentId));
   const [restoring, setRestoring] = useState(false);
-  if (!canRestore) return null;
+  // Only the iPad changes the sheet, so only it restores.
+  if (!canRestore || !isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints)) {
+    return null;
+  }
   const restore = async () => {
     setRestoring(true);
     const result = await runAtomCommand(appAtomRegistry, noteSheetRestoreCopy, {

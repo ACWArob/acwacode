@@ -14,6 +14,7 @@ import {
   type NoteSheetRestoreInput,
   NoteSheetVersionNotFoundError,
   NoteSheetCopyNotFoundError,
+  NoteSheetReadOnlyDeviceError,
   type NoteSheetKeepCopyInput,
   type NoteSheetKeepCopyResult,
   type NoteSheetRestoreCopyInput,
@@ -59,7 +60,6 @@ import * as WorkspaceFileSystem from "../workspace/WorkspaceFileSystem.ts";
 import * as RemoteUiCommands from "./RemoteUiCommands.ts";
 import {
   appendToSheet,
-  deletePagesFromSheet,
   emptyStoredSheet,
   type NoteSheetSummary,
   keepUnerasedInk,
@@ -109,6 +109,15 @@ const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
 const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
 
 type SheetKind = "user" | "agent";
+
+/** The session asking to change a sheet, with the device type it recorded when it paired. */
+export interface NoteSheetWriter {
+  readonly sessionId: string;
+  readonly deviceType: string;
+}
+
+/** Adam's rule: the iPad is the only writer, so only a tablet session may change a sheet. */
+const WRITER_DEVICE_TYPE = "tablet";
 
 /** `<revision>-<pageCount>-<savedAtMillis>.json` in a sheet's history folder. */
 const HISTORY_FILE_NAME = /^(\d+)-(\d+)-(\d+)\.json$/;
@@ -176,13 +185,21 @@ export class NoteSheets extends Context.Service<
     /** Saves a kept earlier version as the newest revision, keeping the one it replaces. */
     readonly restore: (
       input: NoteSheetRestoreInput,
-    ) => Effect.Effect<NoteSheetSaveResult, NoteSheetVersionNotFoundError | NoteSheetStorageError>;
+      writer: NoteSheetWriter,
+    ) => Effect.Effect<
+      NoteSheetSaveResult,
+      NoteSheetReadOnlyDeviceError | NoteSheetVersionNotFoundError | NoteSheetStorageError
+    >;
     /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
     readonly save: (
       input: NoteSheetSaveInput,
+      writer: NoteSheetWriter,
     ) => Effect.Effect<
       NoteSheetSaveResult,
-      NoteSheetConflictError | NoteSheetTooLargeError | NoteSheetStorageError
+      | NoteSheetReadOnlyDeviceError
+      | NoteSheetConflictError
+      | NoteSheetTooLargeError
+      | NoteSheetStorageError
     >;
     /** Writes `notes/<name>.pdf` in the thread's worktree, or its project folder. */
     readonly savePdf: (
@@ -207,19 +224,6 @@ export class NoteSheets extends Context.Service<
     }) => Effect.Effect<
       { readonly firstPageIndex: number; readonly pageCount: number; readonly revision: number },
       NoteSheetMalformedError | NoteSheetFullError | NoteSheetStorageError
-    >;
-    /** Removes 0-based agent pages. */
-    readonly deletePages: (input: {
-      readonly threadId: ThreadId;
-      readonly pageIndexes: ReadonlyArray<number>;
-    }) => Effect.Effect<
-      {
-        readonly removed: number;
-        readonly pageCount: number;
-        readonly currentPage: number;
-        readonly revision: number;
-      },
-      NoteSheetMalformedError | NoteSheetPageRangeError | NoteSheetStorageError
     >;
     /** Rewrites one agent page's content and makes it current. */
     readonly replacePage: (input: {
@@ -250,9 +254,16 @@ export class NoteSheets extends Context.Service<
     /** Merges a kept copy's ink back into the sheet; never drops current ink. */
     readonly restoreCopy: (
       input: NoteSheetRestoreCopyInput,
-    ) => Effect.Effect<NoteSheetSaveResult, NoteSheetCopyNotFoundError | NoteSheetStorageError>;
-    /** Also keeps a copy when the writing device turns to another page. */
-    readonly putLiveSnapshot: (input: NoteSheetPutLiveSnapshotInput) => Effect.Effect<void>;
+      writer: NoteSheetWriter,
+    ) => Effect.Effect<
+      NoteSheetSaveResult,
+      NoteSheetReadOnlyDeviceError | NoteSheetCopyNotFoundError | NoteSheetStorageError
+    >;
+    /** Also keeps a copy when the writing device turns to another page; other devices are ignored. */
+    readonly putLiveSnapshot: (
+      input: NoteSheetPutLiveSnapshotInput,
+      writer: NoteSheetWriter,
+    ) => Effect.Effect<void>;
     readonly getLiveSnapshot: (
       input: NoteSheetGetLiveSnapshotInput,
     ) => Effect.Effect<NoteSheetGetLiveSnapshotResult>;
@@ -473,60 +484,82 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(function* (input) {
-    const byteLength = Buffer.byteLength(input.document, "utf8");
-    if (byteLength > NOTE_SHEET_DOCUMENT_MAX_BYTES) {
-      return yield* new NoteSheetTooLargeError({
-        byteLength,
-        limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
-      });
-    }
-    return yield* writeLock.withPermits(1)(
-      Effect.gen(function* () {
-        const stored = yield* readStored(input.threadId);
-        const currentRevision = Option.match(stored, {
-          onNone: () => 0,
-          onSome: (sheet) => sheet.revision,
-        });
-        if (input.baseRevision !== currentRevision) {
-          return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
-        }
-        // A client that names its erasures never drops other stored ink, even from a stale copy.
-        const current =
-          input.erased && Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
-        const next = current ? parseStoredSheet(input.document) : null;
-        const guarded =
-          current && next && input.erased
-            ? keepUnerasedInk(current, next, new Set(input.erased))
-            : null;
-        // Only refuse when keeping the ink grows the sheet past its cap; a stale copy never does.
-        if (
-          guarded &&
-          guarded.document.length > NOTE_SHEET_MAX_STORED_CHARS &&
-          Option.isSome(stored) &&
-          guarded.document.length > stored.value.document.length
-        ) {
-          return yield* new NoteSheetTooLargeError({
-            byteLength: Buffer.byteLength(guarded.document, "utf8"),
-            limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
-          });
-        }
-        if (guarded) {
-          yield* Effect.logWarning("note sheet save left out unerased ink; kept it", {
-            threadId: input.threadId,
-            kept: guarded.kept,
-          });
-        }
-        const saved = yield* writeStored(
-          input.threadId,
-          currentRevision + 1,
-          guarded?.document ?? input.document,
-          stored,
-        );
-        return guarded ? { ...saved, keptEntries: guarded.kept } : saved;
-      }),
-    );
+  const requireWriter = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    writer: NoteSheetWriter,
+    operation: string,
+  ) {
+    yield* Effect.annotateCurrentSpan({
+      "noteSheet.writer.session": writer.sessionId,
+      "noteSheet.writer.device": writer.deviceType,
+    });
+    if (writer.deviceType === WRITER_DEVICE_TYPE) return;
+    yield* Effect.logWarning("note sheet write refused from a non-writer device", {
+      threadId,
+      operation,
+      sessionId: writer.sessionId,
+      deviceType: writer.deviceType,
+    });
+    return yield* new NoteSheetReadOnlyDeviceError({ threadId, deviceType: writer.deviceType });
   });
+
+  const save: NoteSheets["Service"]["save"] = Effect.fn("NoteSheets.save")(
+    function* (input, writer) {
+      yield* requireWriter(input.threadId, writer, "save");
+      const byteLength = Buffer.byteLength(input.document, "utf8");
+      if (byteLength > NOTE_SHEET_DOCUMENT_MAX_BYTES) {
+        return yield* new NoteSheetTooLargeError({
+          byteLength,
+          limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
+        });
+      }
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const stored = yield* readStored(input.threadId);
+          const currentRevision = Option.match(stored, {
+            onNone: () => 0,
+            onSome: (sheet) => sheet.revision,
+          });
+          if (input.baseRevision !== currentRevision) {
+            return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
+          }
+          // A client that names its erasures never drops other stored ink, even from a stale copy.
+          const current =
+            input.erased && Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+          const next = current ? parseStoredSheet(input.document) : null;
+          const guarded =
+            current && next && input.erased
+              ? keepUnerasedInk(current, next, new Set(input.erased))
+              : null;
+          // Only refuse when keeping the ink grows the sheet past its cap; a stale copy never does.
+          if (
+            guarded &&
+            guarded.document.length > NOTE_SHEET_MAX_STORED_CHARS &&
+            Option.isSome(stored) &&
+            guarded.document.length > stored.value.document.length
+          ) {
+            return yield* new NoteSheetTooLargeError({
+              byteLength: Buffer.byteLength(guarded.document, "utf8"),
+              limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
+            });
+          }
+          if (guarded) {
+            yield* Effect.logWarning("note sheet save left out unerased ink; kept it", {
+              threadId: input.threadId,
+              kept: guarded.kept,
+            });
+          }
+          const saved = yield* writeStored(
+            input.threadId,
+            currentRevision + 1,
+            guarded?.document ?? input.document,
+            stored,
+          );
+          return guarded ? { ...saved, keptEntries: guarded.kept } : saved;
+        }),
+      );
+    },
+  );
 
   const listHistory: NoteSheets["Service"]["listHistory"] = Effect.fn("NoteSheets.listHistory")(
     function* (input) {
@@ -555,7 +588,8 @@ const make = Effect.gen(function* () {
   });
 
   const restore: NoteSheets["Service"]["restore"] = Effect.fn("NoteSheets.restore")(
-    function* (input) {
+    function* (input, writer) {
+      yield* requireWriter(input.threadId, writer, "restore");
       return yield* writeLock.withPermits(1)(
         Effect.gen(function* () {
           const entry = (yield* listKept(input.threadId)).find(
@@ -607,40 +641,6 @@ const make = Effect.gen(function* () {
           return {
             firstPageIndex: outcome.firstPageIndex,
             pageCount: input.pages.length,
-            revision,
-          };
-        }),
-      );
-    },
-  );
-
-  const deletePages: NoteSheets["Service"]["deletePages"] = Effect.fn("NoteSheets.deletePages")(
-    function* (input) {
-      return yield* writeLock.withPermits(1)(
-        Effect.gen(function* () {
-          const stored = yield* readStored(input.threadId, "agent");
-          if (Option.isNone(stored)) {
-            return yield* new NoteSheetPageRangeError({ threadId: input.threadId, pageCount: 0 });
-          }
-          const sheet = parseStoredSheet(stored.value.document);
-          if (sheet === null) {
-            return yield* new NoteSheetMalformedError({ threadId: input.threadId });
-          }
-          const outcome = deletePagesFromSheet(sheet, input.pageIndexes);
-          if (outcome._tag === "OutOfRange") {
-            return yield* new NoteSheetPageRangeError({
-              threadId: input.threadId,
-              pageCount: outcome.pageCount,
-            });
-          }
-          const revision = stored.value.revision + 1;
-          yield* writeStored(input.threadId, revision, outcome.document, stored, {
-            kind: "agent",
-          });
-          return {
-            removed: outcome.removed,
-            pageCount: outcome.pageCount,
-            currentPage: outcome.current,
             revision,
           };
         }),
@@ -834,7 +834,8 @@ const make = Effect.gen(function* () {
   );
 
   const restoreCopy: NoteSheets["Service"]["restoreCopy"] = Effect.fn("NoteSheets.restoreCopy")(
-    function* (input) {
+    function* (input, writer) {
+      yield* requireWriter(input.threadId, writer, "restoreCopy");
       return yield* writeLock.withPermits(1)(
         Effect.gen(function* () {
           const raw = yield* fileSystem
@@ -867,7 +868,13 @@ const make = Effect.gen(function* () {
 
   const putLiveSnapshot: NoteSheets["Service"]["putLiveSnapshot"] = Effect.fn(
     "NoteSheets.putLiveSnapshot",
-  )(function* (input) {
+  )(function* (input, writer) {
+    // Check my work takes only the writing device's page.
+    const refused = yield* requireWriter(input.threadId, writer, "putLiveSnapshot").pipe(
+      Effect.as(false),
+      Effect.catchTags({ NoteSheetReadOnlyDeviceError: () => Effect.succeed(true) }),
+    );
+    if (refused) return;
     const at = yield* Clock.currentTimeMillis;
     const previous = liveSnapshots.get(input.threadId);
     if (previous && previous.pageIndex !== input.pageIndex) {
@@ -908,7 +915,6 @@ const make = Effect.gen(function* () {
     getAgentPages,
     savePdf,
     appendPages,
-    deletePages,
     replacePage,
     showPage,
     summarize,

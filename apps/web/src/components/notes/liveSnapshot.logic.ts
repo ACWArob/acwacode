@@ -71,13 +71,11 @@ export function liveSnapshotDevice(userAgent: string, maxTouchPoints: number): s
 }
 
 /**
- * Whether this device sends the page it shows. A pen/touch device is the writer from the moment a
- * sheet opens; a desktop sends only after it wrote, so a viewing Mac never replaces the iPad's page.
+ * Adam's rule: the iPad (a tablet) is the only device that writes a note sheet or sends its live
+ * page. Every other device, the Mac included, only reads it. The server enforces the same rule.
  */
-export function sendsLiveSnapshot(input: {
-  readonly touch: boolean;
-  readonly wroteHere: boolean;
-  readonly change: "open" | "turn" | "ink";
-}): boolean {
-  return input.change === "ink" || input.touch || input.wroteHere;
+export function isSheetWriterDevice(userAgent: string, maxTouchPoints: number): boolean {
+  const device = liveSnapshotDevice(userAgent, maxTouchPoints);
+  // Android phones say "Mobile"; the server records them as phones, not tablets.
+  return device === "iPad" || (device === "Tablet" && !/Mobile/.test(userAgent));
 }

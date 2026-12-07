@@ -468,16 +468,17 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   type: write on the iPad, ask on the Mac. Name a page ("check my work on page 3") to send that page
   instead. Models that can't read images get a note that the page is attached. An open sheet picks up ink from your other device within a
   few seconds, and **Check** fetches the newest page before it sends. If a page still looks behind,
-  tap the sync button beside **Synced**: it saves this device's ink first, then loads the other
-  device's. The device you write on owns the sheet. A device you only read on, such as the Mac
-  beside your iPad, never saves over it; turning pages there changes nothing until you write on
-  it. If a save can't reach the server, the sheet says **Not saved**, keeps the ink on that device
-  and keeps retrying until it goes through. Ink written on the same page on two devices at once
-  lands on that page on both. The server keeps every earlier version of each sheet for 48 hours
+  tap the sync button beside **Synced**: it saves the iPad's ink first, then loads the newest copy.
+  The iPad is the only device that changes a sheet. Everywhere else, the Mac included, the sheet
+  is read-only: you can turn pages, but writing, erasing, deleting or restoring happens on the
+  iPad, and the server refuses changes from any other device. **Check my work** attaches the
+  page the iPad is showing; if the iPad hasn't sent one in the last 10 minutes, open the sheet
+  there and send again. If a save can't reach the server, the sheet says **Not saved**, keeps the
+  ink on the iPad and keeps retrying until it goes through. The server keeps every earlier version of each sheet for 48 hours
   (then the newest 50). To go back, open the page menu and choose **Restore earlier version**.
   Restoring adds that version's writing back and never removes anything written since.
-- Every "check my work" and every page turn on the writing device also keeps a full copy of the
-  sheet that is never overwritten, for 7 days. The page sent with "check my work" shows
+- Every "check my work" and every page turn on the iPad also keeps a full copy of the sheet that
+  is never overwritten, for 7 days. On the iPad, the page sent with "check my work" shows
   **Restore this copy** in the chat.
 - The search button in the toolbar finds typed text, agent text, and page titles across your note
   sheets on this server, and opens the page you pick. Handwriting is not searched.

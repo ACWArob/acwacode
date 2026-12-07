@@ -2430,7 +2430,6 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__send_to_user",
   "mcp__t3-code__note_sheet_add_page",
   "mcp__t3-code__note_sheet_read",
-  "mcp__t3-code__note_sheet_delete_pages",
   "mcp__t3-code__note_sheet_go_to_page",
   "mcp__t3-code__note_sheet_replace_page",
   "mcp__t3-code__note_sheet_make_cheatsheet",

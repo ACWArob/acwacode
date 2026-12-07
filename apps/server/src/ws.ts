@@ -1610,6 +1610,16 @@ export const layerWsRpc = (
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
       const triage = yield* TriageService.TriageService;
       const noteSheets = yield* NoteSheets.NoteSheets;
+      // Device type as the session recorded it when it paired; a failed lookup can't write.
+      const noteSheetWriter = sessions.listActive().pipe(
+        Effect.map((active) => ({
+          sessionId: currentSessionId,
+          deviceType:
+            active.find((session) => session.sessionId === currentSessionId)?.client.deviceType ??
+            "unknown",
+        })),
+        Effect.orElseSucceed(() => ({ sessionId: currentSessionId, deviceType: "unknown" })),
+      );
       const agentBrowser = yield* AgentBrowser.AgentBrowser;
       const agentBrowserHosts = yield* AgentBrowserBroker.AgentBrowserBroker;
       const remoteUiCommands = yield* RemoteUiCommands.RemoteUiCommands;
@@ -2801,14 +2811,18 @@ export const layerWsRpc = (
         [WS_METHODS.noteSheetsGet]: (input) => noteSheets.get(input),
         [WS_METHODS.noteSheetsListRecent]: (_input) => noteSheets.listRecent(),
         [WS_METHODS.noteSheetsSearch]: (input) => noteSheets.search(input),
-        [WS_METHODS.noteSheetsSave]: (input) => noteSheets.save(input),
+        [WS_METHODS.noteSheetsSave]: (input) =>
+          Effect.flatMap(noteSheetWriter, (writer) => noteSheets.save(input, writer)),
         [WS_METHODS.noteSheetsSavePdf]: (input) => noteSheets.savePdf(input),
         [WS_METHODS.noteSheetsListHistory]: (input) => noteSheets.listHistory(input),
-        [WS_METHODS.noteSheetsRestore]: (input) => noteSheets.restore(input),
+        [WS_METHODS.noteSheetsRestore]: (input) =>
+          Effect.flatMap(noteSheetWriter, (writer) => noteSheets.restore(input, writer)),
         [WS_METHODS.noteSheetsKeepCopy]: (input) => noteSheets.keepCopy(input),
-        [WS_METHODS.noteSheetsRestoreCopy]: (input) => noteSheets.restoreCopy(input),
+        [WS_METHODS.noteSheetsRestoreCopy]: (input) =>
+          Effect.flatMap(noteSheetWriter, (writer) => noteSheets.restoreCopy(input, writer)),
         [WS_METHODS.noteSheetsGetAgentPages]: (input) => noteSheets.getAgentPages(input),
-        [WS_METHODS.noteSheetsPutLiveSnapshot]: (input) => noteSheets.putLiveSnapshot(input),
+        [WS_METHODS.noteSheetsPutLiveSnapshot]: (input) =>
+          Effect.flatMap(noteSheetWriter, (writer) => noteSheets.putLiveSnapshot(input, writer)),
         [WS_METHODS.noteSheetsGetLiveSnapshot]: (input) => noteSheets.getLiveSnapshot(input),
         [WS_METHODS.uiSendCommand]: (input) => remoteUiCommands.publish(input),
         [WS_METHODS.uiSubscribeCommands]: (input) =>

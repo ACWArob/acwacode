@@ -68,35 +68,6 @@ const handlers = {
       };
     }),
   ),
-  note_sheet_delete_pages: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const { thread } = yield* McpInvocationContext.requireThreadScope(
-        scope,
-        "note_sheet_delete_pages",
-      );
-      const noteSheets = yield* NoteSheets.NoteSheets;
-      const deleted = yield* noteSheets
-        .deletePages({ threadId: thread.threadId, pageIndexes: input.pageIndexes })
-        .pipe(
-          Effect.catchTags({
-            NoteSheetPageRangeError: failure("invalid_request"),
-            NoteSheetMalformedError: failure("orchestration_error"),
-            NoteSheetStorageError: failure("orchestration_error"),
-          }),
-        );
-      return {
-        noteSheetPages: {
-          threadId: thread.threadId,
-          firstPageIndex: deleted.currentPage,
-          pageCount: 1,
-          revision: deleted.revision,
-        },
-        removed: deleted.removed,
-        message: `Deleted ${deleted.removed} agent page${deleted.removed === 1 ? "" : "s"}; ${deleted.pageCount} left.`,
-      };
-    }),
-  ),
   note_sheet_go_to_page: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

@@ -111,6 +111,16 @@ export const NoteSheetRestoreInput = Schema.Struct({
 });
 export type NoteSheetRestoreInput = typeof NoteSheetRestoreInput.Type;
 
+/** Only the writing device (a tablet, the iPad) changes a note sheet; every other client reads it. */
+export class NoteSheetReadOnlyDeviceError extends Schema.TaggedError<NoteSheetReadOnlyDeviceError>()(
+  "NoteSheetReadOnlyDeviceError",
+  { threadId: ThreadId, deviceType: Schema.String },
+) {
+  override get message(): string {
+    return "Only the iPad writes this note sheet; this device can only read it.";
+  }
+}
+
 export class NoteSheetVersionNotFoundError extends Schema.TaggedError<NoteSheetVersionNotFoundError>()(
   "NoteSheetVersionNotFoundError",
   { threadId: ThreadId, revision: NonNegativeInt },

@@ -187,7 +187,7 @@ import {
   setNotePdfContext,
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
-import { liveSnapshotDevice, sendsLiveSnapshot } from "./liveSnapshot.logic";
+import { isSheetWriterDevice, liveSnapshotDevice } from "./liveSnapshot.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
 import { NoteAgentPagesDialog } from "./NoteAgentPagesDialog";
 import { closeAgentPagesView, useAgentPagesView } from "./noteSheetAgentPages";
@@ -202,7 +202,8 @@ import {
 const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
 const LIVE_SNAPSHOT_IDLE_MS = 1_000;
-const touchDevice = () => navigator.maxTouchPoints > 0;
+/** Only the iPad writes the sheet; on any other device it is read-only. */
+const sheetWriterDevice = () => isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints);
 /** How long Check or Refresh waits for the server's newest page before using the one shown. */
 const FRESH_PAGE_TIMEOUT_MS = 4_000;
 /** The Sync button waits this long for the save and the load before saying the server is slow. */
@@ -927,7 +928,7 @@ export function NoteSheetPanel(props: {
   // Ink this device erased, by hash, until the sync engine takes it with the next document.
   const erasedRef = useRef<string[]>([]);
   const liveSnapshotTimerRef = useRef<number | null>(null);
-  const wroteHereRef = useRef(false);
+  const readOnlyToldRef = useRef(false);
   const syncNoteTimerRef = useRef<number | null>(null);
   const writtenRef = useRef(serialized);
   const holdTimerRef = useRef<number | null>(null);
@@ -1250,7 +1251,7 @@ export function NoteSheetPanel(props: {
   };
 
   const sendOpeningSnapshot = useEffectEvent(() => {
-    if (sendsLiveSnapshot({ touch: touchDevice(), wroteHere: false, change: "open" })) {
+    if (sheetWriterDevice()) {
       scheduleLiveSnapshot();
     }
   });
@@ -1260,8 +1261,22 @@ export function NoteSheetPanel(props: {
   const commit = (next: NoteSheet, redraw: boolean, deferSave = false, remote = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
-    // Page turns and dark paper are views; only content edits make this device the writer.
-    if (!remote && (next.pages !== previous.pages || next.paper !== previous.paper)) {
+    const contentEdit = next.pages !== previous.pages || next.paper !== previous.paper;
+    // Adam's rule: only the iPad changes the sheet. Here it only reads: page turns and views.
+    if (!remote && contentEdit && !sheetWriterDevice()) {
+      clearLive();
+      redrawInk();
+      if (!readOnlyToldRef.current) {
+        readOnlyToldRef.current = true;
+        toastManager.add({
+          type: "info",
+          title: "Write on the iPad",
+          description: "The iPad is the only device that changes this sheet. Here it is read-only.",
+        });
+      }
+      return;
+    }
+    if (!remote && contentEdit) {
       userEditRef.current = true;
       erasedRef.current.push(...erasedInkHashes(previous, next));
     }
@@ -1269,16 +1284,8 @@ export function NoteSheetPanel(props: {
     if (gestureRef.current?.kind === "transform") abandonGesture();
     if (selectionRef.current) setSelection(null);
     sheetRef.current = next;
-    if (!remote) {
-      const contentEdit = next.pages !== previous.pages || next.paper !== previous.paper;
-      if (contentEdit) wroteHereRef.current = true;
-      const change = contentEdit ? "ink" : next.current !== previous.current ? "turn" : null;
-      if (
-        change &&
-        sendsLiveSnapshot({ touch: touchDevice(), wroteHere: wroteHereRef.current, change })
-      ) {
-        scheduleLiveSnapshot();
-      }
+    if (!remote && sheetWriterDevice() && (contentEdit || next.current !== previous.current)) {
+      scheduleLiveSnapshot();
     }
     const nextView = sheetView(next);
     setView((current) => (sameView(current, nextView) ? current : nextView));
@@ -2452,7 +2459,7 @@ export function NoteSheetPanel(props: {
         }
       });
     },
-    onRestoreVersion: () => setHistoryOpen(true),
+    onRestoreVersion: sheetWriterDevice() ? () => setHistoryOpen(true) : undefined,
   };
 
   // The page may have just been written on another device, so it is pulled before it is attached.

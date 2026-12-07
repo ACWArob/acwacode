@@ -23,6 +23,8 @@ import * as NoteSheets from "./NoteSheets.ts";
 import * as RemoteUiCommands from "./RemoteUiCommands.ts";
 
 const WORKTREE_THREAD = ThreadId.make("thread-worktree");
+const IPAD = { sessionId: "ipad", deviceType: "tablet" };
+const MAC = { sessionId: "mac", deviceType: "desktop" };
 const PROJECT_THREAD = ThreadId.make("thread-project");
 const PROJECT_ROOT = "/projects/course";
 const WORKTREE_ROOT = "/worktrees/course-thread";
@@ -104,17 +106,23 @@ describe("NoteSheets", () => {
         updatedAt: null,
       });
 
-      const first = yield* sheets.save({
-        threadId: WORKTREE_THREAD,
-        document: '{"pages":[1]}',
-        baseRevision: 0,
-      });
+      const first = yield* sheets.save(
+        {
+          threadId: WORKTREE_THREAD,
+          document: '{"pages":[1]}',
+          baseRevision: 0,
+        },
+        IPAD,
+      );
       expect(first.revision).toBe(1);
-      const second = yield* sheets.save({
-        threadId: WORKTREE_THREAD,
-        document: '{"pages":[1,2]}',
-        baseRevision: 1,
-      });
+      const second = yield* sheets.save(
+        {
+          threadId: WORKTREE_THREAD,
+          document: '{"pages":[1,2]}',
+          baseRevision: 1,
+        },
+        IPAD,
+      );
       expect(second.revision).toBe(2);
 
       expect(yield* sheets.get({ threadId: WORKTREE_THREAD })).toEqual({
@@ -147,7 +155,7 @@ describe("NoteSheets", () => {
         [PROJECT_THREAD, 2_000],
         [WORKTREE_THREAD, 1_000],
       ] as const) {
-        yield* sheets.save({ threadId, document: "ink", baseRevision: 0 });
+        yield* sheets.save({ threadId, document: "ink", baseRevision: 0 }, IPAD);
         const file = `${stateDir}/note-sheets/${Buffer.from(threadId).toString("hex")}.json`;
         yield* fileSystem.utimes(file, seconds, seconds);
       }
@@ -168,18 +176,24 @@ describe("NoteSheets", () => {
       expect(yield* sheets.getLiveSnapshot({ threadId: WORKTREE_THREAD })).toEqual({
         snapshot: null,
       });
-      yield* sheets.putLiveSnapshot({
-        threadId: WORKTREE_THREAD,
-        pageIndex: 0,
-        device: "iPad",
-        pngBase64: "old",
-      });
-      yield* sheets.putLiveSnapshot({
-        threadId: WORKTREE_THREAD,
-        pageIndex: 3,
-        device: "iPad",
-        pngBase64: "new",
-      });
+      yield* sheets.putLiveSnapshot(
+        {
+          threadId: WORKTREE_THREAD,
+          pageIndex: 0,
+          device: "iPad",
+          pngBase64: "old",
+        },
+        IPAD,
+      );
+      yield* sheets.putLiveSnapshot(
+        {
+          threadId: WORKTREE_THREAD,
+          pageIndex: 3,
+          device: "iPad",
+          pngBase64: "new",
+        },
+        IPAD,
+      );
       yield* TestClock.adjust("3 seconds");
       expect(yield* sheets.getLiveSnapshot({ threadId: WORKTREE_THREAD })).toEqual({
         snapshot: { pageIndex: 3, device: "iPad", pngBase64: "new", ageMs: 3_000 },
@@ -200,15 +214,27 @@ describe("NoteSheets", () => {
         JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
       expect(yield* sheets.keepCopy({ threadId, reason: "check" })).toEqual({ copyId: null });
 
-      yield* sheets.save({ threadId, document: sheet([[stroke(1), stroke(2)]]), baseRevision: 0 });
-      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 0, device: "iPad", pngBase64: "AAAA" });
+      yield* sheets.save(
+        { threadId, document: sheet([[stroke(1), stroke(2)]]), baseRevision: 0 },
+        IPAD,
+      );
+      yield* sheets.putLiveSnapshot(
+        { threadId, pageIndex: 0, device: "iPad", pngBase64: "AAAA" },
+        IPAD,
+      );
       const first = yield* sheets.keepCopy({ threadId, reason: "check" });
       const second = yield* sheets.keepCopy({ threadId, reason: "check" });
       expect(first.copyId).not.toBeNull();
       expect(second.copyId).not.toBe(first.copyId);
       // A page turn keeps a copy carrying the page just left.
-      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 1, device: "iPad", pngBase64: "BBBB" });
-      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 1, device: "iPad", pngBase64: "CCCC" });
+      yield* sheets.putLiveSnapshot(
+        { threadId, pageIndex: 1, device: "iPad", pngBase64: "BBBB" },
+        IPAD,
+      );
+      yield* sheets.putLiveSnapshot(
+        { threadId, pageIndex: 1, device: "iPad", pngBase64: "CCCC" },
+        IPAD,
+      );
       const names = (yield* fileSystem.readDirectory(dir)).toSorted();
       expect(names.filter((name) => name.endsWith(".json"))).toHaveLength(3);
       const pageCopy = names.find((name) => name.endsWith("-page.png"));
@@ -218,8 +244,11 @@ describe("NoteSheets", () => {
       );
 
       // Restoring a copy brings erased ink back and keeps ink drawn since.
-      yield* sheets.save({ threadId, document: sheet([[stroke(1), stroke(3)]]), baseRevision: 1 });
-      yield* sheets.restoreCopy({ threadId, copyId: first.copyId! });
+      yield* sheets.save(
+        { threadId, document: sheet([[stroke(1), stroke(3)]]), baseRevision: 1 },
+        IPAD,
+      );
+      yield* sheets.restoreCopy({ threadId, copyId: first.copyId! }, IPAD);
       expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
         [stroke(1), stroke(3), stroke(2)],
       ]);
@@ -229,8 +258,40 @@ describe("NoteSheets", () => {
       expect(
         (yield* fileSystem.readDirectory(dir)).filter((n) => n.endsWith(".json")),
       ).toHaveLength(1);
-      const gone = yield* sheets.restoreCopy({ threadId, copyId: first.copyId! }).pipe(Effect.flip);
+      const gone = yield* sheets
+        .restoreCopy({ threadId, copyId: first.copyId! }, IPAD)
+        .pipe(Effect.flip);
       expect(gone._tag).toBe("NoteSheetCopyNotFoundError");
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("only the tablet writes: the Mac can't save, restore or send the live page", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const threadId = WORKTREE_THREAD;
+      yield* sheets.save({ threadId, document: '{"pages":[1]}', baseRevision: 0 }, IPAD);
+      const refusals = [
+        yield* sheets
+          .save({ threadId, document: '{"pages":[]}', baseRevision: 1 }, MAC)
+          .pipe(Effect.flip),
+        yield* sheets.restore({ threadId, revision: 1 }, MAC).pipe(Effect.flip),
+        yield* sheets.restoreCopy({ threadId, copyId: "1-check" }, MAC).pipe(Effect.flip),
+      ];
+      expect(refusals.map((error) => error._tag)).toEqual([
+        "NoteSheetReadOnlyDeviceError",
+        "NoteSheetReadOnlyDeviceError",
+        "NoteSheetReadOnlyDeviceError",
+      ]);
+      yield* sheets.putLiveSnapshot(
+        { threadId, pageIndex: 0, device: "Mac", pngBase64: "AAAA" },
+        { ...MAC, deviceType: "unknown" },
+      );
+      expect(yield* sheets.getLiveSnapshot({ threadId })).toEqual({ snapshot: null });
+      expect(yield* sheets.get({ threadId })).toMatchObject({
+        document: '{"pages":[1]}',
+        revision: 1,
+      });
     }).pipe(Effect.provide(layer));
   });
 
@@ -238,9 +299,9 @@ describe("NoteSheets", () => {
     const { layer } = setup();
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
-      yield* sheets.save({ threadId: WORKTREE_THREAD, document: "phone", baseRevision: 0 });
+      yield* sheets.save({ threadId: WORKTREE_THREAD, document: "phone", baseRevision: 0 }, IPAD);
       const conflict = yield* sheets
-        .save({ threadId: WORKTREE_THREAD, document: "laptop", baseRevision: 0 })
+        .save({ threadId: WORKTREE_THREAD, document: "laptop", baseRevision: 0 }, IPAD)
         .pipe(Effect.flip);
       expect(conflict._tag).toBe("NoteSheetConflictError");
       expect(conflict).toMatchObject({ currentRevision: 1 });
@@ -266,15 +327,15 @@ describe("NoteSheets", () => {
       // Rev 1 is the older copy: 133 strokes. Rev 2 erased 13 of them and added 35: 155 strokes.
       const older = range(0, 133);
       const newer = [...range(13, 133), ...range(200, 235)];
-      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 });
-      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 });
+      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 }, IPAD);
+      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 }, IPAD);
       // A stale device still holding the 133-stroke copy cannot save over the 155.
       const stale = yield* sheets
-        .save({ threadId, document: sheet([older]), baseRevision: 1 })
+        .save({ threadId, document: sheet([older]), baseRevision: 1 }, IPAD)
         .pipe(Effect.flip);
       expect(stale._tag).toBe("NoteSheetConflictError");
 
-      yield* sheets.restore({ threadId, revision: 1 });
+      yield* sheets.restore({ threadId, revision: 1 }, IPAD);
       const page = strokesOn((yield* sheets.get({ threadId })).document, 0);
       expect(page).toEqual(expect.arrayContaining(newer));
       expect(page).toHaveLength(133 + 35);
@@ -295,56 +356,71 @@ describe("NoteSheets", () => {
         (JSON.parse(document ?? "{}") as { pages: Array<Array<unknown>> }).pages;
       const older = range(0, 133);
       const newer = [...range(13, 133), ...range(200, 235)];
-      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 });
-      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 });
+      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 }, IPAD);
+      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 }, IPAD);
 
       // A device whose copy went stale saves the 133-stroke page on the current revision.
-      const stale = yield* sheets.save({
-        threadId,
-        document: sheet([older]),
-        baseRevision: 2,
-        erased: [],
-      });
+      const stale = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([older]),
+          baseRevision: 2,
+          erased: [],
+        },
+        IPAD,
+      );
       expect(stale.keptEntries).toBe(35);
       const page = pagesOf((yield* sheets.get({ threadId })).document)[0];
       expect(page).toEqual(expect.arrayContaining(newer));
       expect(page).toHaveLength(168);
 
       // Erasing works when named, and a deleted page stays deleted only when its ink is named.
-      const erasedOne = yield* sheets.save({
-        threadId,
-        document: sheet([range(1, 133).concat(range(200, 235)), [stroke(900)]]),
-        baseRevision: 3,
-        erased: [noteInkHash(stroke(0))],
-      });
+      const erasedOne = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([range(1, 133).concat(range(200, 235)), [stroke(900)]]),
+          baseRevision: 3,
+          erased: [noteInkHash(stroke(0))],
+        },
+        IPAD,
+      );
       expect(erasedOne.keptEntries).toBeUndefined();
       expect(pagesOf((yield* sheets.get({ threadId })).document)[0]).toHaveLength(167);
-      const dropped = yield* sheets.save({
-        threadId,
-        document: sheet([range(1, 133).concat(range(200, 235))]),
-        baseRevision: 4,
-        erased: [],
-      });
+      const dropped = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([range(1, 133).concat(range(200, 235))]),
+          baseRevision: 4,
+          erased: [],
+        },
+        IPAD,
+      );
       expect(dropped.keptEntries).toBe(1);
       expect(pagesOf((yield* sheets.get({ threadId })).document)[1]).toEqual([stroke(900)]);
-      yield* sheets.save({
-        threadId,
-        document: sheet([range(1, 133).concat(range(200, 235))]),
-        baseRevision: 5,
-        erased: [noteInkHash(stroke(900))],
-      });
+      yield* sheets.save(
+        {
+          threadId,
+          document: sheet([range(1, 133).concat(range(200, 235))]),
+          baseRevision: 5,
+          erased: [noteInkHash(stroke(900))],
+        },
+        IPAD,
+      );
       expect(pagesOf((yield* sheets.get({ threadId })).document)).toHaveLength(1);
 
       // Ink the client writes back in its own form (coordinates to 0.1) is the same ink.
       const fine = { t: "p", c: "#000000", w: 3, d: [1.234, 5.678, 0.5] };
       const asClient = { t: "p", c: "#000000", w: 3, d: [1.2, 5.7, 0.5] };
-      yield* sheets.save({ threadId, document: sheet([[fine]]), baseRevision: 6 });
-      const rewritten = yield* sheets.save({
-        threadId,
-        document: sheet([[asClient]]),
-        baseRevision: 7,
-        erased: [],
-      });
+      yield* sheets.save({ threadId, document: sheet([[fine]]), baseRevision: 6 }, IPAD);
+      const rewritten = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[asClient]]),
+          baseRevision: 7,
+          erased: [],
+        },
+        IPAD,
+      );
       expect(rewritten.keptEntries).toBeUndefined();
       const text = {
         k: "t",
@@ -357,31 +433,43 @@ describe("NoteSheets", () => {
         c: "#000000",
         a: "m",
       };
-      yield* sheets.save({ threadId, document: sheet([{ s: [], i: [text] }]), baseRevision: 8 });
-      const moved = yield* sheets.save({
-        threadId,
-        document: sheet([{ s: [], i: [{ ...text, x: 50 }] }]),
-        baseRevision: 9,
-        erased: [],
-      });
+      yield* sheets.save(
+        { threadId, document: sheet([{ s: [], i: [text] }]), baseRevision: 8 },
+        IPAD,
+      );
+      const moved = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([{ s: [], i: [{ ...text, x: 50 }] }]),
+          baseRevision: 9,
+          erased: [],
+        },
+        IPAD,
+      );
       expect(moved.keptEntries).toBeUndefined();
-      const itemGone = yield* sheets.save({
-        threadId,
-        document: sheet([[]]),
-        baseRevision: 10,
-        erased: [],
-      });
+      const itemGone = yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[]]),
+          baseRevision: 10,
+          erased: [],
+        },
+        IPAD,
+      );
       expect(itemGone.keptEntries).toBe(1);
-      yield* sheets.save({
-        threadId,
-        document: sheet([[]]),
-        baseRevision: 11,
-        erased: [noteItemTombstone("t1")],
-      });
+      yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[]]),
+          baseRevision: 11,
+          erased: [noteItemTombstone("t1")],
+        },
+        IPAD,
+      );
       expect(pagesOf((yield* sheets.get({ threadId })).document)).toEqual([[]]);
 
       // A client without erasure names saves as before.
-      yield* sheets.save({ threadId, document: sheet([[stroke(1)]]), baseRevision: 12 });
+      yield* sheets.save({ threadId, document: sheet([[stroke(1)]]), baseRevision: 12 }, IPAD);
       expect(pagesOf((yield* sheets.get({ threadId })).document)).toEqual([[stroke(1)]]);
     }).pipe(Effect.provide(layer));
   });
@@ -394,18 +482,24 @@ describe("NoteSheets", () => {
       const stroke = (n: number) => ({ t: "p", c: "#000", w: 3, d: [n, n, 0.5] });
       const sheet = (pages: ReadonlyArray<unknown>) =>
         JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
-      yield* sheets.save({
-        threadId,
-        document: sheet([[stroke(1)], [stroke(2)], [stroke(3)]]),
-        baseRevision: 0,
-      });
+      yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[stroke(1)], [stroke(2)], [stroke(3)]]),
+          baseRevision: 0,
+        },
+        IPAD,
+      );
       // Pages 2 and 3 deleted, then a new page written in the second slot.
-      yield* sheets.save({
-        threadId,
-        document: sheet([[stroke(1)], [stroke(9)]]),
-        baseRevision: 1,
-      });
-      yield* sheets.restore({ threadId, revision: 1 });
+      yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[stroke(1)], [stroke(9)]]),
+          baseRevision: 1,
+        },
+        IPAD,
+      );
+      yield* sheets.restore({ threadId, revision: 1 }, IPAD);
       expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
         [stroke(1)],
         [stroke(9)],
@@ -413,12 +507,15 @@ describe("NoteSheets", () => {
         [stroke(3)],
       ]);
       // Page 1 deleted: pages already on the sheet are not duplicated.
-      yield* sheets.save({
-        threadId,
-        document: sheet([[stroke(9)], [stroke(2)]]),
-        baseRevision: 3,
-      });
-      yield* sheets.restore({ threadId, revision: 3 });
+      yield* sheets.save(
+        {
+          threadId,
+          document: sheet([[stroke(9)], [stroke(2)]]),
+          baseRevision: 3,
+        },
+        IPAD,
+      );
+      yield* sheets.restore({ threadId, revision: 3 }, IPAD);
       expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
         [stroke(9)],
         [stroke(2)],
@@ -435,15 +532,18 @@ describe("NoteSheets", () => {
       const threadId = WORKTREE_THREAD;
       const saves = NOTE_SHEET_HISTORY_LIMIT + 10;
       for (let revision = 0; revision < saves; revision++) {
-        yield* sheets.save({
-          threadId,
-          document: `{"pages":[${revision}]}`,
-          baseRevision: revision,
-        });
+        yield* sheets.save(
+          {
+            threadId,
+            document: `{"pages":[${revision}]}`,
+            baseRevision: revision,
+          },
+          IPAD,
+        );
       }
       expect((yield* sheets.listHistory({ threadId })).versions).toHaveLength(saves - 1);
       yield* TestClock.adjust("49 hours");
-      yield* sheets.save({ threadId, document: `{"pages":[]}`, baseRevision: saves });
+      yield* sheets.save({ threadId, document: `{"pages":[]}`, baseRevision: saves }, IPAD);
       expect((yield* sheets.listHistory({ threadId })).versions).toHaveLength(
         NOTE_SHEET_HISTORY_LIMIT,
       );
@@ -458,11 +558,11 @@ describe("NoteSheets", () => {
         const sheets = yield* NoteSheets.NoteSheets;
         const threadId = WORKTREE_THREAD;
         const pages = (...ids: number[]) => JSON.stringify({ pages: ids });
-        yield* sheets.save({ threadId, document: pages(1, 2, 3), baseRevision: 0 });
-        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4), baseRevision: 1 });
-        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4, 5), baseRevision: 2 });
+        yield* sheets.save({ threadId, document: pages(1, 2, 3), baseRevision: 0 }, IPAD);
+        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4), baseRevision: 1 }, IPAD);
+        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4, 5), baseRevision: 2 }, IPAD);
         // A device overwrote the sheet with fewer pages.
-        yield* sheets.save({ threadId, document: pages(9), baseRevision: 3 });
+        yield* sheets.save({ threadId, document: pages(9), baseRevision: 3 }, IPAD);
         const listed = yield* sheets.listHistory({ threadId });
         expect(listed.versions.map(({ revision, pageCount }) => [revision, pageCount])).toEqual([
           [3, 5],
@@ -470,13 +570,13 @@ describe("NoteSheets", () => {
           [1, 3],
         ]);
 
-        const restored = yield* sheets.restore({ threadId, revision: 3 });
+        const restored = yield* sheets.restore({ threadId, revision: 3 }, IPAD);
         expect(restored.revision).toBe(5);
         expect((yield* sheets.get({ threadId })).document).toBe(pages(1, 2, 3, 4, 5));
         expect((yield* sheets.listHistory({ threadId })).versions.map((v) => v.revision)).toEqual([
           4, 3, 2, 1,
         ]);
-        const missing = yield* sheets.restore({ threadId, revision: 99 }).pipe(Effect.flip);
+        const missing = yield* sheets.restore({ threadId, revision: 99 }, IPAD).pipe(Effect.flip);
         expect(missing._tag).toBe("NoteSheetVersionNotFoundError");
       }).pipe(Effect.provide(layer));
     },
@@ -487,11 +587,14 @@ describe("NoteSheets", () => {
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
       const error = yield* sheets
-        .save({
-          threadId: WORKTREE_THREAD,
-          document: "x".repeat(NOTE_SHEET_DOCUMENT_MAX_BYTES + 1),
-          baseRevision: 0,
-        })
+        .save(
+          {
+            threadId: WORKTREE_THREAD,
+            document: "x".repeat(NOTE_SHEET_DOCUMENT_MAX_BYTES + 1),
+            baseRevision: 0,
+          },
+          IPAD,
+        )
         .pipe(Effect.flip);
       expect(error._tag).toBe("NoteSheetTooLargeError");
       expect((yield* sheets.get({ threadId: WORKTREE_THREAD })).revision).toBe(0);
@@ -590,7 +693,10 @@ describe("NoteSheets", () => {
     const { layer } = setup();
     return Effect.gen(function* () {
       const sheets = yield* NoteSheets.NoteSheets;
-      yield* sheets.save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 });
+      yield* sheets.save(
+        { threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 },
+        IPAD,
+      );
       const appended = yield* sheets.appendPages({
         threadId: WORKTREE_THREAD,
         pages: agentPages("Exam"),
@@ -602,56 +708,22 @@ describe("NoteSheets", () => {
         pageIndex: 0,
         page: agentPages("B")[0]!,
       });
-      yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0] });
       expect(yield* sheets.get({ threadId: WORKTREE_THREAD })).toMatchObject({
         document: LEGACY_DOCUMENT,
         revision: 1,
       });
       // The iPad that loaded revision 1 saves straight over it.
-      const saved = yield* sheets.save({
-        threadId: WORKTREE_THREAD,
-        document: '{"pages":[1]}',
-        baseRevision: 1,
-      });
+      const saved = yield* sheets.save(
+        {
+          threadId: WORKTREE_THREAD,
+          document: '{"pages":[1]}',
+          baseRevision: 1,
+        },
+        IPAD,
+      );
       expect(saved.revision).toBe(2);
     }).pipe(Effect.provide(layer));
   });
-
-  it.effect(
-    "deletes pages by index, keeps the current page in place, and rejects bad indexes",
-    () => {
-      const { layer } = setup();
-      return Effect.gen(function* () {
-        const sheets = yield* NoteSheets.NoteSheets;
-        yield* sheets.appendPages({
-          threadId: WORKTREE_THREAD,
-          pages: agentPages("P", 3),
-          focus: false,
-        });
-        expect(
-          yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0, 1] }),
-        ).toEqual({
-          removed: 2,
-          pageCount: 1,
-          currentPage: 0,
-          revision: 2,
-        });
-        const stored = JSON.parse(
-          (yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!,
-        );
-        expect(stored.pages.map((page: NotePageJson) => page.n)).toEqual(["P 3"]);
-        expect(stored.current).toBe(0);
-        const error = yield* sheets
-          .deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [5] })
-          .pipe(Effect.flip);
-        expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 1 });
-        yield* sheets.deletePages({ threadId: WORKTREE_THREAD, pageIndexes: [0] });
-        expect(
-          JSON.parse((yield* sheets.getAgentPages({ threadId: WORKTREE_THREAD })).document!).pages,
-        ).toEqual([[]]);
-      }).pipe(Effect.provide(layer));
-    },
-  );
 
   it.effect("rewrites an agent page in place", () => {
     const { layer } = setup();
@@ -684,11 +756,14 @@ describe("NoteSheets", () => {
       const sheets = yield* NoteSheets.NoteSheets;
       const commands = yield* RemoteUiCommands.RemoteUiCommands;
       const ipad = yield* Stream.toPull(yield* commands.subscribe({ clientId: "ipad" }));
-      yield* sheets.save({
-        threadId: WORKTREE_THREAD,
-        document: '{"v":1,"current":0,"pages":[[],[],[]]}',
-        baseRevision: 0,
-      });
+      yield* sheets.save(
+        {
+          threadId: WORKTREE_THREAD,
+          document: '{"v":1,"current":0,"pages":[[],[],[]]}',
+          baseRevision: 0,
+        },
+        IPAD,
+      );
       expect(yield* sheets.showPage({ threadId: WORKTREE_THREAD, pageIndex: 2 })).toEqual({
         pageCount: 3,
       });
@@ -711,14 +786,17 @@ describe("NoteSheets", () => {
       const sheets = yield* NoteSheets.NoteSheets;
       const commands = yield* RemoteUiCommands.RemoteUiCommands;
       const mac = yield* Stream.toPull(yield* commands.subscribe({ clientId: "mac" }));
-      yield* sheets.save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 });
+      yield* sheets.save(
+        { threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 },
+        IPAD,
+      );
       yield* sheets.appendPages({
         threadId: WORKTREE_THREAD,
         pages: agentPages("P"),
         focus: false,
       });
       yield* sheets
-        .save({ threadId: WORKTREE_THREAD, document: '{"pages":[2]}', baseRevision: 0 })
+        .save({ threadId: WORKTREE_THREAD, document: '{"pages":[2]}', baseRevision: 0 }, IPAD)
         .pipe(Effect.flip);
       // Ends the read without waiting on announcements that never come.
       yield* commands.publish({
@@ -746,20 +824,26 @@ describe("NoteSheets", () => {
       const sheets = yield* NoteSheets.NoteSheets;
       const typed = { k: "t", id: "mine", x: 0, y: 0, w: 200, text: "the Chain rule", z: 28 };
       const long = { ...typed, id: "long", text: `${"filler ".repeat(300)}zeta` };
-      yield* sheets.save({
-        threadId: WORKTREE_THREAD,
-        document: JSON.stringify({
-          v: 1,
-          current: 0,
-          pages: [[], { s: [], i: [typed] }, { s: [], i: [long] }],
-        }),
-        baseRevision: 0,
-      });
-      yield* sheets.save({
-        threadId: PROJECT_THREAD,
-        document: JSON.stringify({ v: 1, current: 0, pages: agentPages("Limits") }),
-        baseRevision: 0,
-      });
+      yield* sheets.save(
+        {
+          threadId: WORKTREE_THREAD,
+          document: JSON.stringify({
+            v: 1,
+            current: 0,
+            pages: [[], { s: [], i: [typed] }, { s: [], i: [long] }],
+          }),
+          baseRevision: 0,
+        },
+        IPAD,
+      );
+      yield* sheets.save(
+        {
+          threadId: PROJECT_THREAD,
+          document: JSON.stringify({ v: 1, current: 0, pages: agentPages("Limits") }),
+          baseRevision: 0,
+        },
+        IPAD,
+      );
       expect(yield* sheets.search({ query: "rule chain" })).toEqual({
         hits: [{ threadId: WORKTREE_THREAD, pageIndex: 1, snippet: "the Chain rule" }],
         truncated: false,
@@ -769,11 +853,14 @@ describe("NoteSheets", () => {
       ]);
       // Deep in a long page.
       expect((yield* sheets.search({ query: "zeta" })).hits).toMatchObject([{ pageIndex: 2 }]);
-      yield* sheets.save({
-        threadId: ThreadId.make("thread-gone"),
-        document: JSON.stringify({ v: 1, current: 0, pages: [{ s: [], i: [typed] }] }),
-        baseRevision: 0,
-      });
+      yield* sheets.save(
+        {
+          threadId: ThreadId.make("thread-gone"),
+          document: JSON.stringify({ v: 1, current: 0, pages: [{ s: [], i: [typed] }] }),
+          baseRevision: 0,
+        },
+        IPAD,
+      );
       expect((yield* sheets.search({ query: "rule chain" })).hits).toHaveLength(1);
       expect((yield* sheets.search({ query: "nowhere" })).hits).toEqual([]);
     }).pipe(Effect.provide(layer));
@@ -806,7 +893,7 @@ describe("NoteSheets", () => {
         '{"v":1,"current":0,"pages":[{"strokes":[]}]}',
       ].entries()) {
         const threadId = ThreadId.make(`malformed-${index}`);
-        yield* sheets.save({ threadId, document, baseRevision: 0 });
+        yield* sheets.save({ threadId, document, baseRevision: 0 }, IPAD);
         // Agent pages are a separate document, so an unreadable sheet does not block them.
         yield* sheets.appendPages({ threadId, pages: agentPages("Q"), focus: true });
         const summaryError = yield* sheets.summarize({ threadId }).pipe(Effect.flip);

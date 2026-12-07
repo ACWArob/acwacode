@@ -112,7 +112,8 @@ export interface NoteSheetActions {
   readonly onCheatSheet: () => void;
   /** Loads the newest copy of the sheet from the server, such as ink just written on another device. */
   readonly onRefresh: () => void;
-  readonly onRestoreVersion: () => void;
+  /** Absent on a read-only device: only the iPad restores. */
+  readonly onRestoreVersion?: (() => void) | undefined;
 }
 
 function ToolButton(props: {
@@ -411,10 +412,12 @@ export function NoteSheetToolbar(props: {
               <Trash2Icon />
               Delete page
             </MenuItem>
-            <MenuItem density="touch" onClick={actions.onRestoreVersion}>
-              <HistoryIcon />
-              Restore earlier version
-            </MenuItem>
+            {actions.onRestoreVersion ? (
+              <MenuItem density="touch" onClick={actions.onRestoreVersion}>
+                <HistoryIcon />
+                Restore earlier version
+              </MenuItem>
+            ) : null}
             <MenuSeparator />
             <MenuGroup>
               <MenuGroupLabel>Paper</MenuGroupLabel>

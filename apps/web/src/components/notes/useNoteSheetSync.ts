@@ -36,6 +36,7 @@ import {
   parseSyncMeta,
   shouldPush,
 } from "./noteSheetSync.logic";
+import { isSheetWriterDevice } from "./liveSnapshot.logic";
 
 export type NoteSheetSyncStatus =
   | "not-saved"
@@ -83,7 +84,9 @@ function classifyFailure(cause: unknown): Failure {
     cause !== null && typeof cause === "object" && "_tag" in cause ? cause._tag : undefined;
   if (tag === "NoteSheetConflictError") return "conflict";
   if (tag === "EnvironmentRpcUnavailableError") return "offline";
-  if (tag === "EnvironmentAuthorizationError") return "denied";
+  if (tag === "EnvironmentAuthorizationError" || tag === "NoteSheetReadOnlyDeviceError") {
+    return "denied";
+  }
   return "failed";
 }
 
@@ -104,10 +107,14 @@ function createSyncEngine(config: {
   readonly takeUserEdit: () => boolean;
   /** Hashes of ink this device erased since the last call; they belong to the next document taken. */
   readonly takeErased: () => ReadonlyArray<string>;
+  /** False on every device but the iPad: it then only loads the sheet and never saves. */
+  readonly canWrite: boolean;
 }) {
   const { environmentId, threadId } = config.threadRef;
   const meta = readMeta(config.threadKey);
   let state: NoteSheetSyncState = initialSyncState(config.initialDoc, meta);
+  // A read-only device drops any unsaved local change, so the server's copy always wins there.
+  if (!config.canWrite) state = { ...state, localDirty: false };
   let disposed = false;
   let loaded = false;
   let inFlight = false;
@@ -213,7 +220,7 @@ function createSyncEngine(config: {
     takeErased();
     // Only ink waits to be saved, so a pending save is always the person's own edit.
     config.takeUserEdit();
-    const next = onLocalEdit(state, pending);
+    const next = config.canWrite ? onLocalEdit(state, pending) : onViewChange(state, pending);
     if (next !== state) commit(next);
   };
 
@@ -261,7 +268,14 @@ function createSyncEngine(config: {
     }
     // Ink drawn while the load was in flight joins the merge too.
     takePending();
-    const outcome = onServerLoaded(state, result.value);
+    const loadedOutcome = onServerLoaded(
+      config.canWrite ? state : { ...state, localDirty: false },
+      result.value,
+    );
+    // A read-only device never has anything to save, whatever the load decided.
+    const outcome = config.canWrite
+      ? loadedOutcome
+      : { ...loadedOutcome, state: { ...loadedOutcome.state, localDirty: false } };
     commit(outcome.state);
     loaded = true;
     // A merge too large to store holds this device's ink here instead of overwriting the server.
@@ -277,7 +291,7 @@ function createSyncEngine(config: {
   }
 
   function push(flush: boolean): void {
-    if (!loaded || inFlight) return report();
+    if (!config.canWrite || !loaded || inFlight) return report();
     const decision = shouldPush(state, Date.now(), lastPushAt, flush);
     if (decision.kind === "idle") return report();
     if (decision.kind === "wait") {
@@ -292,6 +306,7 @@ function createSyncEngine(config: {
   }
 
   async function send(): Promise<void> {
+    if (!config.canWrite) return;
     const pushed = state.localDoc;
     if (pushed === null) return;
     const covered = handOff;
@@ -395,9 +410,10 @@ function createSyncEngine(config: {
       }),
     edit: (document: string | null) => {
       takeErased();
-      const next = config.takeUserEdit()
-        ? onLocalEdit(state, document)
-        : onViewChange(state, document);
+      const next =
+        config.canWrite && config.takeUserEdit()
+          ? onLocalEdit(state, document)
+          : onViewChange(state, document);
       if (next === state) return;
       commit(next);
       push(false);
@@ -496,6 +512,7 @@ export function useNoteSheetSync(options: {
       gestureActive,
       takeUserEdit,
       takeErased,
+      canWrite: isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints),
     });
     engineRef.current = engine;
     openEngines.set(threadKey, engine);

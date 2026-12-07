@@ -327,7 +327,12 @@ export const layer = HttpApiBuilder.group(
             );
             const result = yield* serverAuth.createBrowserSession(
               args.payload.credential,
-              deriveAuthClientMetadata({ request }),
+              deriveAuthClientMetadata({
+                request,
+                ...(args.payload.client_device_type
+                  ? { presented: { deviceType: args.payload.client_device_type } }
+                  : {}),
+              }),
               previousCredential &&
                 EnvironmentAuth.isBrowserCookieCredential(previousCredential.source)
                 ? previousCredential.token

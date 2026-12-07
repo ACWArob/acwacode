@@ -182,11 +182,6 @@ export const ServerAuthDescriptor = Schema.Struct({
 });
 export type ServerAuthDescriptor = typeof ServerAuthDescriptor.Type;
 
-export const AuthBrowserSessionRequest = Schema.Struct({
-  credential: TrimmedNonEmptyString,
-});
-export type AuthBrowserSessionRequest = typeof AuthBrowserSessionRequest.Type;
-
 export const AuthBrowserSessionResult = Schema.Struct({
   authenticated: Schema.Literal(true),
   ...authScopeResponseFields,
@@ -203,6 +198,13 @@ export const AuthClientMetadataDeviceType = Schema.Literals([
   "unknown",
 ]);
 export type AuthClientMetadataDeviceType = typeof AuthClientMetadataDeviceType.Type;
+
+export const AuthBrowserSessionRequest = Schema.Struct({
+  credential: TrimmedNonEmptyString,
+  /** The browser's own reading, since an iPad's user agent claims to be a Mac. */
+  client_device_type: Schema.optionalKey(AuthClientMetadataDeviceType),
+});
+export type AuthBrowserSessionRequest = typeof AuthBrowserSessionRequest.Type;
 
 export const AuthClientPresentationMetadata = Schema.Struct({
   label: Schema.optionalKey(TrimmedNonEmptyString),
