@@ -197,6 +197,8 @@ const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
 /** How long Check or Refresh waits for the server's newest page before using the one shown. */
 const FRESH_PAGE_TIMEOUT_MS = 4_000;
+/** The Sync button waits this long for the save and the load before saying the server is slow. */
+const SYNC_NOW_TIMEOUT_MS = 10_000;
 const EXPORT_PADDING = 48;
 const PDF_SCALE = 2;
 const HOLD_MS = 450;
@@ -891,6 +893,9 @@ export function NoteSheetPanel(props: {
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [syncResult, setSyncResult] = useState<"synced" | "failed" | "offline" | "timeout" | null>(
+    null,
+  );
   const [historyOpen, setHistoryOpen] = useState(false);
   const agentPagesAt = useAgentPagesView(threadKey);
   const fullScreen = useNoteSheetFullScreen();
@@ -1263,6 +1268,7 @@ export function NoteSheetPanel(props: {
     const gesture = gestureRef.current;
     if (!gesture) return;
     gestureRef.current = null;
+    queueMicrotask(sync.penUp);
     stopHoldTimer();
     if (gesture.kind === "transform") {
       gesture.float.width = 0;
@@ -1279,6 +1285,7 @@ export function NoteSheetPanel(props: {
     threadKey,
     serialized,
     takePendingDocument: flushSave,
+    gestureActive: () => gestureRef.current !== null,
     onRemoteDocument: (document) => {
       const remote = parseSheet(document);
       if (!remote) return;
@@ -1890,6 +1897,8 @@ export function NoteSheetPanel(props: {
   /** Ends a gesture; `end` is null when a newer pointer forced it, which never opens a text box. */
   const endGesture = (gesture: Gesture, end: NotePoint | null, cancelled: boolean) => {
     gestureRef.current = null;
+    // After this gesture's own work; a load that waited for the pen then runs.
+    queueMicrotask(sync.penUp);
     stopHoldTimer();
     if (gesture.kind === "text") {
       if (end === null || cancelled) return;
@@ -2363,7 +2372,15 @@ export function NoteSheetPanel(props: {
     },
     onRefresh: () => {
       setRefreshing(true);
-      void sync.fresh(FRESH_PAGE_TIMEOUT_MS).then(() => setRefreshing(false));
+      setSyncResult(null);
+      void sync.syncNow(SYNC_NOW_TIMEOUT_MS).then((result) => {
+        setRefreshing(false);
+        setSyncResult(result);
+        // "Synced just now" goes stale; failures stay until the next tap.
+        if (result === "synced") {
+          window.setTimeout(() => setSyncResult((now) => (now === "synced" ? null : now)), 5_000);
+        }
+      });
     },
     onRestoreVersion: () => setHistoryOpen(true),
   };
@@ -2467,6 +2484,19 @@ export function NoteSheetPanel(props: {
         widthIndex={widthIndex}
         busy={busy}
         refreshing={refreshing}
+        syncNote={
+          refreshing
+            ? "Syncing…"
+            : syncResult === "synced"
+              ? "Synced just now"
+              : syncResult === "offline"
+                ? "Sync failed · offline, saved on this device"
+                : syncResult === "failed"
+                  ? "Sync failed · saved on this device"
+                  : syncResult === "timeout"
+                    ? "Sync is slow · tap again"
+                    : null
+        }
         pageStripOpen={stripOpen}
         actions={actions}
         {...(fullScreen

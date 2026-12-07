@@ -85,6 +85,8 @@ function createSyncEngine(config: {
   readonly takePendingDocument: () => string | null | undefined;
   /** The first request for the server copy has finished, whether or not it worked. */
   readonly onFirstLoad: () => void;
+  /** A pen or touch gesture is in progress; a remote sheet then waits, or it would drop the stroke. */
+  readonly gestureActive: () => boolean;
 }) {
   const { environmentId, threadId } = config.threadRef;
   let state: NoteSheetSyncState = initialSyncState(config.initialDoc, readMeta(config.threadKey));
@@ -98,6 +100,8 @@ function createSyncEngine(config: {
   let lastPushAt: number | null = null;
   let timer: number | null = null;
   let trouble: Failure | null = null;
+  // A load asked for or answered while the pen was down; it runs again on pen-up.
+  let waitingForPen = false;
   // Callers of `fresh` wait for a load that starts after they asked, not one already in flight.
   let waitingForNextLoad: Array<() => void> = [];
   let waitingForThisLoad: Array<() => void> = [];
@@ -145,6 +149,10 @@ function createSyncEngine(config: {
   async function reload(): Promise<void> {
     if (disposed) return;
     takePending();
+    if (config.gestureActive()) {
+      waitingForPen = true;
+      return;
+    }
     if (inFlight) {
       reloadQueued = true;
       return;
@@ -170,6 +178,14 @@ function createSyncEngine(config: {
       }
       settleLoad();
       if (reloadQueued) void reload();
+      return;
+    }
+    if (config.gestureActive()) {
+      // Applying now would replace the sheet under the stroke being drawn; load again on pen-up.
+      waitingForNextLoad = [...waitingForThisLoad, ...waitingForNextLoad];
+      waitingForThisLoad = [];
+      waitingForPen = true;
+      report();
       return;
     }
     // Ink drawn while the load was in flight joins the merge too.
@@ -247,6 +263,33 @@ function createSyncEngine(config: {
 
   return {
     reload: () => void reload(),
+    penUp: () => {
+      if (!waitingForPen) return;
+      waitingForPen = false;
+      void reload();
+    },
+    /**
+     * The Sync button: saves pending ink now, then loads the server's newest sheet and applies it.
+     * Resolves with the trouble left afterwards, or null when both worked.
+     */
+    syncNow: async (): Promise<Failure | null> => {
+      takePending();
+      if (loaded && !inFlight && state.localDirty && state.localDoc !== null) {
+        clearTimer();
+        await send();
+      }
+      await new Promise<void>((resolve) => {
+        waitingForNextLoad.push(resolve);
+        void reload();
+      });
+      // A merge leaves this device's ink to push; send it now and report its outcome.
+      takePending();
+      if (loaded && !inFlight && state.localDirty && state.localDoc !== null) {
+        clearTimer();
+        await send();
+      }
+      return trouble;
+    },
     savedElsewhere: (revision: number) => {
       if (sending) announcedWhileSending = Math.max(announcedWhileSending, revision);
       else if (revision > state.baseRevision) void reload();
@@ -307,12 +350,17 @@ export function useNoteSheetSync(options: {
   readonly onRemoteDocument: (document: string) => void;
   /** Writes and returns a local save that is still deferred; undefined when none is. */
   readonly takePendingDocument: () => string | null | undefined;
+  readonly gestureActive: () => boolean;
 }): {
   readonly status: NoteSheetSyncStatus;
   readonly loadSettled: boolean;
   readonly reload: () => void;
   /** Loads the server's newest sheet; resolves once it is applied, failed, or `timeoutMs` passed. */
   readonly fresh: (timeoutMs: number) => Promise<void>;
+  /** Saves pending ink, then loads and applies the newest sheet. */
+  readonly syncNow: (timeoutMs: number) => Promise<"synced" | "failed" | "offline" | "timeout">;
+  /** The pen lifted; runs a load that waited for it. */
+  readonly penUp: () => void;
   /** The server revision the sheet builds on; null while it does not sync. */
   readonly syncPoint: () => { readonly revision: number; readonly dirty: boolean } | null;
 } {
@@ -327,6 +375,7 @@ export function useNoteSheetSync(options: {
   const onRemoteDocument = useEffectEvent((document: string) => options.onRemoteDocument(document));
   const currentDocument = useEffectEvent(() => serialized);
   const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
+  const gestureActive = useEffectEvent(() => options.gestureActive());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the server sync loop for this thread, and flushes on hide and reloads on return so other devices' ink shows up
   useEffect(() => {
@@ -340,6 +389,7 @@ export function useNoteSheetSync(options: {
       onStatus: setStatus,
       onFirstLoad: () => setFirstLoadDone(true),
       takePendingDocument,
+      gestureActive,
     });
     engineRef.current = engine;
     openEngines.set(threadKey, engine);
@@ -378,6 +428,19 @@ export function useNoteSheetSync(options: {
         new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
       ]);
     },
+    syncNow: (timeoutMs) => {
+      const engine = engineRef.current;
+      if (!engine) return Promise.resolve("failed");
+      return Promise.race([
+        engine
+          .syncNow()
+          .then((trouble) =>
+            trouble === null ? ("synced" as const) : trouble === "offline" ? "offline" : "failed",
+          ),
+        new Promise<"timeout">((resolve) => window.setTimeout(() => resolve("timeout"), timeoutMs)),
+      ]);
+    },
+    penUp: () => engineRef.current?.penUp(),
     syncPoint,
   };
 }

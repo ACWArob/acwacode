@@ -149,6 +149,8 @@ export function NoteSheetToolbar(props: {
   readonly pageStripOpen: boolean;
   /** A refresh from the server is in flight. */
   readonly refreshing: boolean;
+  /** The last Sync tap's outcome, shown in place of the status while set. */
+  readonly syncNote?: string | null;
   readonly actions: NoteSheetActions;
   /** The PDF import button, shown beside Add page. */
   readonly pdfImport?: ReactNode;
@@ -166,16 +168,17 @@ export function NoteSheetToolbar(props: {
   const touch = fullScreen !== undefined;
   const autoSend = useNoteSheetAutoSend(props.threadKey);
   const palette = props.tool === "highlighter" ? HIGHLIGHTER_COLORS : NOTE_COLORS;
-  const syncLabel = SYNC_LABELS[props.syncStatus];
+  const statusLabel = SYNC_LABELS[props.syncStatus];
+  const syncLabel = statusLabel === null ? null : (props.syncNote ?? statusLabel);
   const refreshButton =
     syncLabel === null ? null : (
       <ToolButton
-        label="Refresh from other devices"
+        label="Sync now: save this device's ink and load the other device's"
         touch={touch}
         disabled={props.refreshing}
         onClick={actions.onRefresh}
       >
-        <RefreshCwIcon />
+        <RefreshCwIcon className={props.refreshing ? "animate-spin" : undefined} />
       </ToolButton>
     );
   const inkControls =
@@ -435,7 +438,7 @@ export function NoteSheetToolbar(props: {
       {fullScreen ? (
         <>
           {fullScreen.study}
-          {syncLabel && props.syncStatus !== "synced" ? (
+          {syncLabel && (props.syncStatus !== "synced" || props.syncNote) ? (
             <span className="px-1 text-xs text-muted-foreground" aria-live="polite">
               {syncLabel}
             </span>
