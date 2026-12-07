@@ -390,12 +390,12 @@ function DashboardProjectCard(props: {
         isDragging && "relative z-10 shadow-lg motion-safe:scale-[1.025]",
       )}
     >
-      <div className="flex min-w-0 items-start gap-2">
+      <div className="flex min-w-0 flex-wrap items-start gap-2">
         <ProjectFavicon project={project} className="mt-0.5 size-4 shrink-0" />
         <div
           {...listeners}
           className={cn(
-            "min-w-0 flex-1",
+            "min-w-24 flex-1",
             props.canMove && "cursor-grab select-none active:cursor-grabbing",
           )}
         >
@@ -412,69 +412,73 @@ function DashboardProjectCard(props: {
           </h2>
           <p className="truncate text-xs text-muted-foreground">{parts.join(" · ")}</p>
         </div>
-        {props.canMove ? (
-          <Menu>
-            <MenuTrigger
-              render={<Button size="icon-xs" variant="ghost-muted" />}
-              aria-label={gt("Reorder {project}", { project: title })}
-            >
-              <EllipsisIcon />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuItem disabled={!props.moveEarlier} onClick={props.moveEarlier}>
-                {gt("Move earlier")}
-              </MenuItem>
-              <MenuItem disabled={!props.moveLater} onClick={props.moveLater}>
-                {gt("Move later")}
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        ) : null}
-        {props.settingsKey !== undefined ? (
-          <Button
-            size="icon-xs"
-            variant="ghost-muted"
-            render={<Link to="/projects/$projectKey" params={{ projectKey: props.settingsKey }} />}
-            aria-label={gt("Project settings for {project}", { project: title })}
-          >
-            <SettingsIcon />
-          </Button>
-        ) : null}
-        {props.pin.canPinProjectGroup(pinTarget) ? (
-          <Tooltip>
-            <TooltipTrigger
+        <div className="ms-auto flex shrink-0 items-center gap-2">
+          {props.canMove ? (
+            <Menu>
+              <MenuTrigger
+                render={<Button size="icon-xs" variant="ghost-muted" />}
+                aria-label={gt("Reorder {project}", { project: title })}
+              >
+                <EllipsisIcon />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuItem disabled={!props.moveEarlier} onClick={props.moveEarlier}>
+                  {gt("Move earlier")}
+                </MenuItem>
+                <MenuItem disabled={!props.moveLater} onClick={props.moveLater}>
+                  {gt("Move later")}
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : null}
+          {props.settingsKey !== undefined ? (
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
               render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  aria-label={
-                    pinTarget.pinned
-                      ? gt("Unpin {project}", { project: title })
-                      : gt("Pin {project}", { project: title })
-                  }
-                  aria-pressed={pinTarget.pinned}
-                  onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
-                >
-                  <PinIcon className={pinTarget.pinned ? "fill-current" : undefined} />
-                </Button>
+                <Link to="/projects/$projectKey" params={{ projectKey: props.settingsKey }} />
               }
-            />
-            <TooltipPopup side="bottom">
-              {pinTarget.pinned ? gt("Unpin project") : gt("Pin project")}
-            </TooltipPopup>
-          </Tooltip>
-        ) : null}
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          aria-label={gt("New chat in {project}", { project: title })}
-          onClick={() => props.onNewThread(project)}
-        >
-          <SquarePenIcon />
-          {gt("New chat")}
-        </Button>
+              aria-label={gt("Project settings for {project}", { project: title })}
+            >
+              <SettingsIcon />
+            </Button>
+          ) : null}
+          {props.pin.canPinProjectGroup(pinTarget) ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={
+                      pinTarget.pinned
+                        ? gt("Unpin {project}", { project: title })
+                        : gt("Pin {project}", { project: title })
+                    }
+                    aria-pressed={pinTarget.pinned}
+                    onClick={() => props.pin.toggleProjectGroupPin(pinTarget)}
+                  >
+                    <PinIcon className={pinTarget.pinned ? "fill-current" : undefined} />
+                  </Button>
+                }
+              />
+              <TooltipPopup side="bottom">
+                {pinTarget.pinned ? gt("Unpin project") : gt("Pin project")}
+              </TooltipPopup>
+            </Tooltip>
+          ) : null}
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            aria-label={gt("New chat in {project}", { project: title })}
+            onClick={() => props.onNewThread(project)}
+          >
+            <SquarePenIcon />
+            {gt("New chat")}
+          </Button>
+        </div>
       </div>
       {expanded &&
         (threads.length > 0 || older.loading || older.failed ? (
