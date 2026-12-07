@@ -168,6 +168,7 @@ import {
   type NoteSheetAttachPages,
   ASK_SELECTION_PROMPT,
   CHEAT_SHEET_PROMPT,
+  studyAttachesPage,
   studyPrompt,
   type StudyAction,
 } from "./noteStudy.logic";
@@ -2465,6 +2466,10 @@ export function NoteSheetPanel(props: {
 
   // Never reloads: a load here replaced fresh ink with an older server copy.
   const study = (action: StudyAction, onPaper: boolean) => {
+    if (!studyAttachesPage(action)) {
+      void props.onAttachPages([], studyPrompt(action, onPaper), { send: true });
+      return;
+    }
     setBusy(true);
     void sync
       .save(FRESH_PAGE_TIMEOUT_MS)

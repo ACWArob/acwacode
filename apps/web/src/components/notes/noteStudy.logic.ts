@@ -48,3 +48,11 @@ export function studyPrompt(action: StudyAction, onPaper: boolean): string {
   const entry = STUDY_ACTIONS.find((candidate) => candidate.action === action)!;
   return (onPaper ? entry.paper : null) ?? entry.chat;
 }
+
+/**
+ * Check sends only its message, exactly like typing "Check my work": the send path then attaches
+ * the iPad's live page. Nothing on the sheet is saved, loaded or rendered for it.
+ */
+export function studyAttachesPage(action: StudyAction): boolean {
+  return action !== "check";
+}
