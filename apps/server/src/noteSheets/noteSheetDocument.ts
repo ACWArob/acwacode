@@ -88,6 +88,59 @@ export function appendToSheet(
     : { _tag: "Appended", document, firstPageIndex };
 }
 
+const pageStrokes = (page: unknown): ReadonlyArray<unknown> =>
+  Array.isArray(page) ? page : isRecord(page) && Array.isArray(page.s) ? page.s : [];
+const pageItems = (page: unknown): ReadonlyArray<unknown> =>
+  isRecord(page) && Array.isArray(page.i) ? page.i : [];
+const entryKey = (entry: unknown) => JSON.stringify(entry);
+
+const pageInk = (page: unknown) => [...pageStrokes(page), ...pageItems(page)].map(entryKey);
+
+/**
+ * Adds an older version's ink back without dropping current ink, matched by content (no ids).
+ * A page merges into its index only when blank or mostly shared; else it is appended unless
+ * already wholly present. Null when the result would pass a sheet limit.
+ */
+export function mergeRestoredSheet(current: StoredSheet, restored: StoredSheet): string | null {
+  const pages = [...current.pages];
+  const appended: unknown[] = [];
+  restored.pages.forEach((page, index) => {
+    if (isBlankPage(page)) return;
+    const ink = pageInk(page);
+    const target = pages[index];
+    const targetKeys = new Set(pageInk(target));
+    const shared = ink.filter((key) => targetKeys.has(key)).length;
+    const related =
+      target !== undefined &&
+      (isBlankPage(target) || shared * 2 >= Math.min(ink.length, targetKeys.size));
+    if (!related) {
+      const present = pages.some((other) => {
+        const keys = new Set(pageInk(other));
+        return ink.every((key) => keys.has(key));
+      });
+      if (!present) appended.push(page);
+      return;
+    }
+    const strokes = [
+      ...pageStrokes(target),
+      ...pageStrokes(page).filter((stroke) => !targetKeys.has(entryKey(stroke))),
+    ];
+    const items = [
+      ...pageItems(target),
+      ...pageItems(page).filter((item) => !targetKeys.has(entryKey(item))),
+    ];
+    const fields = { ...(isRecord(page) ? page : {}), ...(isRecord(target) ? target : {}) };
+    pages[index] =
+      Object.keys(fields).length === 0 && items.length === 0
+        ? strokes
+        : { ...fields, s: strokes, ...(items.length > 0 ? { i: items } : {}) };
+  });
+  const merged = [...pages, ...appended];
+  if (merged.length > NOTE_SHEET_MAX_PAGES) return null;
+  const document = JSON.stringify({ ...current, pages: merged });
+  return document.length > NOTE_SHEET_MAX_STORED_CHARS ? null : document;
+}
+
 type DeleteOutcome =
   | {
       readonly _tag: "Deleted";

@@ -54,6 +54,7 @@ import {
   deletePagesFromSheet,
   emptyStoredSheet,
   type NoteSheetSummary,
+  mergeRestoredSheet,
   parseStoredSheet,
   replacePageInSheet,
   searchSheet,
@@ -102,8 +103,8 @@ type SheetKind = "user" | "agent";
 
 /** `<revision>-<pageCount>-<savedAtMillis>.json` in a sheet's history folder. */
 const HISTORY_FILE_NAME = /^(\d+)-(\d+)-(\d+)\.json$/;
-/** A save keeps the version it replaces when the newest kept one is older than this. */
-const HISTORY_SPACING_MS = 10 * 60 * 1000;
+/** Every replaced version is kept this long; older ones beyond the newest NOTE_SHEET_HISTORY_LIMIT go. */
+const HISTORY_KEEP_ALL_MS = 48 * 60 * 60 * 1000;
 
 /** Pages in an opaque client document, or 0 when it cannot be read. */
 const pageCountOf = (document: string): number => {
@@ -290,31 +291,15 @@ const make = Effect.gen(function* () {
       .sort((a, b) => b.revision - a.revision);
   });
 
-  /**
-   * Keeps `previous` before it is replaced: always when forced or when the save drops pages or a
-   * fifth of its size, else at most every HISTORY_SPACING_MS. A failure never blocks the save.
-   */
+  /** Keeps every version before it is replaced. A failure never blocks the save. */
   const keepVersion = Effect.fnUntraced(
-    function* (
-      threadId: ThreadId,
-      previous: Option.Option<typeof StoredNoteSheet.Type>,
-      nextDocument: string,
-      force: boolean,
-    ) {
+    function* (threadId: ThreadId, previous: Option.Option<typeof StoredNoteSheet.Type>) {
       if (Option.isNone(previous)) return;
       const prior = previous.value;
       const kept = yield* listKept(threadId);
       if (kept.some((entry) => entry.revision === prior.revision)) return;
       const priorPages = pageCountOf(prior.document);
       const savedAt = Date.parse(prior.updatedAt);
-      const newest = kept[0];
-      const due =
-        force ||
-        pageCountOf(nextDocument) < priorPages ||
-        nextDocument.length < prior.document.length * 0.8 ||
-        newest === undefined ||
-        savedAt - newest.savedAt >= HISTORY_SPACING_MS;
-      if (!due) return;
       const dir = historyDir(threadId);
       yield* fileSystem.makeDirectory(dir, { recursive: true });
       const contents = yield* encodeStoredNoteSheet(prior);
@@ -325,8 +310,9 @@ const make = Effect.gen(function* () {
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );
+      const cutoff = DateTime.toEpochMillis(yield* DateTime.now) - HISTORY_KEEP_ALL_MS;
       for (const stale of kept.slice(NOTE_SHEET_HISTORY_LIMIT - 1)) {
-        yield* fileSystem.remove(path.join(dir, stale.name));
+        if (stale.savedAt < cutoff) yield* fileSystem.remove(path.join(dir, stale.name));
       }
     },
     Effect.catchCause((cause) => Effect.logWarning("note sheet history not kept", cause)),
@@ -360,11 +346,10 @@ const make = Effect.gen(function* () {
     revision: number,
     document: string,
     previous: Option.Option<typeof StoredNoteSheet.Type>,
-    options: { readonly forceKeep?: boolean; readonly kind?: SheetKind } = {},
+    options: { readonly kind?: SheetKind } = {},
   ) {
     const kind = options.kind ?? "user";
-    if (kind === "user")
-      yield* keepVersion(threadId, previous, document, options.forceKeep ?? false);
+    if (kind === "user") yield* keepVersion(threadId, previous);
     const next = { revision, updatedAt: DateTime.formatIso(yield* DateTime.now), document };
     const writeError = (cause: unknown) =>
       new NoteSheetStorageError({ threadId, operation: "write", cause });
@@ -523,9 +508,13 @@ const make = Effect.gen(function* () {
             onNone: () => 1,
             onSome: (current) => current.revision + 1,
           });
-          return yield* writeStored(input.threadId, revision, version.document, stored, {
-            forceKeep: true,
-          });
+          // Restoring adds the version's ink back and never drops newer ink; the replaced
+          // version is kept either way.
+          const current = Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+          const older = parseStoredSheet(version.document);
+          const document =
+            (current && older && mergeRestoredSheet(current, older)) ?? version.document;
+          return yield* writeStored(input.threadId, revision, document, stored);
         }),
       );
     },

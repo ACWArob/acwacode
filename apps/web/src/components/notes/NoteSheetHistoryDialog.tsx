@@ -46,6 +46,9 @@ export function NoteSheetHistoryDialog(props: {
           <DialogTitle>Restore earlier version</DialogTitle>
         </DialogHeader>
         <DialogPanel>
+          <p className="mb-2 text-sm text-muted-foreground">
+            Restoring adds that version's writing back. Nothing on the sheet now is removed.
+          </p>
           {history.isPending && versions.length === 0 ? (
             <p className="text-sm text-muted-foreground">Loading…</p>
           ) : versions.length === 0 ? (

@@ -1,5 +1,6 @@
 import {
   NOTE_SHEET_DOCUMENT_MAX_BYTES,
+  NOTE_SHEET_HISTORY_LIMIT,
   NOTE_SHEET_PDF_MAX_BYTES,
   ProjectId,
   ThreadId,
@@ -202,6 +203,100 @@ describe("NoteSheets", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("restoring an older version never drops newer ink (rev 846 155 strokes -> 133)", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const threadId = WORKTREE_THREAD;
+      const stroke = (n: number) => ({ t: "p", c: "#000", w: 3, d: [n, n, 0.5] });
+      const range = (from: number, to: number) =>
+        Array.from({ length: to - from }, (_, i) => stroke(from + i));
+      const sheet = (pages: ReadonlyArray<unknown>) =>
+        JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
+      const strokesOn = (document: string | null, page: number) =>
+        (JSON.parse(document ?? "{}") as { pages: Array<Array<unknown>> }).pages[page];
+      // Rev 1 is the older copy: 133 strokes. Rev 2 erased 13 of them and added 35: 155 strokes.
+      const older = range(0, 133);
+      const newer = [...range(13, 133), ...range(200, 235)];
+      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 });
+      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 });
+      // A stale device still holding the 133-stroke copy cannot save over the 155.
+      const stale = yield* sheets
+        .save({ threadId, document: sheet([older]), baseRevision: 1 })
+        .pipe(Effect.flip);
+      expect(stale._tag).toBe("NoteSheetConflictError");
+
+      yield* sheets.restore({ threadId, revision: 1 });
+      const page = strokesOn((yield* sheets.get({ threadId })).document, 0);
+      expect(page).toEqual(expect.arrayContaining(newer));
+      expect(page).toHaveLength(133 + 35);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("restoring brings deleted pages back after the current ones", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const threadId = WORKTREE_THREAD;
+      const stroke = (n: number) => ({ t: "p", c: "#000", w: 3, d: [n, n, 0.5] });
+      const sheet = (pages: ReadonlyArray<unknown>) =>
+        JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
+      yield* sheets.save({
+        threadId,
+        document: sheet([[stroke(1)], [stroke(2)], [stroke(3)]]),
+        baseRevision: 0,
+      });
+      // Pages 2 and 3 deleted, then a new page written in the second slot.
+      yield* sheets.save({
+        threadId,
+        document: sheet([[stroke(1)], [stroke(9)]]),
+        baseRevision: 1,
+      });
+      yield* sheets.restore({ threadId, revision: 1 });
+      expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
+        [stroke(1)],
+        [stroke(9)],
+        [stroke(2)],
+        [stroke(3)],
+      ]);
+      // Page 1 deleted: pages already on the sheet are not duplicated.
+      yield* sheets.save({
+        threadId,
+        document: sheet([[stroke(9)], [stroke(2)]]),
+        baseRevision: 3,
+      });
+      yield* sheets.restore({ threadId, revision: 3 });
+      expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
+        [stroke(9)],
+        [stroke(2)],
+        [stroke(1)],
+        [stroke(3)],
+      ]);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps every version for 48 hours, then only the newest ones", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const threadId = WORKTREE_THREAD;
+      const saves = NOTE_SHEET_HISTORY_LIMIT + 10;
+      for (let revision = 0; revision < saves; revision++) {
+        yield* sheets.save({
+          threadId,
+          document: `{"pages":[${revision}]}`,
+          baseRevision: revision,
+        });
+      }
+      expect((yield* sheets.listHistory({ threadId })).versions).toHaveLength(saves - 1);
+      yield* TestClock.adjust("49 hours");
+      yield* sheets.save({ threadId, document: `{"pages":[]}`, baseRevision: saves });
+      expect((yield* sheets.listHistory({ threadId })).versions).toHaveLength(
+        NOTE_SHEET_HISTORY_LIMIT,
+      );
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect(
     "keeps earlier versions, always before a save that drops pages, and restores one",
     () => {
@@ -218,6 +313,7 @@ describe("NoteSheets", () => {
         const listed = yield* sheets.listHistory({ threadId });
         expect(listed.versions.map(({ revision, pageCount }) => [revision, pageCount])).toEqual([
           [3, 5],
+          [2, 4],
           [1, 3],
         ]);
 
@@ -225,7 +321,7 @@ describe("NoteSheets", () => {
         expect(restored.revision).toBe(5);
         expect((yield* sheets.get({ threadId })).document).toBe(pages(1, 2, 3, 4, 5));
         expect((yield* sheets.listHistory({ threadId })).versions.map((v) => v.revision)).toEqual([
-          4, 3, 1,
+          4, 3, 2, 1,
         ]);
         const missing = yield* sheets.restore({ threadId, revision: 99 }).pipe(Effect.flip);
         expect(missing._tag).toBe("NoteSheetVersionNotFoundError");
