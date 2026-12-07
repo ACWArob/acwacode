@@ -164,4 +164,24 @@ describe("note sheet sync", () => {
     expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2), doc(1, 2, 3)]);
     engine.dispose();
   });
+
+  it("a save that never answers is retried, so ink still reaches the server", async () => {
+    vi.useFakeTimers();
+    const t = setup();
+    server.document = doc(1);
+    server.revision = 1;
+    const engine = t.start(doc(1));
+    engine.reload();
+    await t.firstLoad;
+    // Lost with a dropped socket: this save's answer never comes.
+    server.hold = new Promise<void>(() => {});
+    engine.edit(doc(1, 2));
+    server.hold = null;
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(server.document).toBe(doc(1, 2));
+    expect(t.replaced).toEqual([]);
+    engine.dispose();
+    vi.useRealTimers();
+  });
 });

@@ -78,6 +78,19 @@ type Failure = "conflict" | "offline" | "denied" | "failed";
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000];
 /** Ink with no confirmed save for this long says "Not saved", even while a request still hangs. */
 const UNSAVED_WARNING_MS = 8_000;
+/** A request lost with a dropped socket never answers; past this, sync stops waiting and retries. */
+const REQUEST_TIMEOUT_MS = 20_000;
+const NO_ANSWER = "no-answer";
+
+function answerWithin<A>(request: Promise<A>): Promise<A | typeof NO_ANSWER> {
+  return new Promise((resolve) => {
+    const timer = window.setTimeout(() => resolve(NO_ANSWER), REQUEST_TIMEOUT_MS);
+    void request.then((value) => {
+      window.clearTimeout(timer);
+      resolve(value);
+    });
+  });
+}
 
 function classifyFailure(cause: unknown): Failure {
   const tag =
@@ -203,6 +216,13 @@ export function createSyncEngine(config: {
     retryTimer = null;
   };
 
+  /** A request that never answered or was cut off: retry, which rebases this device's ink first. */
+  const unanswered = () => {
+    trouble ??= "offline";
+    scheduleRetry();
+    report();
+  };
+
   const failed = (result: { readonly cause: Cause.Cause<unknown> }): unknown => {
     const cause = squashAtomCommandFailure(result);
     const failure = classifyFailure(cause);
@@ -238,16 +258,13 @@ export function createSyncEngine(config: {
     waitingForThisLoad = waitingForNextLoad;
     waitingForNextLoad = [];
     report();
-    const result = await runAtomCommand(
-      config.registry,
-      noteSheetGet,
-      { environmentId, input: { threadId } },
-      QUIET,
+    const result = await answerWithin(
+      runAtomCommand(config.registry, noteSheetGet, { environmentId, input: { threadId } }, QUIET),
     );
     inFlight = false;
     if (disposed) return settleLoad();
-    if (result._tag === "Failure") {
-      if (isAtomCommandInterrupted(result)) report();
+    if (result === NO_ANSWER || result._tag === "Failure") {
+      if (result === NO_ANSWER || isAtomCommandInterrupted(result)) unanswered();
       else {
         failed(result);
         config.onFirstLoad();
@@ -317,22 +334,30 @@ export function createSyncEngine(config: {
     announcedWhileSending = 0;
     lastPushAt = Date.now();
     report();
-    const result = await runAtomCommand(
-      config.registry,
-      noteSheetSave,
-      {
-        environmentId,
-        input: {
-          threadId,
-          document: pushed,
-          baseRevision: state.baseRevision,
-          erased: [...erased.keys()],
+    const result = await answerWithin(
+      runAtomCommand(
+        config.registry,
+        noteSheetSave,
+        {
+          environmentId,
+          input: {
+            threadId,
+            document: pushed,
+            baseRevision: state.baseRevision,
+            erased: [...erased.keys()],
+          },
         },
-      },
-      QUIET,
+        QUIET,
+      ),
     );
     inFlight = false;
     sending = false;
+    if (result === NO_ANSWER) {
+      if (disposed) return;
+      unanswered();
+      if (reloadQueued) void reload();
+      return;
+    }
     if (result._tag === "Success") {
       // A sheet's first save is what puts it in the side panel's recent notes.
       if (state.baseRevision === 0) {
@@ -357,7 +382,7 @@ export function createSyncEngine(config: {
     if (disposed) return;
     if (announcedWhileSending > state.baseRevision) reloadQueued = true;
     const interrupted = isAtomCommandInterrupted(result);
-    if (interrupted) report();
+    if (interrupted) unanswered();
     const conflict = interrupted ? null : failed(result);
     if (conflict === null) {
       if (reloadQueued) void reload();
