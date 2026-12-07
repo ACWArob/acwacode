@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   OrchestrationV2LinkedSender,
   OrchestratorMcpFailure,
+  PeerLinkClientPairingCode,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -144,6 +145,38 @@ it.effect("tells the peer which thread a call is made for", () =>
       // A title holding an unpaired surrogate still lets the call through.
       const broken = yield* call({ sender: { ...sender, title: "Review \ud800" } });
       expect(broken.senderThread?.title).toBe("Review \ufffd");
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("decodes a peer answer that carries a date", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const pairingToolkit = Toolkit.make(
+        Tool.make("pair", {
+          description: "Returns a one-time pairing code.",
+          success: PeerLinkClientPairingCode,
+        }),
+      );
+      const expiresAt = DateTime.makeUnsafe("2026-12-07T01:00:00.000Z");
+      const handlers = McpToolAccess.toLayer(pairingToolkit, {
+        pair: McpToolAccess.reads(() => Effect.succeed({ credential: "ONE-TIME", expiresAt })),
+      });
+      const box = descriptorOf("environment-box", "Box");
+      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(pairingToolkit, handlers));
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      yield* linkTo(links, b);
+      const code = yield* Context.get(context, PeerMcpClient.PeerMcpClient).call({
+        environmentId: box.environmentId,
+        tool: "pair",
+        arguments: {},
+        limits: { runtimeMode: "full-access", interactionMode: "default" },
+        success: PeerLinkClientPairingCode,
+      });
+      expect(code).toEqual({ credential: "ONE-TIME", expiresAt });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

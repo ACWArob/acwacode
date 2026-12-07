@@ -268,7 +268,7 @@ const make = Effect.gen(function* () {
               }),
         );
       }
-      const success = Schema.fromJsonString(input.success);
+      const success = Schema.fromJsonString(Schema.toCodecJson(input.success));
       return yield* Schema.decodeEffect(success)(text).pipe(
         Effect.map(Result.succeed),
         Effect.mapError(
