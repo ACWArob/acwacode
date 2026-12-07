@@ -929,6 +929,7 @@ export function NoteSheetPanel(props: {
   // Ink this device erased, by hash, until the sync engine takes it with the next document.
   const erasedRef = useRef<string[]>([]);
   const liveSnapshotTimerRef = useRef<number | null>(null);
+  const liveSnapshotSendingRef = useRef<Promise<void>>(Promise.resolve());
   const readOnlyToldRef = useRef(false);
   const syncNoteTimerRef = useRef<number | null>(null);
   const writtenRef = useRef(serialized);
@@ -1239,16 +1240,28 @@ export function NoteSheetPanel(props: {
    * rested, so quick strokes do not wait on them; sync takes a pending save before it reloads.
    */
   /** Only a device that wrote here sends what it shows, so a viewer never replaces the writer's page. */
+  const sendLiveSnapshot = () => {
+    const sheet = sheetRef.current;
+    const device = liveSnapshotDevice(navigator.userAgent, navigator.maxTouchPoints);
+    const sending = pageFile(sheet, sheet.current)
+      .then((file) => putNoteSheetLiveSnapshot(props.threadRef, sheet.current, device, file))
+      .catch(() => undefined);
+    liveSnapshotSendingRef.current = sending;
+    return sending;
+  };
   const scheduleLiveSnapshot = () => {
     if (liveSnapshotTimerRef.current !== null) window.clearTimeout(liveSnapshotTimerRef.current);
     liveSnapshotTimerRef.current = window.setTimeout(() => {
       liveSnapshotTimerRef.current = null;
-      const sheet = sheetRef.current;
-      const device = liveSnapshotDevice(navigator.userAgent, navigator.maxTouchPoints);
-      void pageFile(sheet, sheet.current)
-        .then((file) => putNoteSheetLiveSnapshot(props.threadRef, sheet.current, device, file))
-        .catch(() => undefined);
+      void sendLiveSnapshot();
     }, LIVE_SNAPSHOT_IDLE_MS);
+  };
+  /** Sends a live page still waiting for the pen to rest now, so Check sees the newest ink. */
+  const flushLiveSnapshot = () => {
+    if (liveSnapshotTimerRef.current === null) return liveSnapshotSendingRef.current;
+    window.clearTimeout(liveSnapshotTimerRef.current);
+    liveSnapshotTimerRef.current = null;
+    return sendLiveSnapshot();
   };
 
   const sendOpeningSnapshot = useEffectEvent(() => {
@@ -2467,7 +2480,8 @@ export function NoteSheetPanel(props: {
   // Never reloads: a load here replaced fresh ink with an older server copy.
   const study = (action: StudyAction, onPaper: boolean) => {
     if (!studyAttachesPage(action)) {
-      void props.onAttachPages([], studyPrompt(action, onPaper), { send: true });
+      const prompt = studyPrompt(action, onPaper);
+      void flushLiveSnapshot().then(() => props.onAttachPages([], prompt, { send: true }));
       return;
     }
     setBusy(true);
