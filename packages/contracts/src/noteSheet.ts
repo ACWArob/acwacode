@@ -82,6 +82,35 @@ export const NoteSheetSaveResult = Schema.Struct({
 });
 export type NoteSheetSaveResult = typeof NoteSheetSaveResult.Type;
 
+/** Earlier versions kept per sheet; older ones are pruned. */
+export const NOTE_SHEET_HISTORY_LIMIT = 50;
+
+export const NoteSheetListHistoryInput = Schema.Struct({ threadId: ThreadId });
+export type NoteSheetListHistoryInput = typeof NoteSheetListHistoryInput.Type;
+
+/** Saved earlier versions, newest first. Never carries a document. */
+export const NoteSheetListHistoryResult = Schema.Struct({
+  versions: Schema.Array(
+    Schema.Struct({ revision: NonNegativeInt, savedAt: IsoDateTime, pageCount: NonNegativeInt }),
+  ),
+});
+export type NoteSheetListHistoryResult = typeof NoteSheetListHistoryResult.Type;
+
+export const NoteSheetRestoreInput = Schema.Struct({
+  threadId: ThreadId,
+  revision: NonNegativeInt,
+});
+export type NoteSheetRestoreInput = typeof NoteSheetRestoreInput.Type;
+
+export class NoteSheetVersionNotFoundError extends Schema.TaggedError<NoteSheetVersionNotFoundError>()(
+  "NoteSheetVersionNotFoundError",
+  { threadId: ThreadId, revision: NonNegativeInt },
+) {
+  override get message(): string {
+    return `Version ${this.revision} of this note sheet is no longer kept.`;
+  }
+}
+
 export const NoteSheetSavePdfInput = Schema.Struct({
   threadId: ThreadId,
   fileName: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),

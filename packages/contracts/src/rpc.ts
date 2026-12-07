@@ -370,6 +370,10 @@ import {
   NoteSheetListRecentResult,
   NoteSheetPathRefusedError,
   NoteSheetSaveInput,
+  NoteSheetListHistoryInput,
+  NoteSheetListHistoryResult,
+  NoteSheetRestoreInput,
+  NoteSheetVersionNotFoundError,
   NoteSheetSavePdfInput,
   NoteSheetSearchInput,
   NoteSheetSearchResult,
@@ -608,6 +612,8 @@ export const WS_METHODS = {
   noteSheetsSearch: "noteSheets.search",
   noteSheetsSave: "noteSheets.save",
   noteSheetsSavePdf: "noteSheets.savePdf",
+  noteSheetsListHistory: "noteSheets.listHistory",
+  noteSheetsRestore: "noteSheets.restore",
   uiSendCommand: "ui.sendCommand",
   uiSubscribeCommands: "ui.subscribeCommands",
   serverGetSettings: "server.getSettings",
@@ -1136,6 +1142,22 @@ const WsNoteSheetsSaveRpc = Rpc.make(WS_METHODS.noteSheetsSave, {
   error: Schema.Union([
     NoteSheetConflictError,
     NoteSheetTooLargeError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsNoteSheetsListHistoryRpc = Rpc.make(WS_METHODS.noteSheetsListHistory, {
+  payload: NoteSheetListHistoryInput,
+  success: NoteSheetListHistoryResult,
+  error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsRestoreRpc = Rpc.make(WS_METHODS.noteSheetsRestore, {
+  payload: NoteSheetRestoreInput,
+  success: NoteSheetSaveResult,
+  error: Schema.Union([
+    NoteSheetVersionNotFoundError,
     NoteSheetStorageError,
     EnvironmentAuthorizationError,
   ]),
@@ -2493,6 +2515,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsNoteSheetsSearchRpc,
   WsNoteSheetsSaveRpc,
   WsNoteSheetsSavePdfRpc,
+  WsNoteSheetsListHistoryRpc,
+  WsNoteSheetsRestoreRpc,
   WsUiSendCommandRpc,
   WsUiSubscribeCommandsRpc,
   WsPeerLinksLinkRpc,

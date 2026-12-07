@@ -5,7 +5,7 @@ import {
   bytesToBase64,
   initialSyncState,
   landOnServerPage,
-  mergeConflictCopy,
+  mergeSheets,
   NOTE_SHEET_PUSH_INTERVAL_MS,
   type NoteSheetSyncState,
   onLocalEdit,
@@ -232,30 +232,127 @@ describe("shouldPush", () => {
   });
 });
 
-describe("mergeConflictCopy", () => {
+describe("mergeSheets", () => {
   it("skips pages the local sheet already has, blank pages, and repeats", () => {
-    const merged = mergeConflictCopy(doc([1], [2]), doc([2], [], [3], [3], [1]));
+    const merged = mergeSheets(null, doc([1], [2]), doc([2], [], [3], [3], [1]));
     expect(pageXs(merged!)).toEqual([[1], [2], [3]]);
   });
 
   it("keeps an agent page that has only text, and dedupes identical text pages", () => {
-    const merged = mergeConflictCopy(doc([1]), textDoc("Step 1", "Step 1", "Step 2"));
+    const merged = mergeSheets(null, doc([1]), textDoc("Step 1", "Step 1", "Step 2"));
     const pages = parseSheet(merged!)!.pages;
     expect(
       pages.map((page) => page.items.map((item) => item.kind === "text" && item.text)),
     ).toEqual([[], ["Step 1"], ["Step 2"]]);
-    expect(mergeConflictCopy(textDoc("Step 1"), textDoc("Step 1"))).toBe(textDoc("Step 1"));
+    expect(mergeSheets(null, textDoc("Step 1"), textDoc("Step 1"))).toBe(textDoc("Step 1"));
   });
 
   it("returns the local sheet unchanged when the other side adds nothing", () => {
     const local = doc([1]);
-    expect(mergeConflictCopy(local, doc([1], []))).toBe(local);
+    expect(mergeSheets(null, local, doc([1], []))).toBe(local);
   });
 
   it("refuses a merge past the page limit instead of writing an unreadable sheet", () => {
     const many = Array.from({ length: 150 }, (_, index) => [index]);
     const others = Array.from({ length: 60 }, (_, index) => [1000 + index]);
-    expect(mergeConflictCopy(doc(...many), doc(...others))).toBeNull();
+    expect(mergeSheets(null, doc(...many), doc(...others))).toBeNull();
+  });
+});
+
+describe("two devices on one sheet", () => {
+  const pageXsOf = (serialized: string | null) => pageXs(serialized!);
+
+  it("merges ink both devices drew on the same page into that page, without a duplicate", () => {
+    const base = doc([1, 2], [3]);
+    const mac = state({ localDoc: doc([1, 2, 4], [3]), localDirty: true, baseRevision: 1 });
+    const result = onServerLoaded(
+      { ...mac, serverDoc: base },
+      { document: doc([1, 2, 5], [3]), revision: 2 },
+    );
+    expect(pageXsOf(result.state.localDoc)).toEqual([[1, 2, 4, 5], [3]]);
+  });
+
+  it("matches pages by shared ink even with no earlier copy to compare against", () => {
+    const merged = mergeSheets(null, doc([1, 2, 4], [3]), doc([1, 2, 5], [3], [6]));
+    expect(pageXsOf(merged)).toEqual([[1, 2, 4, 5], [3], [6]]);
+  });
+
+  it("carries erasing and page deletes from either side, but never drops a page someone edited", () => {
+    const base = doc([1, 2], [3], [7], [8]);
+    // Mac erased stroke 2 and deleted page [7]; the iPad deleted page [8] and wrote on page [3].
+    const local = doc([1], [3], [8]);
+    const server = doc([1, 2], [3, 9], [7]);
+    expect(pageXsOf(mergeSheets(base, local, server))).toEqual([[1], [3, 9]]);
+    // A page one side deleted while the other wrote on it survives.
+    expect(
+      pageXsOf(mergeSheets(base, doc([1, 2], [3], [8]), doc([1, 2], [3], [7, 10], [8]))),
+    ).toEqual([[1, 2], [3], [8], [7, 10]]);
+  });
+
+  it("never lets a merge too large to store overwrite the other device's pages", () => {
+    const many = Array.from({ length: 150 }, (_, index) => [index]);
+    const others = Array.from({ length: 60 }, (_, index) => [1000 + index]);
+    const result = onServerLoaded(
+      state({ localDoc: doc(...many), localDirty: true, baseRevision: 1 }),
+      { document: doc(...others), revision: 3 },
+    );
+    expect(result.state.baseRevision).toBe(1);
+    expect(shouldPush(result.state, 10_000, null, true)).toEqual({ kind: "idle" });
+    // An edit retries; the retry still merges against the real base and keeps the server's pages.
+    const edited = onLocalEdit(result.state, doc(...many.slice(0, 100)));
+    expect(edited.serverDoc).toBeNull();
+    const retried = onServerLoaded(edited, { document: doc(...others), revision: 3 });
+    expect(pageXs(retried.state.localDoc!)).toHaveLength(160);
+  });
+
+  it("keeps every stroke exactly once through interleaved saves from two devices", () => {
+    let seed = 7;
+    const random = (n: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % n;
+    };
+    const server = { revision: 1, document: doc([0]) };
+    const devices = [0, 1].map(() => onServerLoaded(initialSyncState(null, null), server).state);
+    const drawn: number[] = [0];
+    let nextStroke = 1;
+    const sync = (index: number) => {
+      let device = devices[index]!;
+      for (let attempt = 0; attempt < 3 && device.localDirty; attempt++) {
+        if (device.baseRevision === server.revision) {
+          server.revision += 1;
+          server.document = device.localDoc!;
+          device = onSaveOk(device, { revision: server.revision, pushed: device.localDoc! });
+        } else {
+          device = onServerLoaded(device, server).state;
+        }
+      }
+      if (!device.localDirty) device = onServerLoaded(device, server).state;
+      devices[index] = device;
+    };
+    for (let round = 0; round < 200; round++) {
+      const index = random(2);
+      const sheet = parseSheet(devices[index]!.localDoc)!;
+      const stroke_ = stroke(nextStroke * 10);
+      drawn.push(nextStroke * 10);
+      nextStroke += 1;
+      const pageIndex = random(sheet.pages.length + 1);
+      const pages =
+        pageIndex === sheet.pages.length
+          ? [...sheet.pages, pageOf([stroke_])]
+          : sheet.pages.map((page, at) =>
+              at === pageIndex ? { ...page, strokes: [...page.strokes, stroke_] } : page,
+            );
+      devices[index] = onLocalEdit(devices[index]!, serializeSheet({ ...sheet, pages })!);
+      if (random(3) === 0) sync(random(2));
+    }
+    sync(0);
+    sync(1);
+    sync(0);
+    const final = pageXsOf(server.document).flat();
+    expect([...final].sort((a, b) => a - b)).toEqual(
+      drawn.map((x) => (x === 0 ? 0 : x)).sort((a, b) => a - b),
+    );
+    expect(devices.map((device) => device.localDoc)).toEqual([server.document, server.document]);
   });
 });
 

@@ -10,6 +10,7 @@ import {
   FilePlus2Icon,
   GalleryHorizontalEndIcon,
   HighlighterIcon,
+  HistoryIcon,
   ImagePlusIcon,
   LassoSelectIcon,
   LetterTextIcon,
@@ -110,6 +111,7 @@ export interface NoteSheetActions {
   readonly onCheatSheet: () => void;
   /** Loads the newest copy of the sheet from the server, such as ink just written on another device. */
   readonly onRefresh: () => void;
+  readonly onRestoreVersion: () => void;
 }
 
 function ToolButton(props: {
@@ -404,6 +406,10 @@ export function NoteSheetToolbar(props: {
             <MenuItem density="touch" variant="destructive" onClick={actions.onDeletePage}>
               <Trash2Icon />
               Delete page
+            </MenuItem>
+            <MenuItem density="touch" onClick={actions.onRestoreVersion}>
+              <HistoryIcon />
+              Restore earlier version
             </MenuItem>
             <MenuSeparator />
             <MenuGroup>

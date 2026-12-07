@@ -175,6 +175,37 @@ describe("NoteSheets", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect(
+    "keeps earlier versions, always before a save that drops pages, and restores one",
+    () => {
+      const { layer } = setup();
+      return Effect.gen(function* () {
+        const sheets = yield* NoteSheets.NoteSheets;
+        const threadId = WORKTREE_THREAD;
+        const pages = (...ids: number[]) => JSON.stringify({ pages: ids });
+        yield* sheets.save({ threadId, document: pages(1, 2, 3), baseRevision: 0 });
+        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4), baseRevision: 1 });
+        yield* sheets.save({ threadId, document: pages(1, 2, 3, 4, 5), baseRevision: 2 });
+        // A device overwrote the sheet with fewer pages.
+        yield* sheets.save({ threadId, document: pages(9), baseRevision: 3 });
+        const listed = yield* sheets.listHistory({ threadId });
+        expect(listed.versions.map(({ revision, pageCount }) => [revision, pageCount])).toEqual([
+          [3, 5],
+          [1, 3],
+        ]);
+
+        const restored = yield* sheets.restore({ threadId, revision: 3 });
+        expect(restored.revision).toBe(5);
+        expect((yield* sheets.get({ threadId })).document).toBe(pages(1, 2, 3, 4, 5));
+        expect((yield* sheets.listHistory({ threadId })).versions.map((v) => v.revision)).toEqual([
+          4, 3, 1,
+        ]);
+        const missing = yield* sheets.restore({ threadId, revision: 99 }).pipe(Effect.flip);
+        expect(missing._tag).toBe("NoteSheetVersionNotFoundError");
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
   it.effect("refuses a document over the size cap without storing it", () => {
     const { layer } = setup();
     return Effect.gen(function* () {

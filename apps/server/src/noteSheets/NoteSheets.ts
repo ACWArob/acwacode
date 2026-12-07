@@ -8,6 +8,11 @@ import {
   type NoteSheetSearchResult,
   NonNegativeInt,
   NoteSheetConflictError,
+  NOTE_SHEET_HISTORY_LIMIT,
+  type NoteSheetListHistoryInput,
+  type NoteSheetListHistoryResult,
+  type NoteSheetRestoreInput,
+  NoteSheetVersionNotFoundError,
   type NoteSheetGetInput,
   type NoteSheetGetResult,
   NoteSheetInvalidPdfError,
@@ -89,6 +94,21 @@ const StoredNoteSheetJson = Schema.fromJsonString(StoredNoteSheet);
 const decodeStoredNoteSheet = Schema.decodeUnknownEffect(StoredNoteSheetJson);
 const encodeStoredNoteSheet = Schema.encodeEffect(StoredNoteSheetJson);
 
+/** `<revision>-<pageCount>-<savedAtMillis>.json` in a sheet's history folder. */
+const HISTORY_FILE_NAME = /^(\d+)-(\d+)-(\d+)\.json$/;
+/** A save keeps the version it replaces when the newest kept one is older than this. */
+const HISTORY_SPACING_MS = 10 * 60 * 1000;
+
+/** Pages in an opaque client document, or 0 when it cannot be read. */
+const pageCountOf = (document: string): number => {
+  try {
+    const pages = (JSON.parse(document) as { pages?: unknown }).pages;
+    return Array.isArray(pages) ? pages.length : 0;
+  } catch {
+    return 0;
+  }
+};
+
 /** The names `sheetPath` writes; anything else in the folder is a temporary file. */
 const SHEET_FILE_NAME = /^(?:[0-9a-f]{2})+\.json$/;
 const PDF_MAGIC = "%PDF-";
@@ -127,6 +147,14 @@ export class NoteSheets extends Context.Service<
     readonly search: (
       input: NoteSheetSearchInput,
     ) => Effect.Effect<NoteSheetSearchResult, NoteSheetListError>;
+    /** Kept earlier versions, newest first. */
+    readonly listHistory: (
+      input: NoteSheetListHistoryInput,
+    ) => Effect.Effect<NoteSheetListHistoryResult, NoteSheetStorageError>;
+    /** Saves a kept earlier version as the newest revision, keeping the one it replaces. */
+    readonly restore: (
+      input: NoteSheetRestoreInput,
+    ) => Effect.Effect<NoteSheetSaveResult, NoteSheetVersionNotFoundError | NoteSheetStorageError>;
     /** Saves only when `baseRevision` is the stored revision, so two devices cannot overwrite each other. */
     readonly save: (
       input: NoteSheetSaveInput,
@@ -213,6 +241,78 @@ const make = Effect.gen(function* () {
   const sheetPath = (threadId: ThreadId) =>
     path.join(sheetsDir, `${Buffer.from(threadId, "utf8").toString("hex")}.json`);
 
+  // A sibling folder, so the sheet listing never sees history files.
+  const historyDir = (threadId: ThreadId) =>
+    path.join(config.stateDir, "note-sheet-history", Buffer.from(threadId, "utf8").toString("hex"));
+
+  /** Kept versions, newest first. */
+  const listKept = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const names = yield* fileSystem.readDirectory(historyDir(threadId)).pipe(
+      Effect.catchTags({
+        PlatformError: (cause) =>
+          cause.reason._tag === "NotFound"
+            ? Effect.succeed([])
+            : Effect.fail(new NoteSheetStorageError({ threadId, operation: "read", cause })),
+      }),
+    );
+    return names
+      .flatMap((name) => {
+        const match = HISTORY_FILE_NAME.exec(name);
+        if (!match) return [];
+        return [
+          {
+            name,
+            revision: Number(match[1]),
+            pageCount: Number(match[2]),
+            savedAt: Number(match[3]),
+          },
+        ];
+      })
+      .sort((a, b) => b.revision - a.revision);
+  });
+
+  /**
+   * Keeps `previous` before it is replaced: always when forced or when the save drops pages or a
+   * fifth of its size, else at most every HISTORY_SPACING_MS. A failure never blocks the save.
+   */
+  const keepVersion = Effect.fnUntraced(
+    function* (
+      threadId: ThreadId,
+      previous: Option.Option<typeof StoredNoteSheet.Type>,
+      nextDocument: string,
+      force: boolean,
+    ) {
+      if (Option.isNone(previous)) return;
+      const prior = previous.value;
+      const kept = yield* listKept(threadId);
+      if (kept.some((entry) => entry.revision === prior.revision)) return;
+      const priorPages = pageCountOf(prior.document);
+      const savedAt = Date.parse(prior.updatedAt);
+      const newest = kept[0];
+      const due =
+        force ||
+        pageCountOf(nextDocument) < priorPages ||
+        nextDocument.length < prior.document.length * 0.8 ||
+        newest === undefined ||
+        savedAt - newest.savedAt >= HISTORY_SPACING_MS;
+      if (!due) return;
+      const dir = historyDir(threadId);
+      yield* fileSystem.makeDirectory(dir, { recursive: true });
+      const contents = yield* encodeStoredNoteSheet(prior);
+      yield* writeFileStringAtomically({
+        filePath: path.join(dir, `${prior.revision}-${priorPages}-${savedAt}.json`),
+        contents,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      for (const stale of kept.slice(NOTE_SHEET_HISTORY_LIMIT - 1)) {
+        yield* fileSystem.remove(path.join(dir, stale.name));
+      }
+    },
+    Effect.catchCause((cause) => Effect.logWarning("note sheet history not kept", cause)),
+  );
+
   const readStored = Effect.fn("NoteSheets.readStored")(function* (threadId: ThreadId) {
     const raw = yield* fileSystem.readFileString(sheetPath(threadId)).pipe(
       Effect.asSome,
@@ -237,7 +337,10 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     revision: number,
     document: string,
+    previous: Option.Option<typeof StoredNoteSheet.Type>,
+    forceKeep = false,
   ) {
+    yield* keepVersion(threadId, previous, document, forceKeep);
     const next = { revision, updatedAt: DateTime.formatIso(yield* DateTime.now), document };
     const writeError = (cause: unknown) =>
       new NoteSheetStorageError({ threadId, operation: "write", cause });
@@ -344,10 +447,52 @@ const make = Effect.gen(function* () {
         if (input.baseRevision !== currentRevision) {
           return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
         }
-        return yield* writeStored(input.threadId, currentRevision + 1, input.document);
+        return yield* writeStored(input.threadId, currentRevision + 1, input.document, stored);
       }),
     );
   });
+
+  const listHistory: NoteSheets["Service"]["listHistory"] = Effect.fn("NoteSheets.listHistory")(
+    function* (input) {
+      const kept = yield* listKept(input.threadId);
+      return {
+        versions: kept.map((entry) => ({
+          revision: entry.revision,
+          pageCount: entry.pageCount,
+          savedAt: DateTime.formatIso(DateTime.makeUnsafe(entry.savedAt)),
+        })),
+      };
+    },
+  );
+
+  const restore: NoteSheets["Service"]["restore"] = Effect.fn("NoteSheets.restore")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const entry = (yield* listKept(input.threadId)).find(
+            (kept) => kept.revision === input.revision,
+          );
+          if (!entry) {
+            return yield* new NoteSheetVersionNotFoundError(input);
+          }
+          const storageError = (operation: "read" | "decode") => (cause: unknown) =>
+            new NoteSheetStorageError({ threadId: input.threadId, operation, cause });
+          const raw = yield* fileSystem
+            .readFileString(path.join(historyDir(input.threadId), entry.name))
+            .pipe(Effect.mapError(storageError("read")));
+          const version = yield* decodeStoredNoteSheet(raw).pipe(
+            Effect.mapError(storageError("decode")),
+          );
+          const stored = yield* readStored(input.threadId);
+          const revision = Option.match(stored, {
+            onNone: () => 1,
+            onSome: (current) => current.revision + 1,
+          });
+          return yield* writeStored(input.threadId, revision, version.document, stored, true);
+        }),
+      );
+    },
+  );
 
   const appendPages: NoteSheets["Service"]["appendPages"] = Effect.fn("NoteSheets.appendPages")(
     function* (input) {
@@ -372,7 +517,7 @@ const make = Effect.gen(function* () {
             onNone: () => 1,
             onSome: (current) => current.revision + 1,
           });
-          yield* writeStored(input.threadId, revision, outcome.document);
+          yield* writeStored(input.threadId, revision, outcome.document, stored);
           return {
             firstPageIndex: outcome.firstPageIndex,
             pageCount: input.pages.length,
@@ -403,7 +548,7 @@ const make = Effect.gen(function* () {
             });
           }
           const revision = stored.value.revision + 1;
-          yield* writeStored(input.threadId, revision, outcome.document);
+          yield* writeStored(input.threadId, revision, outcome.document, stored);
           return {
             removed: outcome.removed,
             pageCount: outcome.pageCount,
@@ -438,7 +583,7 @@ const make = Effect.gen(function* () {
             return yield* new NoteSheetFullError({ threadId: input.threadId, limit: "size" });
           }
           const revision = stored.value.revision + 1;
-          yield* writeStored(input.threadId, revision, outcome.document);
+          yield* writeStored(input.threadId, revision, outcome.document, stored);
           return { revision };
         }),
       );
@@ -538,6 +683,8 @@ const make = Effect.gen(function* () {
     listRecent,
     search,
     save,
+    listHistory,
+    restore,
     savePdf,
     appendPages,
     deletePages,

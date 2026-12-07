@@ -468,7 +468,10 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   type: write on the iPad, ask on the Mac. Name a page ("check my work on page 3") to send that page
   instead. Models that can't read images get a note that the page is attached. An open sheet picks up ink from your other device within a
   few seconds, and **Check** fetches the newest page before it sends. If a page still looks behind,
-  tap the refresh button beside **Synced**.
+  tap the refresh button beside **Synced**. Ink written on the same page on two devices at once
+  lands on that page on both. The server keeps earlier versions of each sheet (up to 50, and always
+  the one before a save that drops pages). To go back, open the page menu and choose **Restore
+  earlier version**.
 - The search button in the toolbar finds typed text, agent text, and page titles across your note
   sheets on this server, and opens the page you pick. Handwriting is not searched.
 - When an agent adds pages to your sheet, its step in the chat shows **On your sheet → Page N**. Tap

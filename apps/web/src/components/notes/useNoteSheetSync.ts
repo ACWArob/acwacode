@@ -184,7 +184,8 @@ function createSyncEngine(config: {
     const outcome = reachedAgentPages ? landOnServerPage(loadedOutcome) : loadedOutcome;
     commit(outcome.state);
     loaded = true;
-    trouble = null;
+    // A merge too large to store holds this device's ink here instead of overwriting the server.
+    trouble = outcome.state.blockedRevision === undefined ? null : "failed";
     if (outcome.decision.kind !== "keep") config.onRemoteDocument(outcome.decision.document);
     config.onFirstLoad();
     settleLoad();

@@ -34,3 +34,15 @@ export const noteSheetSavePdf = createEnvironmentRpcCommand(connectionAtomRuntim
   label: "environment-data:note-sheets:save-pdf",
   tag: WS_METHODS.noteSheetsSavePdf,
 });
+
+export const noteSheetHistory = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:list-history",
+  tag: WS_METHODS.noteSheetsListHistory,
+  staleTimeMs: 0,
+  idleTtlMs: 10_000,
+});
+
+export const noteSheetRestore = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:restore",
+  tag: WS_METHODS.noteSheetsRestore,
+});

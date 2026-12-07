@@ -187,6 +187,7 @@ import {
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
+import { NoteSheetHistoryDialog } from "./NoteSheetHistoryDialog";
 import { NoteSheetQuickStrip, NoteSheetToolbar } from "./NoteSheetToolbar";
 import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
 
@@ -886,6 +887,7 @@ export function NoteSheetPanel(props: {
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const fullScreen = useNoteSheetFullScreen();
   // Full screen: the Pencil tucks the toolbar into a slim strip of pen, eraser and pages.
   const [toolsTucked, setToolsTucked] = useState(false);
@@ -2358,6 +2360,7 @@ export function NoteSheetPanel(props: {
       setRefreshing(true);
       void sync.fresh(FRESH_PAGE_TIMEOUT_MS).then(() => setRefreshing(false));
     },
+    onRestoreVersion: () => setHistoryOpen(true),
   };
 
   // The page may have just been written on another device, so it is pulled before it is attached.
@@ -2429,34 +2432,42 @@ export function NoteSheetPanel(props: {
   );
 
   const toolbar = (
-    <NoteSheetToolbar
-      threadKey={threadKey}
-      syncStatus={sync.status}
-      view={view}
-      tool={tool}
-      colorIndex={colorIndex}
-      widthIndex={widthIndex}
-      busy={busy}
-      refreshing={refreshing}
-      pageStripOpen={stripOpen}
-      actions={actions}
-      {...(fullScreen
-        ? {
-            fullScreen: {
-              study: <NoteStudyBar inline disabled={!view.hasInk || busy} onStudy={study} />,
-              onExit: exitFullScreen,
-            },
-          }
-        : {})}
-      search={<NoteSheetSearchButton threadRef={props.threadRef} />}
-      pdfImport={
-        <NotePdfImportButton
-          threadRef={props.threadRef}
-          disabled={busy}
-          onImported={onPdfImported}
-        />
-      }
-    />
+    <>
+      <NoteSheetHistoryDialog
+        threadRef={props.threadRef}
+        open={historyOpen}
+        onOpenChange={setHistoryOpen}
+        onRestored={() => void sync.fresh(FRESH_PAGE_TIMEOUT_MS)}
+      />
+      <NoteSheetToolbar
+        threadKey={threadKey}
+        syncStatus={sync.status}
+        view={view}
+        tool={tool}
+        colorIndex={colorIndex}
+        widthIndex={widthIndex}
+        busy={busy}
+        refreshing={refreshing}
+        pageStripOpen={stripOpen}
+        actions={actions}
+        {...(fullScreen
+          ? {
+              fullScreen: {
+                study: <NoteStudyBar inline disabled={!view.hasInk || busy} onStudy={study} />,
+                onExit: exitFullScreen,
+              },
+            }
+          : {})}
+        search={<NoteSheetSearchButton threadRef={props.threadRef} />}
+        pdfImport={
+          <NotePdfImportButton
+            threadRef={props.threadRef}
+            disabled={busy}
+            onImported={onPdfImported}
+          />
+        }
+      />
+    </>
   );
   const studyBar = <NoteStudyBar disabled={!view.hasInk || busy} onStudy={study} />;
   const toolsShown = fullScreen && !toolsTucked;
