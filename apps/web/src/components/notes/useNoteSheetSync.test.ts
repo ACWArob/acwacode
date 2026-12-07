@@ -95,7 +95,6 @@ function setup() {
       },
       onFirstLoad: loaded,
       gestureActive: () => false,
-      takeUserEdit: () => true,
       takeErased: () => [],
       canWrite: true,
     });
@@ -146,6 +145,22 @@ describe("note sheet sync", () => {
     await first;
 
     expect(t.replaced).toEqual([]);
+    expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2), doc(1, 2, 3)]);
+    engine.dispose();
+  });
+
+  it("saves every document the iPad hands over, back to back", async () => {
+    const t = setup();
+    server.document = doc(1);
+    server.revision = 1;
+    const engine = t.start(doc(1));
+    engine.reload();
+    await t.firstLoad;
+    engine.edit(doc(1, 2));
+    await engine.save();
+    engine.edit(doc(1, 2, 3));
+    await engine.save();
+
     expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2), doc(1, 2, 3)]);
     engine.dispose();
   });

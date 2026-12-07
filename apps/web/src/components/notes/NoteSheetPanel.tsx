@@ -925,14 +925,12 @@ export function NoteSheetPanel(props: {
   const gestureRef = useRef<Gesture | null>(null);
   const gesturePointerTypeRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
-  const userEditRef = useRef(false);
   // Ink this device erased, by hash, until the sync engine takes it with the next document.
   const erasedRef = useRef<string[]>([]);
   const liveSnapshotTimerRef = useRef<number | null>(null);
   const liveSnapshotSendingRef = useRef<Promise<void>>(Promise.resolve());
   const readOnlyToldRef = useRef(false);
   const syncNoteTimerRef = useRef<number | null>(null);
-  const writtenRef = useRef(serialized);
   const holdTimerRef = useRef<number | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(NOTE_ZOOM_MIN);
@@ -1220,9 +1218,6 @@ export function NoteSheetPanel(props: {
 
   const writeSheet = () => {
     const text = saveSheet(threadKey, sheetRef.current);
-    // An edit undone before it was written leaves nothing for this device to save.
-    if (text === writtenRef.current) userEditRef.current = false;
-    writtenRef.current = text;
     setSerialized(text);
     return text;
   };
@@ -1291,7 +1286,6 @@ export function NoteSheetPanel(props: {
       return;
     }
     if (!remote && contentEdit) {
-      userEditRef.current = true;
       erasedRef.current.push(...erasedInkHashes(previous, next));
     }
     // A page turn or undo from the other hand would leave the drag holding the wrong strokes.
@@ -1344,11 +1338,6 @@ export function NoteSheetPanel(props: {
     serialized,
     takePendingDocument: flushSave,
     gestureActive: () => gestureRef.current !== null,
-    takeUserEdit: () => {
-      const edited = userEditRef.current;
-      userEditRef.current = false;
-      return edited;
-    },
     takeErased: () => {
       const taken = erasedRef.current;
       erasedRef.current = [];

@@ -103,8 +103,6 @@ export function createSyncEngine(config: {
   readonly onFirstLoad: () => void;
   /** A pen or touch gesture is in progress; a remote sheet then waits, or it would drop the stroke. */
   readonly gestureActive: () => boolean;
-  /** Whether the person changed the sheet's content here since the last call; clears it. */
-  readonly takeUserEdit: () => boolean;
   /** Hashes of ink this device erased since the last call; they belong to the next document taken. */
   readonly takeErased: () => ReadonlyArray<string>;
   /** False on every device but the iPad: it then only loads the sheet and never saves. */
@@ -220,8 +218,6 @@ export function createSyncEngine(config: {
     // Erasures not yet in a written document wait for the edit that carries them.
     if (pending === undefined) return;
     takeErased();
-    // Only ink waits to be saved, so a pending save is always the person's own edit.
-    config.takeUserEdit();
     const next = config.canWrite ? onLocalEdit(state, pending) : onViewChange(state, pending);
     if (next !== state) commit(next);
   };
@@ -424,10 +420,8 @@ export function createSyncEngine(config: {
       }),
     edit: (document: string | null) => {
       takeErased();
-      const next =
-        config.canWrite && config.takeUserEdit()
-          ? onLocalEdit(state, document)
-          : onViewChange(state, document);
+      // Every change on the iPad saves: a one-shot edit mark could be taken by an older document.
+      const next = config.canWrite ? onLocalEdit(state, document) : onViewChange(state, document);
       if (next === state) return;
       commit(next);
       push(false);
@@ -479,7 +473,6 @@ export function useNoteSheetSync(options: {
   /** Writes and returns a local save that is still deferred; undefined when none is. */
   readonly takePendingDocument: () => string | null | undefined;
   readonly gestureActive: () => boolean;
-  readonly takeUserEdit: () => boolean;
   readonly takeErased: () => ReadonlyArray<string>;
 }): {
   readonly status: NoteSheetSyncStatus;
@@ -508,14 +501,11 @@ export function useNoteSheetSync(options: {
   const currentDocument = useEffectEvent(() => serialized);
   const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
   const gestureActive = useEffectEvent(() => options.gestureActive());
-  const takeUserEdit = useEffectEvent(() => options.takeUserEdit());
   const takeErased = useEffectEvent(() => options.takeErased());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the server sync loop for this thread, and flushes on hide and reloads on return so other devices' ink shows up
   useEffect(() => {
     if (!canSync) return;
-    // Edits made before sync started are in the initial document; its stored meta says if they are saved.
-    takeUserEdit();
     const engine = createSyncEngine({
       registry,
       threadRef: { environmentId, threadId },
@@ -526,7 +516,6 @@ export function useNoteSheetSync(options: {
       onFirstLoad: () => setFirstLoadDone(true),
       takePendingDocument,
       gestureActive,
-      takeUserEdit,
       takeErased,
       canWrite: isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints),
     });
