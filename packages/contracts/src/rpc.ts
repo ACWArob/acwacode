@@ -373,6 +373,10 @@ import {
   NoteSheetListHistoryInput,
   NoteSheetListHistoryResult,
   NoteSheetRestoreInput,
+  NoteSheetKeepCopyInput,
+  NoteSheetKeepCopyResult,
+  NoteSheetRestoreCopyInput,
+  NoteSheetCopyNotFoundError,
   NoteSheetPutLiveSnapshotInput,
   NoteSheetGetLiveSnapshotInput,
   NoteSheetGetLiveSnapshotResult,
@@ -617,6 +621,8 @@ export const WS_METHODS = {
   noteSheetsSavePdf: "noteSheets.savePdf",
   noteSheetsListHistory: "noteSheets.listHistory",
   noteSheetsRestore: "noteSheets.restore",
+  noteSheetsKeepCopy: "noteSheets.keepCopy",
+  noteSheetsRestoreCopy: "noteSheets.restoreCopy",
   noteSheetsGetAgentPages: "noteSheets.getAgentPages",
   noteSheetsPutLiveSnapshot: "noteSheets.putLiveSnapshot",
   noteSheetsGetLiveSnapshot: "noteSheets.getLiveSnapshot",
@@ -1181,6 +1187,22 @@ const WsNoteSheetsRestoreRpc = Rpc.make(WS_METHODS.noteSheetsRestore, {
   success: NoteSheetSaveResult,
   error: Schema.Union([
     NoteSheetVersionNotFoundError,
+    NoteSheetStorageError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsNoteSheetsKeepCopyRpc = Rpc.make(WS_METHODS.noteSheetsKeepCopy, {
+  payload: NoteSheetKeepCopyInput,
+  success: NoteSheetKeepCopyResult,
+  error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsRestoreCopyRpc = Rpc.make(WS_METHODS.noteSheetsRestoreCopy, {
+  payload: NoteSheetRestoreCopyInput,
+  success: NoteSheetSaveResult,
+  error: Schema.Union([
+    NoteSheetCopyNotFoundError,
     NoteSheetStorageError,
     EnvironmentAuthorizationError,
   ]),
@@ -2540,6 +2562,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsNoteSheetsSavePdfRpc,
   WsNoteSheetsListHistoryRpc,
   WsNoteSheetsRestoreRpc,
+  WsNoteSheetsKeepCopyRpc,
+  WsNoteSheetsRestoreCopyRpc,
   WsNoteSheetsGetAgentPagesRpc,
   WsNoteSheetsPutLiveSnapshotRpc,
   WsNoteSheetsGetLiveSnapshotRpc,

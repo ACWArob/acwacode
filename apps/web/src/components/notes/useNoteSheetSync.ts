@@ -19,6 +19,7 @@ import {
 import {
   noteSheetGet,
   noteSheetGetLiveSnapshot,
+  noteSheetKeepCopy,
   noteSheetPutLiveSnapshot,
   noteSheetRecent,
   noteSheetSave,
@@ -609,6 +610,28 @@ export function fetchNoteSheetLiveSnapshot(
     .catch(() => null);
   return Promise.race([
     fetched,
+    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
+  ]);
+}
+
+/** Keeps a never-overwritten copy of the sheet on the server; null when none was kept in time. */
+export function keepNoteSheetCopy(
+  threadRef: ScopedThreadRef,
+  timeoutMs: number,
+): Promise<string | null> {
+  const kept = runAtomCommand(
+    appAtomRegistry,
+    noteSheetKeepCopy,
+    {
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, reason: "check" },
+    },
+    QUIET,
+  )
+    .then((result) => (result._tag === "Success" ? result.value.copyId : null))
+    .catch(() => null);
+  return Promise.race([
+    kept,
     new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
   ]);
 }

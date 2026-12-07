@@ -186,6 +186,53 @@ describe("NoteSheets", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("keeps a never-overwritten copy on check and on each page turn, for 7 days", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const { stateDir } = yield* ServerConfig.ServerConfig;
+      const threadId = WORKTREE_THREAD;
+      const dir = `${stateDir}/note-sheet-copies/${Buffer.from(threadId).toString("hex")}`;
+      const stroke = (n: number) => ({ t: "p", c: "#000", w: 3, d: [n, n, 0.5] });
+      const sheet = (pages: ReadonlyArray<unknown>) =>
+        JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
+      expect(yield* sheets.keepCopy({ threadId, reason: "check" })).toEqual({ copyId: null });
+
+      yield* sheets.save({ threadId, document: sheet([[stroke(1), stroke(2)]]), baseRevision: 0 });
+      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 0, device: "iPad", pngBase64: "AAAA" });
+      const first = yield* sheets.keepCopy({ threadId, reason: "check" });
+      const second = yield* sheets.keepCopy({ threadId, reason: "check" });
+      expect(first.copyId).not.toBeNull();
+      expect(second.copyId).not.toBe(first.copyId);
+      // A page turn keeps a copy carrying the page just left.
+      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 1, device: "iPad", pngBase64: "BBBB" });
+      yield* sheets.putLiveSnapshot({ threadId, pageIndex: 1, device: "iPad", pngBase64: "CCCC" });
+      const names = (yield* fileSystem.readDirectory(dir)).toSorted();
+      expect(names.filter((name) => name.endsWith(".json"))).toHaveLength(3);
+      const pageCopy = names.find((name) => name.endsWith("-page.png"));
+      expect(pageCopy).toBeDefined();
+      expect(Buffer.from(yield* fileSystem.readFile(`${dir}/${pageCopy}`)).toString("base64")).toBe(
+        "AAAA",
+      );
+
+      // Restoring a copy brings erased ink back and keeps ink drawn since.
+      yield* sheets.save({ threadId, document: sheet([[stroke(1), stroke(3)]]), baseRevision: 1 });
+      yield* sheets.restoreCopy({ threadId, copyId: first.copyId! });
+      expect(JSON.parse((yield* sheets.get({ threadId })).document ?? "{}").pages).toEqual([
+        [stroke(1), stroke(3), stroke(2)],
+      ]);
+
+      yield* TestClock.adjust("8 days");
+      yield* sheets.keepCopy({ threadId, reason: "check" });
+      expect(
+        (yield* fileSystem.readDirectory(dir)).filter((n) => n.endsWith(".json")),
+      ).toHaveLength(1);
+      const gone = yield* sheets.restoreCopy({ threadId, copyId: first.copyId! }).pipe(Effect.flip);
+      expect(gone._tag).toBe("NoteSheetCopyNotFoundError");
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("refuses a save from a stale revision and keeps the stored sheet", () => {
     const { layer } = setup();
     return Effect.gen(function* () {

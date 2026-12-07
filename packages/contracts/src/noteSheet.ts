@@ -111,6 +111,36 @@ export class NoteSheetVersionNotFoundError extends Schema.TaggedError<NoteSheetV
   }
 }
 
+/** A full copy of the sheet kept on "check my work" and on page turns; never overwritten. */
+export const NoteSheetKeepCopyInput = Schema.Struct({
+  threadId: ThreadId,
+  reason: Schema.Literals(["check", "page"]),
+});
+export type NoteSheetKeepCopyInput = typeof NoteSheetKeepCopyInput.Type;
+
+export const NoteSheetCopyId = Schema.String.check(Schema.isPattern(/^\d{1,16}-(?:check|page)$/));
+
+export const NoteSheetKeepCopyResult = Schema.Struct({
+  /** Null when the thread has no saved sheet yet. */
+  copyId: Schema.NullOr(NoteSheetCopyId),
+});
+export type NoteSheetKeepCopyResult = typeof NoteSheetKeepCopyResult.Type;
+
+export const NoteSheetRestoreCopyInput = Schema.Struct({
+  threadId: ThreadId,
+  copyId: NoteSheetCopyId,
+});
+export type NoteSheetRestoreCopyInput = typeof NoteSheetRestoreCopyInput.Type;
+
+export class NoteSheetCopyNotFoundError extends Schema.TaggedError<NoteSheetCopyNotFoundError>()(
+  "NoteSheetCopyNotFoundError",
+  { threadId: ThreadId, copyId: Schema.String },
+) {
+  override get message(): string {
+    return "This copy of the note sheet is no longer kept (copies last 7 days).";
+  }
+}
+
 export const NoteSheetSavePdfInput = Schema.Struct({
   threadId: ThreadId,
   fileName: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),

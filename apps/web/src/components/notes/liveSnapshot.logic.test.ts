@@ -6,6 +6,8 @@ import {
   liveSnapshotCaption,
   liveSnapshotFileName,
   LIVE_SNAPSHOT_MAX_AGE_MS,
+  noteCopyIdOf,
+  withNoteCopy,
 } from "./liveSnapshot.logic";
 
 const snapshot = { pageIndex: 3, device: "iPad", ageMs: 3_000 };
@@ -34,6 +36,17 @@ describe("liveSnapshotCaption", () => {
     expect(name.startsWith("notes-page-4")).toBe(true);
     expect(liveSnapshotCaption(name)).toBe("iPad page 4 · 3s ago");
     expect(liveSnapshotCaption("notes-page-4.png")).toBeNull();
+  });
+
+  it("carries the kept copy's id without changing the label", () => {
+    const live = withNoteCopy(liveSnapshotFileName(snapshot), "1796671061459-check");
+    expect(liveSnapshotCaption(live)).toBe("iPad page 4 · 3s ago");
+    expect(noteCopyIdOf(live)).toBe("1796671061459-check");
+    expect(noteCopyIdOf(withNoteCopy("notes-page-2.png", "1796671061459-check"))).toBe(
+      "1796671061459-check",
+    );
+    expect(noteCopyIdOf("notes-page-2.png")).toBeNull();
+    expect(noteCopyIdOf("photo · copy 1796671061459-check.png")).toBeNull();
   });
 
   it("shows minutes past a minute", () => {

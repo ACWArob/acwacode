@@ -85,8 +85,17 @@ import {
   requestedNotePage,
 } from "../notes/noteSheetPageSource";
 import type { NoteSheet } from "../notes/NoteSheet.logic";
-import { chooseLiveSnapshot, liveSnapshotFileName } from "../notes/liveSnapshot.logic";
-import { fetchNoteSheetLiveSnapshot, freshNoteSheetForSend } from "../notes/useNoteSheetSync";
+import {
+  asksToCheckWork,
+  chooseLiveSnapshot,
+  liveSnapshotFileName,
+  withNoteCopy,
+} from "../notes/liveSnapshot.logic";
+import {
+  fetchNoteSheetLiveSnapshot,
+  freshNoteSheetForSend,
+  keepNoteSheetCopy,
+} from "../notes/useNoteSheetSync";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -1088,15 +1097,28 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         return;
       }
+      // "Check my work" keeps a copy of the whole sheet that is never overwritten.
+      const copyId =
+        fetchesNotePage && (notePage !== null || asksToCheckWork(typedMessageText))
+          ? await keepNoteSheetCopy(
+              scopeThreadRef(activeThread.environmentId, threadIdForSend),
+              NOTE_PAGE_FRESH_TIMEOUT_MS,
+            )
+          : null;
       if (notePage && notePage.file.size <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
+        const file = copyId
+          ? new File([notePage.file], withNoteCopy(notePage.file.name, copyId), {
+              type: notePage.file.type,
+            })
+          : notePage.file;
         const image = {
           type: "image",
           id: randomUUID(),
-          name: notePage.file.name,
-          mimeType: notePage.file.type,
-          sizeBytes: notePage.file.size,
-          previewUrl: URL.createObjectURL(notePage.file),
-          file: notePage.file,
+          name: file.name,
+          mimeType: file.type,
+          sizeBytes: file.size,
+          previewUrl: URL.createObjectURL(file),
+          file,
         } satisfies ComposerImageAttachment;
         sendSnapshot.images.push(image);
         composerAttachmentsSnapshot.push(image);

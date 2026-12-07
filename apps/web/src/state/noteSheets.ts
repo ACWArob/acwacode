@@ -42,6 +42,16 @@ export const noteSheetHistory = createEnvironmentRpcQueryAtomFamily(connectionAt
   idleTtlMs: 10_000,
 });
 
+export const noteSheetKeepCopy = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:keep-copy",
+  tag: WS_METHODS.noteSheetsKeepCopy,
+});
+
+export const noteSheetRestoreCopy = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:restore-copy",
+  tag: WS_METHODS.noteSheetsRestoreCopy,
+});
+
 export const noteSheetRestore = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "environment-data:note-sheets:restore",
   tag: WS_METHODS.noteSheetsRestore,

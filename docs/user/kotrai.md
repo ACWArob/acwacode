@@ -473,9 +473,12 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   beside your iPad, never saves over it; turning pages there changes nothing until you write on
   it. If a save can't reach the server, the sheet says **Not saved**, keeps the ink on that device
   and keeps retrying until it goes through. Ink written on the same page on two devices at once
-  lands on that page on both. The server keeps earlier versions of each sheet (up to 50, and always
-  the one before a save that drops pages). To go back, open the page menu and choose **Restore
-  earlier version**.
+  lands on that page on both. The server keeps every earlier version of each sheet for 48 hours
+  (then the newest 50). To go back, open the page menu and choose **Restore earlier version**.
+  Restoring adds that version's writing back and never removes anything written since.
+- Every "check my work" and every page turn on the writing device also keeps a full copy of the
+  sheet that is never overwritten, for 7 days. The page sent with "check my work" shows
+  **Restore this copy** in the chat.
 - The search button in the toolbar finds typed text, agent text, and page titles across your note
   sheets on this server, and opens the page you pick. Handwriting is not searched.
 - Pages an agent makes (hints, solutions, worksheets, cheat sheets) never go onto your handwritten

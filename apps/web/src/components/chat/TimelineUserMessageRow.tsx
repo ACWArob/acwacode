@@ -1,5 +1,6 @@
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
-import { liveSnapshotCaption } from "../notes/liveSnapshot.logic";
+import { liveSnapshotCaption, noteCopyIdOf } from "../notes/liveSnapshot.logic";
+import { NoteCopyRestoreButton } from "../notes/NoteCopyRestoreButton";
 import { splitHandoffHint } from "@t3tools/shared/localHandoff";
 import { Badge } from "../ui/badge";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -776,6 +777,14 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/80 px-1 text-2xs text-muted-foreground">
                 {liveSnapshotCaption(image.name)}
               </span>
+            ) : null}
+            {ctx.threadRef && noteCopyIdOf(image.name) ? (
+              <div className="absolute top-1 right-1">
+                <NoteCopyRestoreButton
+                  threadRef={ctx.threadRef}
+                  copyId={noteCopyIdOf(image.name) ?? ""}
+                />
+              </div>
             ) : null}
             {image.previewUrl && image.source?.kind === "snap-shot" ? (
               <SnapShotAttachmentDetails source={image.source} />

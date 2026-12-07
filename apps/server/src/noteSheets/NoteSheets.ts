@@ -13,6 +13,10 @@ import {
   type NoteSheetListHistoryResult,
   type NoteSheetRestoreInput,
   NoteSheetVersionNotFoundError,
+  NoteSheetCopyNotFoundError,
+  type NoteSheetKeepCopyInput,
+  type NoteSheetKeepCopyResult,
+  type NoteSheetRestoreCopyInput,
   type NoteSheetGetInput,
   type NoteSheetGetResult,
   NoteSheetInvalidPdfError,
@@ -103,6 +107,12 @@ type SheetKind = "user" | "agent";
 
 /** `<revision>-<pageCount>-<savedAtMillis>.json` in a sheet's history folder. */
 const HISTORY_FILE_NAME = /^(\d+)-(\d+)-(\d+)\.json$/;
+/** Copies kept on "check my work" and page turns last this long. */
+const COPY_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+/** A copy carries the live page only when it is this fresh. */
+const COPY_LIVE_PNG_MAX_AGE_MS = 10 * 60 * 1000;
+const COPY_FILE_NAME = /^(\d+)-(check|page)\.(json|png)$/;
+
 /** Every replaced version is kept this long; older ones beyond the newest NOTE_SHEET_HISTORY_LIMIT go. */
 const HISTORY_KEEP_ALL_MS = 48 * 60 * 60 * 1000;
 
@@ -228,6 +238,15 @@ export class NoteSheets extends Context.Service<
       readonly threadId: ThreadId;
     }) => Effect.Effect<NoteSheetSummary, NoteSheetMalformedError | NoteSheetStorageError>;
     /** Keeps only the latest page image a writing device showed, in memory. */
+    /** Writes a never-overwritten copy of the sheet, with the live page PNG when it is fresh. */
+    readonly keepCopy: (
+      input: NoteSheetKeepCopyInput,
+    ) => Effect.Effect<NoteSheetKeepCopyResult, NoteSheetStorageError>;
+    /** Merges a kept copy's ink back into the sheet; never drops current ink. */
+    readonly restoreCopy: (
+      input: NoteSheetRestoreCopyInput,
+    ) => Effect.Effect<NoteSheetSaveResult, NoteSheetCopyNotFoundError | NoteSheetStorageError>;
+    /** Also keeps a copy when the writing device turns to another page. */
     readonly putLiveSnapshot: (input: NoteSheetPutLiveSnapshotInput) => Effect.Effect<void>;
     readonly getLiveSnapshot: (
       input: NoteSheetGetLiveSnapshotInput,
@@ -485,6 +504,19 @@ const make = Effect.gen(function* () {
     },
   );
 
+  /** Adds an older document's ink back and never drops newer ink; the replaced version is kept. */
+  const mergeIntoSheet = Effect.fnUntraced(function* (threadId: ThreadId, olderDocument: string) {
+    const stored = yield* readStored(threadId);
+    const revision = Option.match(stored, {
+      onNone: () => 1,
+      onSome: (current) => current.revision + 1,
+    });
+    const current = Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+    const older = parseStoredSheet(olderDocument);
+    const document = (current && older && mergeRestoredSheet(current, older)) ?? olderDocument;
+    return yield* writeStored(threadId, revision, document, stored);
+  });
+
   const restore: NoteSheets["Service"]["restore"] = Effect.fn("NoteSheets.restore")(
     function* (input) {
       return yield* writeLock.withPermits(1)(
@@ -503,18 +535,7 @@ const make = Effect.gen(function* () {
           const version = yield* decodeStoredNoteSheet(raw).pipe(
             Effect.mapError(storageError("decode")),
           );
-          const stored = yield* readStored(input.threadId);
-          const revision = Option.match(stored, {
-            onNone: () => 1,
-            onSome: (current) => current.revision + 1,
-          });
-          // Restoring adds the version's ink back and never drops newer ink; the replaced
-          // version is kept either way.
-          const current = Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
-          const older = parseStoredSheet(version.document);
-          const document =
-            (current && older && mergeRestoredSheet(current, older)) ?? version.document;
-          return yield* writeStored(input.threadId, revision, document, stored);
+          return yield* mergeIntoSheet(input.threadId, version.document);
         }),
       );
     },
@@ -720,10 +741,104 @@ const make = Effect.gen(function* () {
     }
   >();
 
+  const copiesDir = (threadId: ThreadId) =>
+    path.join(config.stateDir, "note-sheet-copies", Buffer.from(threadId, "utf8").toString("hex"));
+
+  const writeCopy = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    reason: "check" | "page",
+    pngBase64: string | null,
+  ) {
+    const storageError = (operation: "read" | "write") => (cause: unknown) =>
+      new NoteSheetStorageError({ threadId, operation, cause });
+    const stored = yield* readStored(threadId);
+    if (Option.isNone(stored)) return { copyId: null };
+    const dir = copiesDir(threadId);
+    yield* fileSystem
+      .makeDirectory(dir, { recursive: true })
+      .pipe(Effect.mapError(storageError("write")));
+    const names = yield* fileSystem.readDirectory(dir).pipe(Effect.mapError(storageError("read")));
+    const now = yield* Clock.currentTimeMillis;
+    const taken = new Set(names.map((name) => name.split(".")[0]));
+    // Ids are unique per millisecond, so a copy is never written over another.
+    let at = now;
+    while (taken.has(`${at}-check`) || taken.has(`${at}-page`)) at += 1;
+    const copyId = `${at}-${reason}`;
+    const contents = yield* encodeStoredNoteSheet(stored.value).pipe(
+      Effect.mapError(storageError("write")),
+    );
+    const write = (name: string, data: string | Uint8Array) =>
+      (typeof data === "string"
+        ? writeFileStringAtomically({ filePath: path.join(dir, name), contents: data })
+        : fileSystem.writeFile(path.join(dir, name), data)
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.mapError(storageError("write")),
+      );
+    if (pngBase64 !== null) yield* write(`${copyId}.png`, Buffer.from(pngBase64, "base64"));
+    yield* write(`${copyId}.json`, contents);
+    for (const name of names) {
+      const match = COPY_FILE_NAME.exec(name);
+      if (match && Number(match[1]) < now - COPY_KEEP_MS) {
+        yield* fileSystem.remove(path.join(dir, name)).pipe(Effect.ignore);
+      }
+    }
+    return { copyId };
+  });
+
+  const keepCopy: NoteSheets["Service"]["keepCopy"] = Effect.fn("NoteSheets.keepCopy")(
+    function* (input) {
+      const now = yield* Clock.currentTimeMillis;
+      const live = liveSnapshots.get(input.threadId);
+      const png = live && now - live.at <= COPY_LIVE_PNG_MAX_AGE_MS ? live.pngBase64 : null;
+      return yield* writeLock.withPermits(1)(writeCopy(input.threadId, input.reason, png));
+    },
+  );
+
+  const restoreCopy: NoteSheets["Service"]["restoreCopy"] = Effect.fn("NoteSheets.restoreCopy")(
+    function* (input) {
+      return yield* writeLock.withPermits(1)(
+        Effect.gen(function* () {
+          const raw = yield* fileSystem
+            .readFileString(path.join(copiesDir(input.threadId), `${input.copyId}.json`))
+            .pipe(
+              Effect.catchTags({
+                PlatformError: (cause) =>
+                  cause.reason._tag === "NotFound"
+                    ? Effect.fail(new NoteSheetCopyNotFoundError(input))
+                    : Effect.fail(
+                        new NoteSheetStorageError({
+                          threadId: input.threadId,
+                          operation: "read",
+                          cause,
+                        }),
+                      ),
+              }),
+            );
+          const copy = yield* decodeStoredNoteSheet(raw).pipe(
+            Effect.mapError(
+              (cause) =>
+                new NoteSheetStorageError({ threadId: input.threadId, operation: "decode", cause }),
+            ),
+          );
+          return yield* mergeIntoSheet(input.threadId, copy.document);
+        }),
+      );
+    },
+  );
+
   const putLiveSnapshot: NoteSheets["Service"]["putLiveSnapshot"] = Effect.fn(
     "NoteSheets.putLiveSnapshot",
   )(function* (input) {
     const at = yield* Clock.currentTimeMillis;
+    const previous = liveSnapshots.get(input.threadId);
+    if (previous && previous.pageIndex !== input.pageIndex) {
+      // The copy carries the page just left, as it last looked.
+      yield* writeLock
+        .withPermits(1)(writeCopy(input.threadId, "page", previous.pngBase64))
+        .pipe(Effect.catchCause((cause) => Effect.logWarning("note sheet copy not kept", cause)));
+    }
     liveSnapshots.set(input.threadId, {
       pageIndex: input.pageIndex,
       device: input.device,
@@ -743,6 +858,8 @@ const make = Effect.gen(function* () {
   });
 
   return NoteSheets.of({
+    keepCopy,
+    restoreCopy,
     putLiveSnapshot,
     getLiveSnapshot,
     get,
