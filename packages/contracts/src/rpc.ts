@@ -373,6 +373,9 @@ import {
   NoteSheetListHistoryInput,
   NoteSheetListHistoryResult,
   NoteSheetRestoreInput,
+  NoteSheetPutLiveSnapshotInput,
+  NoteSheetGetLiveSnapshotInput,
+  NoteSheetGetLiveSnapshotResult,
   NoteSheetVersionNotFoundError,
   NoteSheetSavePdfInput,
   NoteSheetSearchInput,
@@ -615,6 +618,8 @@ export const WS_METHODS = {
   noteSheetsListHistory: "noteSheets.listHistory",
   noteSheetsRestore: "noteSheets.restore",
   noteSheetsGetAgentPages: "noteSheets.getAgentPages",
+  noteSheetsPutLiveSnapshot: "noteSheets.putLiveSnapshot",
+  noteSheetsGetLiveSnapshot: "noteSheets.getLiveSnapshot",
   uiSendCommand: "ui.sendCommand",
   uiSubscribeCommands: "ui.subscribeCommands",
   serverGetSettings: "server.getSettings",
@@ -1152,6 +1157,17 @@ const WsNoteSheetsGetAgentPagesRpc = Rpc.make(WS_METHODS.noteSheetsGetAgentPages
   payload: NoteSheetGetInput,
   success: NoteSheetGetResult,
   error: Schema.Union([NoteSheetStorageError, EnvironmentAuthorizationError]),
+});
+
+const WsNoteSheetsPutLiveSnapshotRpc = Rpc.make(WS_METHODS.noteSheetsPutLiveSnapshot, {
+  payload: NoteSheetPutLiveSnapshotInput,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsNoteSheetsGetLiveSnapshotRpc = Rpc.make(WS_METHODS.noteSheetsGetLiveSnapshot, {
+  payload: NoteSheetGetLiveSnapshotInput,
+  success: NoteSheetGetLiveSnapshotResult,
+  error: EnvironmentAuthorizationError,
 });
 
 const WsNoteSheetsListHistoryRpc = Rpc.make(WS_METHODS.noteSheetsListHistory, {
@@ -2525,6 +2541,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsNoteSheetsListHistoryRpc,
   WsNoteSheetsRestoreRpc,
   WsNoteSheetsGetAgentPagesRpc,
+  WsNoteSheetsPutLiveSnapshotRpc,
+  WsNoteSheetsGetLiveSnapshotRpc,
   WsUiSendCommandRpc,
   WsUiSubscribeCommandsRpc,
   WsPeerLinksLinkRpc,

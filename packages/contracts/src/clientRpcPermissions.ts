@@ -61,6 +61,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // A note sheet belongs to its thread, so editing one is operating the thread.
   [WS_METHODS.noteSheetsSave]: AuthOrchestrationOperateScope,
   [WS_METHODS.noteSheetsRestore]: AuthOrchestrationOperateScope,
+  [WS_METHODS.noteSheetsPutLiveSnapshot]: AuthOrchestrationOperateScope,
   // Writes a file into the thread's project folder, as saving a file in the editor does.
   [WS_METHODS.noteSheetsSavePdf]: AuthFilesystemWriteScope,
   // Turns pages or opens notes on the thread's other devices, as operating it there would.

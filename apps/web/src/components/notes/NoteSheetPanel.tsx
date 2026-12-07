@@ -186,15 +186,21 @@ import {
   setNotePdfContext,
 } from "./notePdfSource";
 import { planPdfPages } from "./notePdfSource.logic";
+import { liveSnapshotDevice } from "./liveSnapshot.logic";
 import { registerNoteSheetPageSource, sheetPageFingerprint } from "./noteSheetPageSource";
 import { NoteAgentPagesDialog } from "./NoteAgentPagesDialog";
 import { closeAgentPagesView, useAgentPagesView } from "./noteSheetAgentPages";
 import { NoteSheetHistoryDialog } from "./NoteSheetHistoryDialog";
 import { NoteSheetQuickStrip, NoteSheetToolbar } from "./NoteSheetToolbar";
-import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync";
+import {
+  putNoteSheetLiveSnapshot,
+  saveNoteSheetPdfToProject,
+  useNoteSheetSync,
+} from "./useNoteSheetSync";
 
 const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
+const LIVE_SNAPSHOT_IDLE_MS = 1_000;
 /** How long Check or Refresh waits for the server's newest page before using the one shown. */
 const FRESH_PAGE_TIMEOUT_MS = 4_000;
 /** The Sync button waits this long for the save and the load before saying the server is slow. */
@@ -916,6 +922,8 @@ export function NoteSheetPanel(props: {
   const gesturePointerTypeRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
   const userEditRef = useRef(false);
+  const liveSnapshotTimerRef = useRef<number | null>(null);
+  const wroteHereRef = useRef(false);
   const syncNoteTimerRef = useRef<number | null>(null);
   const writtenRef = useRef(serialized);
   const holdTimerRef = useRef<number | null>(null);
@@ -1224,6 +1232,19 @@ export function NoteSheetPanel(props: {
    * `deferSave` (strokes and erasing) leaves serializing, storage and sync until the pen has
    * rested, so quick strokes do not wait on them; sync takes a pending save before it reloads.
    */
+  /** Only a device that wrote here sends what it shows, so a viewer never replaces the writer's page. */
+  const scheduleLiveSnapshot = () => {
+    if (liveSnapshotTimerRef.current !== null) window.clearTimeout(liveSnapshotTimerRef.current);
+    liveSnapshotTimerRef.current = window.setTimeout(() => {
+      liveSnapshotTimerRef.current = null;
+      const sheet = sheetRef.current;
+      const device = liveSnapshotDevice(navigator.userAgent, navigator.maxTouchPoints);
+      void pageFile(sheet, sheet.current)
+        .then((file) => putNoteSheetLiveSnapshot(props.threadRef, sheet.current, device, file))
+        .catch(() => undefined);
+    }, LIVE_SNAPSHOT_IDLE_MS);
+  };
+
   const commit = (next: NoteSheet, redraw: boolean, deferSave = false, remote = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
@@ -1235,6 +1256,13 @@ export function NoteSheetPanel(props: {
     if (gestureRef.current?.kind === "transform") abandonGesture();
     if (selectionRef.current) setSelection(null);
     sheetRef.current = next;
+    if (!remote) {
+      const contentEdit = next.pages !== previous.pages || next.paper !== previous.paper;
+      if (contentEdit) wroteHereRef.current = true;
+      if (wroteHereRef.current && (contentEdit || next.current !== previous.current)) {
+        scheduleLiveSnapshot();
+      }
+    }
     const nextView = sheetView(next);
     setView((current) => (sameView(current, nextView) ? current : nextView));
     scheduleStrip(deferSave);

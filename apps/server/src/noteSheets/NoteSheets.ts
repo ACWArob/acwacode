@@ -27,9 +27,13 @@ import {
   NoteSheetTooLargeError,
   NoteSheetWorkspaceNotFoundError,
   ThreadId,
+  type NoteSheetGetLiveSnapshotInput,
+  type NoteSheetGetLiveSnapshotResult,
+  type NoteSheetPutLiveSnapshotInput,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { NOTE_SHEET_MAX_PAGES, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -222,6 +226,11 @@ export class NoteSheets extends Context.Service<
     readonly summarize: (input: {
       readonly threadId: ThreadId;
     }) => Effect.Effect<NoteSheetSummary, NoteSheetMalformedError | NoteSheetStorageError>;
+    /** Keeps only the latest page image a writing device showed, in memory. */
+    readonly putLiveSnapshot: (input: NoteSheetPutLiveSnapshotInput) => Effect.Effect<void>;
+    readonly getLiveSnapshot: (
+      input: NoteSheetGetLiveSnapshotInput,
+    ) => Effect.Effect<NoteSheetGetLiveSnapshotResult>;
   }
 >()("t3/noteSheets/NoteSheets") {}
 
@@ -712,7 +721,41 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const liveSnapshots = new Map<
+    ThreadId,
+    {
+      readonly pageIndex: number;
+      readonly device: string;
+      readonly pngBase64: string;
+      readonly at: number;
+    }
+  >();
+
+  const putLiveSnapshot: NoteSheets["Service"]["putLiveSnapshot"] = Effect.fn(
+    "NoteSheets.putLiveSnapshot",
+  )(function* (input) {
+    const at = yield* Clock.currentTimeMillis;
+    liveSnapshots.set(input.threadId, {
+      pageIndex: input.pageIndex,
+      device: input.device,
+      pngBase64: input.pngBase64,
+      at,
+    });
+  });
+
+  const getLiveSnapshot: NoteSheets["Service"]["getLiveSnapshot"] = Effect.fn(
+    "NoteSheets.getLiveSnapshot",
+  )(function* (input) {
+    const stored = liveSnapshots.get(input.threadId);
+    if (!stored) return { snapshot: null };
+    const now = yield* Clock.currentTimeMillis;
+    const { at, ...rest } = stored;
+    return { snapshot: { ...rest, ageMs: Math.max(0, now - at) } };
+  });
+
   return NoteSheets.of({
+    putLiveSnapshot,
+    getLiveSnapshot,
     get,
     listRecent,
     search,

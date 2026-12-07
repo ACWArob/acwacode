@@ -227,3 +227,30 @@ export const RemoteUiCommandsSubscribeInput = Schema.Struct({
   clientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
 });
 export type RemoteUiCommandsSubscribeInput = typeof RemoteUiCommandsSubscribeInput.Type;
+
+/** Base64 of the PNG a writing device shows; the server keeps only the latest per thread. */
+const NOTE_SHEET_LIVE_SNAPSHOT_MAX_BASE64 = 12 * 1024 * 1024;
+
+export const NoteSheetPutLiveSnapshotInput = Schema.Struct({
+  threadId: ThreadId,
+  pageIndex: NonNegativeInt,
+  device: TrimmedNonEmptyString.check(Schema.isMaxLength(40)),
+  pngBase64: Schema.String.check(Schema.isMaxLength(NOTE_SHEET_LIVE_SNAPSHOT_MAX_BASE64)),
+});
+export type NoteSheetPutLiveSnapshotInput = typeof NoteSheetPutLiveSnapshotInput.Type;
+
+export const NoteSheetGetLiveSnapshotInput = Schema.Struct({ threadId: ThreadId });
+export type NoteSheetGetLiveSnapshotInput = typeof NoteSheetGetLiveSnapshotInput.Type;
+
+export const NoteSheetGetLiveSnapshotResult = Schema.Struct({
+  snapshot: Schema.NullOr(
+    Schema.Struct({
+      pageIndex: NonNegativeInt,
+      device: Schema.String,
+      pngBase64: Schema.String,
+      /** Measured on the server, so device clocks never skew it. */
+      ageMs: NonNegativeInt,
+    }),
+  ),
+});
+export type NoteSheetGetLiveSnapshotResult = typeof NoteSheetGetLiveSnapshotResult.Type;

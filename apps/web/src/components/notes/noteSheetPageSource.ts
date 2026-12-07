@@ -176,7 +176,7 @@ export function registerNoteSheetPageSource(
   };
 }
 
-function readNoteSheetAutoSend(threadKey: string): boolean {
+export function readNoteSheetAutoSend(threadKey: string): boolean {
   try {
     return window.localStorage.getItem(preferenceKey(threadKey)) !== "off";
   } catch {

@@ -51,3 +51,13 @@ export const noteSheetGetAgentPages = createEnvironmentRpcCommand(connectionAtom
   label: "environment-data:note-sheets:get-agent-pages",
   tag: WS_METHODS.noteSheetsGetAgentPages,
 });
+
+export const noteSheetPutLiveSnapshot = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:put-live-snapshot",
+  tag: WS_METHODS.noteSheetsPutLiveSnapshot,
+});
+
+export const noteSheetGetLiveSnapshot = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "environment-data:note-sheets:get-live-snapshot",
+  tag: WS_METHODS.noteSheetsGetLiveSnapshot,
+});

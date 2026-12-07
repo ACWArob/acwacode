@@ -79,11 +79,14 @@ import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import {
   markNoteSheetPageSent,
+  type NoteSheetPage,
   noteSheetPageForSend,
+  readNoteSheetAutoSend,
   requestedNotePage,
 } from "../notes/noteSheetPageSource";
 import type { NoteSheet } from "../notes/NoteSheet.logic";
-import { freshNoteSheetForSend } from "../notes/useNoteSheetSync";
+import { chooseLiveSnapshot, liveSnapshotFileName } from "../notes/liveSnapshot.logic";
+import { fetchNoteSheetLiveSnapshot, freshNoteSheetForSend } from "../notes/useNoteSheetSync";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -1034,23 +1037,40 @@ export function useComposerSend(input: ComposerSendInput) {
       .getState()
       .getComposerDraft(composerDraftTarget);
     const fetchesNotePage = mayCarryNotePage && isServerThread;
+    let liveNotePage: NoteSheetPage | null = null;
     if (fetchesNotePage) {
-      // "Check my work" right after writing on the iPad needs the page it saved since the last prefetch.
+      // "Check my work" attaches exactly the page the writing device shows when it sent one lately.
       sendInFlightRef.current = true;
-      await freshNoteSheetForSend(
-        scopeThreadRef(activeThread.environmentId, threadIdForSend),
-        NOTE_PAGE_FRESH_TIMEOUT_MS,
-      );
+      const noteThreadRef = scopeThreadRef(activeThread.environmentId, threadIdForSend);
+      const live =
+        !readNoteSheetAutoSend(notePageThreadKey) ||
+        composerAttachmentsSnapshot.some((attachment) => attachment.name.startsWith("notes-page-"))
+          ? null
+          : chooseLiveSnapshot(
+              typedMessageText,
+              await fetchNoteSheetLiveSnapshot(noteThreadRef, NOTE_PAGE_FRESH_TIMEOUT_MS),
+            );
+      if (live) {
+        liveNotePage = {
+          file: new File([live.png], liveSnapshotFileName(live), { type: "image/png" }),
+          fingerprint: "",
+          named: true,
+        };
+      } else {
+        await freshNoteSheetForSend(noteThreadRef, NOTE_PAGE_FRESH_TIMEOUT_MS);
+      }
       sendInFlightRef.current = false;
     }
-    const pendingNotePage = mayCarryNotePage
-      ? noteSheetPageForSend(
-          notePageThreadKey,
-          composerAttachmentsSnapshot.map((attachment) => attachment.name),
-          isServerThread ? renderNoteSheetPage : null,
-          requestedNotePage(typedMessageText),
-        )
-      : null;
+    const pendingNotePage = liveNotePage
+      ? Promise.resolve(liveNotePage)
+      : mayCarryNotePage
+        ? noteSheetPageForSend(
+            notePageThreadKey,
+            composerAttachmentsSnapshot.map((attachment) => attachment.name),
+            isServerThread ? renderNoteSheetPage : null,
+            requestedNotePage(typedMessageText),
+          )
+        : null;
     let sentNotePageFingerprint: string | null = null;
     if (pendingNotePage || fetchesNotePage) {
       sendInFlightRef.current = true;

@@ -1,4 +1,5 @@
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
+import { liveSnapshotCaption } from "../notes/liveSnapshot.logic";
 import { splitHandoffHint } from "@t3tools/shared/localHandoff";
 import { Badge } from "../ui/badge";
 import { filePreviewKind } from "@t3tools/shared/filePreview";
@@ -703,7 +704,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           <div
             key={image.id}
             className={cn(
-              "bg-background/70",
+              "relative bg-background/70",
               image.source?.kind === "snap-shot" && image.previewUrl
                 ? cn(
                     "col-span-2",
@@ -771,6 +772,11 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 {image.name}
               </div>
             )}
+            {liveSnapshotCaption(image.name) ? (
+              <span className="pointer-events-none absolute bottom-1 left-1 rounded bg-background/80 px-1 text-2xs text-muted-foreground">
+                {liveSnapshotCaption(image.name)}
+              </span>
+            ) : null}
             {image.previewUrl && image.source?.kind === "snap-shot" ? (
               <SnapShotAttachmentDetails source={image.source} />
             ) : null}

@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import { composeNotePage, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
 
 import * as ServerConfig from "../config.ts";
@@ -154,6 +155,32 @@ describe("NoteSheets", () => {
           { threadId: PROJECT_THREAD, updatedAt: "1970-01-01T00:33:20.000Z" },
           { threadId: WORKTREE_THREAD, updatedAt: "1970-01-01T00:16:40.000Z" },
         ],
+      });
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("keeps only the latest live snapshot, aged by the server clock", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      expect(yield* sheets.getLiveSnapshot({ threadId: WORKTREE_THREAD })).toEqual({
+        snapshot: null,
+      });
+      yield* sheets.putLiveSnapshot({
+        threadId: WORKTREE_THREAD,
+        pageIndex: 0,
+        device: "iPad",
+        pngBase64: "old",
+      });
+      yield* sheets.putLiveSnapshot({
+        threadId: WORKTREE_THREAD,
+        pageIndex: 3,
+        device: "iPad",
+        pngBase64: "new",
+      });
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* sheets.getLiveSnapshot({ threadId: WORKTREE_THREAD })).toEqual({
+        snapshot: { pageIndex: 3, device: "iPad", pngBase64: "new", ageMs: 3_000 },
       });
     }).pipe(Effect.provide(layer));
   });

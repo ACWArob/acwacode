@@ -2806,6 +2806,8 @@ export const layerWsRpc = (
         [WS_METHODS.noteSheetsListHistory]: (input) => noteSheets.listHistory(input),
         [WS_METHODS.noteSheetsRestore]: (input) => noteSheets.restore(input),
         [WS_METHODS.noteSheetsGetAgentPages]: (input) => noteSheets.getAgentPages(input),
+        [WS_METHODS.noteSheetsPutLiveSnapshot]: (input) => noteSheets.putLiveSnapshot(input),
+        [WS_METHODS.noteSheetsGetLiveSnapshot]: (input) => noteSheets.getLiveSnapshot(input),
         [WS_METHODS.uiSendCommand]: (input) => remoteUiCommands.publish(input),
         [WS_METHODS.uiSubscribeCommands]: (input) =>
           Stream.unwrap(remoteUiCommands.subscribe(input)),

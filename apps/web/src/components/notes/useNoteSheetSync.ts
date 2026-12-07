@@ -18,6 +18,8 @@ import {
 } from "./noteSheetPageSource";
 import {
   noteSheetGet,
+  noteSheetGetLiveSnapshot,
+  noteSheetPutLiveSnapshot,
   noteSheetRecent,
   noteSheetSave,
   noteSheetSavePdf,
@@ -563,6 +565,51 @@ export function freshNoteSheetForSend(
   return Promise.race([
     refreshNoteSheetServerCopyNow(threadKey, fetchServerSheet(threadRef)).catch(() => undefined),
     new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+  ]);
+}
+
+/** Sends the page this device shows, so Check on another device attaches exactly it. */
+export async function putNoteSheetLiveSnapshot(
+  threadRef: ScopedThreadRef,
+  pageIndex: number,
+  device: string,
+  file: Blob,
+): Promise<void> {
+  const pngBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+  await runAtomCommand(
+    appAtomRegistry,
+    noteSheetPutLiveSnapshot,
+    {
+      environmentId: threadRef.environmentId,
+      input: { threadId: threadRef.threadId, pageIndex, device, pngBase64 },
+    },
+    QUIET,
+  );
+}
+
+/** The latest page a writing device showed, as a PNG file; null on no answer within `timeoutMs`. */
+export function fetchNoteSheetLiveSnapshot(
+  threadRef: ScopedThreadRef,
+  timeoutMs: number,
+): Promise<{ pageIndex: number; device: string; ageMs: number; png: Blob } | null> {
+  const fetched = runAtomCommand(
+    appAtomRegistry,
+    noteSheetGetLiveSnapshot,
+    { environmentId: threadRef.environmentId, input: { threadId: threadRef.threadId } },
+    QUIET,
+  )
+    .then((result) => {
+      const snapshot = result._tag === "Success" ? result.value.snapshot : null;
+      if (!snapshot) return null;
+      const binary = atob(snapshot.pngBase64);
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      const { pngBase64: _, ...info } = snapshot;
+      return { ...info, png: new Blob([bytes], { type: "image/png" }) };
+    })
+    .catch(() => null);
+  return Promise.race([
+    fetched,
+    new Promise<null>((resolve) => window.setTimeout(() => resolve(null), timeoutMs)),
   ]);
 }
 
