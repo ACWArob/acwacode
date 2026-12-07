@@ -1307,22 +1307,6 @@ export function NoteSheetPanel(props: {
     if (turned) scrollerRef.current?.scrollTo(0, 0);
   };
 
-  const flushOnHide = useEffectEvent(() => void flushSave());
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a deferred ink save to storage when the page hides or the panel closes
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flushOnHide();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("pagehide", flushOnHide);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("pagehide", flushOnHide);
-      flushOnHide();
-    };
-  }, []);
-
   /** Drops an in-progress gesture whose page indexes a remote document just invalidated. */
   const abandonGesture = () => {
     const gesture = gestureRef.current;
@@ -1369,6 +1353,23 @@ export function NoteSheetPanel(props: {
       commit(adopted.sheet, true, false, true);
     },
   });
+
+  // Declared after sync so its own hide and unmount flush run first and take the pending ink;
+  // flushing here first left the ink only in local storage, and the next load replaced it.
+  const flushOnHide = useEffectEvent(() => void flushSave());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a deferred ink save to storage when the page hides or the panel closes
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushOnHide();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushOnHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushOnHide);
+      flushOnHide();
+    };
+  }, []);
 
   const syncPoint = sync.syncPoint;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- offers the current page to this thread's send path while the sheet is open
@@ -2462,11 +2463,11 @@ export function NoteSheetPanel(props: {
     onRestoreVersion: sheetWriterDevice() ? () => setHistoryOpen(true) : undefined,
   };
 
-  // The page may have just been written on another device, so it is pulled before it is attached.
+  // Never reloads: a load here replaced fresh ink with an older server copy.
   const study = (action: StudyAction, onPaper: boolean) => {
     setBusy(true);
     void sync
-      .fresh(FRESH_PAGE_TIMEOUT_MS)
+      .save(FRESH_PAGE_TIMEOUT_MS)
       .then(() => attach([sheet().current], 0, studyPrompt(action, onPaper), { send: true }));
   };
 

@@ -91,7 +91,7 @@ function classifyFailure(cause: unknown): Failure {
 }
 
 /** One thread's sync loop, outside React so its steps can call each other. */
-function createSyncEngine(config: {
+export function createSyncEngine(config: {
   readonly registry: AtomRegistry.AtomRegistry;
   readonly threadRef: ScopedThreadRef;
   readonly threadKey: string;
@@ -124,6 +124,8 @@ function createSyncEngine(config: {
   let announcedWhileSending = 0;
   let lastPushAt: number | null = null;
   let timer: number | null = null;
+  // Check asked to save while a request was in flight; the next push skips the throttle.
+  let flushNext = false;
   // Erased ink by hash, tagged with the hand-off that carried it; a save clears what it covered.
   // Hashes kept from before a reload belong to the stored document, hand-off 0.
   const erased = new Map<string, number>((meta?.erased ?? []).map((hash) => [hash, 0]));
@@ -292,8 +294,11 @@ function createSyncEngine(config: {
 
   function push(flush: boolean): void {
     if (!config.canWrite || !loaded || inFlight) return report();
-    const decision = shouldPush(state, Date.now(), lastPushAt, flush);
-    if (decision.kind === "idle") return report();
+    const decision = shouldPush(state, Date.now(), lastPushAt, flush || flushNext);
+    if (decision.kind === "idle") {
+      flushNext = false;
+      return report();
+    }
     if (decision.kind === "wait") {
       timer ??= window.setTimeout(() => {
         timer = null;
@@ -302,6 +307,7 @@ function createSyncEngine(config: {
       return report();
     }
     clearTimer();
+    flushNext = false;
     void send();
   }
 
@@ -398,6 +404,14 @@ function createSyncEngine(config: {
       }
       return trouble;
     },
+    /** Check: sends pending ink to the server without loading, so the sheet on screen stays. */
+    save: async (): Promise<void> => {
+      takePending();
+      if (inFlight) flushNext = true;
+      if (!loaded || inFlight || !state.localDirty || state.localDoc === null) return push(true);
+      clearTimer();
+      await send();
+    },
     savedElsewhere: (revision: number) => {
       if (sending) announcedWhileSending = Math.max(announcedWhileSending, revision);
       else if (revision > state.baseRevision) void reload();
@@ -473,6 +487,8 @@ export function useNoteSheetSync(options: {
   readonly reload: () => void;
   /** Loads the server's newest sheet; resolves once it is applied, failed, or `timeoutMs` passed. */
   readonly fresh: (timeoutMs: number) => Promise<void>;
+  /** Saves pending ink and never loads; resolves once saved, failed, or `timeoutMs` passed. */
+  readonly save: (timeoutMs: number) => Promise<void>;
   /** Saves pending ink, then loads and applies the newest sheet. */
   readonly syncNow: (timeoutMs: number) => Promise<"synced" | "failed" | "offline" | "timeout">;
   /** The pen lifted; runs a load that waited for it. */
@@ -548,6 +564,14 @@ export function useNoteSheetSync(options: {
       if (!engine) return Promise.resolve();
       return Promise.race([
         engine.fresh(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+      ]);
+    },
+    save: (timeoutMs) => {
+      const engine = engineRef.current;
+      if (!engine) return Promise.resolve();
+      return Promise.race([
+        engine.save(),
         new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
       ]);
     },

@@ -1,0 +1,152 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { emptySheet, type NoteSheet, pageOf, serializeSheet } from "./NoteSheet.logic";
+
+const { commands, server } = vi.hoisted(() => ({
+  commands: { get: { name: "get" }, save: { name: "save" }, recent: () => ({}) },
+  server: {
+    document: null as string | null,
+    revision: 0,
+    gets: 0,
+    saves: [] as Array<{ document: string; baseRevision: number }>,
+    /** Holds each save until the test lets it answer. */
+    hold: null as Promise<void> | null,
+  },
+}));
+vi.mock("../../rpc/atomRegistry", () => ({ appAtomRegistry: {} }));
+vi.mock("../../state/noteSheets", () => ({
+  noteSheetGet: commands.get,
+  noteSheetSave: commands.save,
+  noteSheetRecent: commands.recent,
+  noteSheetGetLiveSnapshot: {},
+  noteSheetKeepCopy: {},
+  noteSheetPutLiveSnapshot: {},
+  noteSheetSavePdf: {},
+}));
+vi.mock("@t3tools/client-runtime/state/runtime", () => ({
+  isAtomCommandInterrupted: () => false,
+  squashAtomCommandFailure: () => null,
+  runAtomCommand: async (
+    _registry: unknown,
+    command: unknown,
+    args: { input: { document: string; baseRevision: number } },
+  ) => {
+    if (command === commands.get) {
+      server.gets += 1;
+      return { _tag: "Success", value: { document: server.document, revision: server.revision } };
+    }
+    server.saves.push({ document: args.input.document, baseRevision: args.input.baseRevision });
+    if (server.hold) await server.hold;
+    server.document = args.input.document;
+    server.revision += 1;
+    return { _tag: "Success", value: { revision: server.revision } };
+  },
+}));
+
+const { createSyncEngine } = await import("./useNoteSheetSync");
+
+const stroke = (x: number) => ({
+  tool: "pen" as const,
+  color: "#111827",
+  width: 4,
+  points: [
+    { x, y: 10, p: 0.5 },
+    { x: x + 5, y: 20, p: 0.5 },
+  ],
+});
+const doc = (...xs: number[]): string => {
+  const sheet: NoteSheet = { ...emptySheet(), pages: [pageOf(xs.map(stroke))] };
+  return serializeSheet(sheet)!;
+};
+
+function setup() {
+  const storage = new Map<string, string>();
+  vi.stubGlobal("window", {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+    },
+  });
+  server.gets = 0;
+  server.saves = [];
+  server.hold = null;
+  let pending: string | undefined;
+  const replaced: string[] = [];
+  let loaded!: () => void;
+  const firstLoad = new Promise<void>((resolve) => (loaded = resolve));
+  const start = (initialDoc: string) =>
+    createSyncEngine({
+      registry: {} as never,
+      threadRef: {
+        environmentId: EnvironmentId.make("environment-1"),
+        threadId: ThreadId.make("thread-1"),
+      },
+      threadKey: "environment-1:thread-1",
+      initialDoc,
+      onRemoteDocument: (document) => void replaced.push(document),
+      onStatus: () => {},
+      takePendingDocument: () => {
+        const taken = pending;
+        pending = undefined;
+        return taken;
+      },
+      onFirstLoad: loaded,
+      gestureActive: () => false,
+      takeUserEdit: () => true,
+      takeErased: () => [],
+      canWrite: true,
+    });
+  return {
+    start,
+    firstLoad,
+    replaced,
+    draw: (document: string) => void (pending = document),
+  };
+}
+
+describe("note sheet sync", () => {
+  it("Check saves the ink just drawn and never reloads or replaces the sheet", async () => {
+    const t = setup();
+    server.document = doc(1, 2);
+    server.revision = 5;
+    const engine = t.start(doc(1, 2));
+    engine.reload();
+    await t.firstLoad;
+    // Another copy of the sheet was stored meanwhile, e.g. an older version restored.
+    server.document = doc(1);
+    server.revision = 6;
+
+    t.draw(doc(1, 2, 3));
+    await engine.save();
+
+    expect(t.replaced).toEqual([]);
+    expect(server.gets).toBe(1);
+    expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2, 3)]);
+    engine.dispose();
+  });
+
+  it("Check during a save in flight sends the newer ink as soon as that save answers", async () => {
+    const t = setup();
+    server.document = doc(1);
+    server.revision = 1;
+    const engine = t.start(doc(1));
+    engine.reload();
+    await t.firstLoad;
+    let release!: () => void;
+    server.hold = new Promise<void>((resolve) => (release = resolve));
+    t.draw(doc(1, 2));
+    const first = engine.save();
+    t.draw(doc(1, 2, 3));
+    await engine.save();
+    server.hold = null;
+    release();
+    await first;
+
+    expect(t.replaced).toEqual([]);
+    expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2), doc(1, 2, 3)]);
+    engine.dispose();
+  });
+});
