@@ -401,6 +401,20 @@ describe("rightPanelStore", () => {
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
 
+  it("opens nothing on its own over a maximized panel", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "preview");
+    store.setMaximized(refA, true);
+    const revision = store.getUserActionRevision(refA);
+
+    expect(store.openProactive(refA, completedDiff, revision)).toBe(false);
+    store.revealNotes(refA);
+    store.revealBrowser(refA, "agent-browser");
+
+    const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    expect(state.surfaces.map((surface) => surface.id)).toEqual(["browser:new"]);
+  });
+
   it("restores a saved maximized panel during migration", () => {
     const migrated = migratePersistedRightPanelState({
       byThreadKey: {

@@ -393,6 +393,16 @@ const automaticUpdate = (
   ...updateThread(state, threadKey, updater),
 });
 
+// Nothing opens on its own over a maximized panel: the user chose that view.
+const automaticOpenUpdate = (
+  state: RightPanelStoreState,
+  threadKey: string,
+  updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
+): Partial<RightPanelStoreState> =>
+  state.byThreadKey[threadKey]?.maximized === true
+    ? {}
+    : automaticUpdate(state, threadKey, updater);
+
 // A side chat pane has no panel of its own, so its panel actions open in its parent's panel.
 const panelHosts = new Map<string, ScopedThreadRef>();
 
@@ -641,10 +651,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             opened =
               (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
                 expectedUserActionRevision &&
+              current.maximized !== true &&
               activePanel !== "diff" &&
               !pullRequestActive;
             // Record the offer even when refused, so a revisit does not retry this turn.
-            return automaticUpdate(state, threadKey, (thread) => ({
+            return automaticOpenUpdate(state, threadKey, (thread) => ({
               ...(opened ? upsertSurface(thread, singletonSurface("diff")) : thread),
               proactiveDiffTurnId: request.turnId,
             }));
@@ -663,8 +674,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           ) {
             return state;
           }
+          if (state.byThreadKey[threadKey]?.maximized === true) return state;
           opened = true;
-          return automaticUpdate(state, threadKey, (current) => upsertSurface(current, request));
+          return automaticOpenUpdate(state, threadKey, (current) =>
+            upsertSurface(current, request),
+          );
         });
         return opened;
       },
@@ -696,7 +710,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealBrowser: (ref, tabId) =>
         set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+          automaticOpenUpdate(state, scopedThreadKey(ref), (current) =>
             upsertSurface(
               {
                 ...current,
@@ -708,7 +722,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealNotes: (ref) =>
         set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+          automaticOpenUpdate(state, scopedThreadKey(ref), (current) =>
             upsertSurface(current, singletonSurface("notes")),
           ),
         ),
