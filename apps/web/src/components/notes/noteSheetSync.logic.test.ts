@@ -11,6 +11,7 @@ import {
   onSaveConflict,
   onSaveOk,
   onServerLoaded,
+  onViewChange,
   parseSyncMeta,
   shouldPush,
 } from "./noteSheetSync.logic";
@@ -184,6 +185,36 @@ describe("local edits and saves", () => {
     if (reloaded.decision.kind === "merge")
       expect(pageXs(reloaded.decision.document)).toEqual([[1], [5]]);
     expect(shouldPush(reloaded.state, 0, null)).toEqual({ kind: "now" });
+  });
+});
+
+describe("a viewer never saves over the writer's sheet", () => {
+  const onPage = (serialized: string, current: number) =>
+    serializeSheet({ ...parseSheet(serialized)!, current })!;
+
+  it("stores a page turn without marking the sheet for a save", () => {
+    const viewer = state({ localDoc: doc([1], [2]), baseRevision: 3, serverDoc: doc([1], [2]) });
+    const turned = onViewChange(viewer, onPage(doc([1], [2]), 1));
+    expect(turned).toMatchObject({ localDirty: false, localDoc: onPage(doc([1], [2]), 1) });
+    expect(shouldPush(turned, 0, null, true)).toEqual({ kind: "idle" });
+  });
+
+  it("keeps a turn made after this device drew with that unsaved ink", () => {
+    const writer = state({ localDoc: doc([1, 5]), localDirty: true, baseRevision: 3 });
+    expect(onViewChange(writer, onPage(doc([1, 5], []), 1))).toMatchObject({ localDirty: true });
+  });
+
+  it("adopts the writer's new ink over a page turn, and keeps the turn when nothing is new", () => {
+    const viewer = onViewChange(
+      state({ localDoc: doc([1], [2]), baseRevision: 3, serverDoc: doc([1], [2]) }),
+      onPage(doc([1], [2]), 1),
+    );
+    expect(onServerLoaded(viewer, { document: doc([1], [2]), revision: 3 }).decision).toEqual({
+      kind: "keep",
+    });
+    const fresh = onServerLoaded(viewer, { document: doc([1, 7], [2]), revision: 4 });
+    expect(fresh.decision).toEqual({ kind: "adopt", document: doc([1, 7], [2]) });
+    expect(fresh.state.localDirty).toBe(false);
   });
 });
 

@@ -468,7 +468,10 @@ command palette. The pencil button hides the sheet again; your notes stay with t
   type: write on the iPad, ask on the Mac. Name a page ("check my work on page 3") to send that page
   instead. Models that can't read images get a note that the page is attached. An open sheet picks up ink from your other device within a
   few seconds, and **Check** fetches the newest page before it sends. If a page still looks behind,
-  tap the refresh button beside **Synced**. Ink written on the same page on two devices at once
+  tap the sync button beside **Synced**: it saves this device's ink first, then loads the other
+  device's. The device you write on owns the sheet. A device you only read on, such as the Mac
+  beside your iPad, never saves over it; turning pages there changes nothing until you write on
+  it. Ink written on the same page on two devices at once
   lands on that page on both. The server keeps earlier versions of each sheet (up to 50, and always
   the one before a save that drops pages). To go back, open the page menu and choose **Restore
   earlier version**.

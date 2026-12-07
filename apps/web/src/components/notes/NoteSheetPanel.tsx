@@ -917,6 +917,9 @@ export function NoteSheetPanel(props: {
   const gestureRef = useRef<Gesture | null>(null);
   const gesturePointerTypeRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
+  const userEditRef = useRef(false);
+  const syncNoteTimerRef = useRef<number | null>(null);
+  const writtenRef = useRef(serialized);
   const holdTimerRef = useRef<number | null>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef(NOTE_ZOOM_MIN);
@@ -1204,6 +1207,9 @@ export function NoteSheetPanel(props: {
 
   const writeSheet = () => {
     const text = saveSheet(threadKey, sheetRef.current);
+    // An edit undone before it was written leaves nothing for this device to save.
+    if (text === writtenRef.current) userEditRef.current = false;
+    writtenRef.current = text;
     setSerialized(text);
     return text;
   };
@@ -1220,9 +1226,13 @@ export function NoteSheetPanel(props: {
    * `deferSave` (strokes and erasing) leaves serializing, storage and sync until the pen has
    * rested, so quick strokes do not wait on them; sync takes a pending save before it reloads.
    */
-  const commit = (next: NoteSheet, redraw: boolean, deferSave = false) => {
+  const commit = (next: NoteSheet, redraw: boolean, deferSave = false, remote = false) => {
     const previous = sheetRef.current;
     if (next === previous) return;
+    // Page turns and dark paper are views; only content edits make this device the writer.
+    if (!remote && (next.pages !== previous.pages || next.paper !== previous.paper)) {
+      userEditRef.current = true;
+    }
     // A page turn or undo from the other hand would leave the drag holding the wrong strokes.
     if (gestureRef.current?.kind === "transform") abandonGesture();
     if (selectionRef.current) setSelection(null);
@@ -1286,6 +1296,11 @@ export function NoteSheetPanel(props: {
     serialized,
     takePendingDocument: flushSave,
     gestureActive: () => gestureRef.current !== null,
+    takeUserEdit: () => {
+      const edited = userEditRef.current;
+      userEditRef.current = false;
+      return edited;
+    },
     onRemoteDocument: (document) => {
       const remote = parseSheet(document);
       if (!remote) return;
@@ -1296,7 +1311,7 @@ export function NoteSheetPanel(props: {
         : { sheet: remote, close: false };
       if (adopted.close) setEditing(null);
       // Adopted verbatim (parseSheet clamps the page) so the next save matches and is not re-pushed.
-      commit(adopted.sheet, true);
+      commit(adopted.sheet, true, false, true);
     },
   });
 
@@ -2373,12 +2388,18 @@ export function NoteSheetPanel(props: {
     onRefresh: () => {
       setRefreshing(true);
       setSyncResult(null);
+      // An earlier tap's timer would clear this tap's result.
+      if (syncNoteTimerRef.current !== null) window.clearTimeout(syncNoteTimerRef.current);
+      syncNoteTimerRef.current = null;
       void sync.syncNow(SYNC_NOW_TIMEOUT_MS).then((result) => {
         setRefreshing(false);
         setSyncResult(result);
         // "Synced just now" goes stale; failures stay until the next tap.
         if (result === "synced") {
-          window.setTimeout(() => setSyncResult((now) => (now === "synced" ? null : now)), 5_000);
+          syncNoteTimerRef.current = window.setTimeout(() => {
+            syncNoteTimerRef.current = null;
+            setSyncResult(null);
+          }, 5_000);
         }
       });
     },

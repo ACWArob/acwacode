@@ -71,6 +71,14 @@ export function onServerLoaded(
   if (server.document === state.localDoc) {
     return { state: { ...state, ...reconciled, localDirty: false }, decision: { kind: "keep" } };
   }
+  // A viewer's own page turn is not worth replacing when the writer saved nothing new.
+  if (
+    !state.localDirty &&
+    server.revision === state.baseRevision &&
+    server.document === state.serverDoc
+  ) {
+    return { state: { ...state, ...reconciled }, decision: { kind: "keep" } };
+  }
   if (!state.localDirty || isBlankDocument(state.localDoc)) {
     return {
       state: { ...reconciled, localDoc: server.document, localDirty: false },
@@ -103,6 +111,19 @@ export function onLocalEdit(
   if (document === state.localDoc) return state;
   const { blockedRevision: _blocked, ...rest } = state;
   return { ...rest, localDoc: document, localDirty: true };
+}
+
+/**
+ * A page turn or display change. Only this device's own edits make the sheet save, so a device
+ * that is only viewing never writes over the one being written on.
+ */
+export function onViewChange(
+  state: NoteSheetSyncState,
+  document: string | null,
+): NoteSheetSyncState {
+  if (document === state.localDoc) return state;
+  if (state.localDirty) return onLocalEdit(state, document);
+  return { ...state, localDoc: document };
 }
 
 /** `pushed` is the document that was sent; edits made while it was in flight stay dirty. */
