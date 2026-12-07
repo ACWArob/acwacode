@@ -1,3 +1,4 @@
+import { noteInkHash, noteItemTombstone } from "@t3tools/shared/noteInk";
 import { NOTE_SHEET_AGENT_INK } from "@t3tools/shared/noteSheetCompose";
 
 import {
@@ -748,6 +749,29 @@ function serializePage(page: NotePage) {
       : {}),
     ...(page.title ? { n: page.title } : {}),
   };
+}
+
+/** Hashes of the strokes and items `next` removed from `previous` (erased, cleared, moved, deleted). */
+export function erasedInkHashes(previous: NoteSheet, next: NoteSheet): string[] {
+  if (previous.pages === next.pages) return [];
+  const nextPages = new Set(next.pages);
+  const changed = previous.pages.filter((page) => !nextPages.has(page));
+  if (changed.length === 0) return [];
+  const kept = new Set<unknown>();
+  for (const page of next.pages) {
+    for (const stroke of page.strokes) kept.add(stroke);
+    for (const item of page.items) kept.add(item);
+  }
+  const erased: string[] = [];
+  for (const page of changed) {
+    for (const stroke of page.strokes) {
+      if (!kept.has(stroke)) erased.push(noteInkHash(serializeStroke(stroke)));
+    }
+    for (const item of page.items) {
+      if (!kept.has(item)) erased.push(noteItemTombstone(item.id));
+    }
+  }
+  return erased;
 }
 
 export function serializeSheet(sheet: NoteSheet, maxChars = MAX_STORED_CHARS): string | null {

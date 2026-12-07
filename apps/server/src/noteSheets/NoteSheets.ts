@@ -36,7 +36,11 @@ import {
   type NoteSheetPutLiveSnapshotInput,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { NOTE_SHEET_MAX_PAGES, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
+import {
+  NOTE_SHEET_MAX_PAGES,
+  NOTE_SHEET_MAX_STORED_CHARS,
+  type NotePageJson,
+} from "@t3tools/shared/noteSheetCompose";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -58,6 +62,7 @@ import {
   deletePagesFromSheet,
   emptyStoredSheet,
   type NoteSheetSummary,
+  keepUnerasedInk,
   mergeRestoredSheet,
   parseStoredSheet,
   replacePageInSheet,
@@ -486,7 +491,39 @@ const make = Effect.gen(function* () {
         if (input.baseRevision !== currentRevision) {
           return yield* new NoteSheetConflictError({ threadId: input.threadId, currentRevision });
         }
-        return yield* writeStored(input.threadId, currentRevision + 1, input.document, stored);
+        // A client that names its erasures never drops other stored ink, even from a stale copy.
+        const current =
+          input.erased && Option.isSome(stored) ? parseStoredSheet(stored.value.document) : null;
+        const next = current ? parseStoredSheet(input.document) : null;
+        const guarded =
+          current && next && input.erased
+            ? keepUnerasedInk(current, next, new Set(input.erased))
+            : null;
+        // Only refuse when keeping the ink grows the sheet past its cap; a stale copy never does.
+        if (
+          guarded &&
+          guarded.document.length > NOTE_SHEET_MAX_STORED_CHARS &&
+          Option.isSome(stored) &&
+          guarded.document.length > stored.value.document.length
+        ) {
+          return yield* new NoteSheetTooLargeError({
+            byteLength: Buffer.byteLength(guarded.document, "utf8"),
+            limitBytes: NOTE_SHEET_DOCUMENT_MAX_BYTES,
+          });
+        }
+        if (guarded) {
+          yield* Effect.logWarning("note sheet save left out unerased ink; kept it", {
+            threadId: input.threadId,
+            kept: guarded.kept,
+          });
+        }
+        const saved = yield* writeStored(
+          input.threadId,
+          currentRevision + 1,
+          guarded?.document ?? input.document,
+          stored,
+        );
+        return guarded ? { ...saved, keptEntries: guarded.kept } : saved;
       }),
     );
   });

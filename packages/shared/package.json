@@ -171,6 +171,10 @@
       "types": "./src/noteCheatSheet.ts",
       "import": "./src/noteCheatSheet.ts"
     },
+    "./noteInk": {
+      "types": "./src/noteInk.ts",
+      "import": "./src/noteInk.ts"
+    },
     "./noteSheetCompose": {
       "types": "./src/noteSheetCompose.ts",
       "import": "./src/noteSheetCompose.ts"

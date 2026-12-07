@@ -363,6 +363,12 @@ describe("helpers", () => {
     expect(parseSyncMeta('{"baseRevision":3,"dirty":true}')).toEqual({
       baseRevision: 3,
       dirty: true,
+      erased: [],
+    });
+    expect(parseSyncMeta('{"baseRevision":3,"dirty":true,"erased":["a1",7]}')).toEqual({
+      baseRevision: 3,
+      dirty: true,
+      erased: ["a1"],
     });
     expect(parseSyncMeta('{"baseRevision":-1,"dirty":true}')).toBeNull();
     expect(parseSyncMeta("nope")).toBeNull();

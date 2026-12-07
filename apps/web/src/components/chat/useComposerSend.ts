@@ -1084,6 +1084,14 @@ export function useComposerSend(input: ComposerSendInput) {
     if (pendingNotePage || fetchesNotePage) {
       sendInFlightRef.current = true;
       const notePage = await pendingNotePage;
+      // "Check my work" keeps a copy of the whole sheet that is never overwritten.
+      const copyId =
+        fetchesNotePage && (notePage !== null || asksToCheckWork(typedMessageText))
+          ? await keepNoteSheetCopy(
+              scopeThreadRef(activeThread.environmentId, threadIdForSend),
+              NOTE_PAGE_FRESH_TIMEOUT_MS,
+            )
+          : null;
       sendInFlightRef.current = false;
       if (
         composerDraftContentChanged(
@@ -1097,14 +1105,6 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         return;
       }
-      // "Check my work" keeps a copy of the whole sheet that is never overwritten.
-      const copyId =
-        fetchesNotePage && (notePage !== null || asksToCheckWork(typedMessageText))
-          ? await keepNoteSheetCopy(
-              scopeThreadRef(activeThread.environmentId, threadIdForSend),
-              NOTE_PAGE_FRESH_TIMEOUT_MS,
-            )
-          : null;
       if (notePage && notePage.file.size <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES) {
         const file = copyId
           ? new File([notePage.file], withNoteCopy(notePage.file.name, copyId), {

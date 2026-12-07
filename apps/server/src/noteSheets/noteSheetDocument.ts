@@ -6,6 +6,7 @@ import {
   NOTE_SHEET_STORAGE_VERSION,
   type NotePageJson,
 } from "@t3tools/shared/noteSheetCompose";
+import { canonicalNoteStroke, noteInkHash, noteItemTombstone } from "@t3tools/shared/noteInk";
 
 /**
  * The server reads the client-owned sheet document only to append agent pages and to summarize
@@ -139,6 +140,80 @@ export function mergeRestoredSheet(current: StoredSheet, restored: StoredSheet):
   if (merged.length > NOTE_SHEET_MAX_PAGES) return null;
   const document = JSON.stringify({ ...current, pages: merged });
   return document.length > NOTE_SHEET_MAX_STORED_CHARS ? null : document;
+}
+
+/** Ink as the client can keep it: strokes in its stored form, items by id; unreadable ink drops out. */
+const guardedInk = (page: unknown) => {
+  const strokes = pageStrokes(page).flatMap((stroke) => {
+    const canonical = canonicalNoteStroke(stroke);
+    return canonical ? [{ key: entryKey(canonical), entry: canonical as unknown }] : [];
+  });
+  const items = pageItems(page).flatMap((item) =>
+    isRecord(item) && typeof item.id === "string" ? [{ key: `item:${item.id}`, entry: item }] : [],
+  );
+  return { strokes, items };
+};
+
+/**
+ * Puts back stored ink that `next` leaves out without naming it as erased, so no save can drop
+ * ink by accident: missing ink rejoins the page of `next` sharing the most ink with its page, or
+ * comes back as a page at the end. Null when nothing was missing.
+ */
+export function keepUnerasedInk(
+  current: StoredSheet,
+  next: StoredSheet,
+  erased: ReadonlySet<string>,
+): { readonly document: string; readonly kept: number } | null {
+  const nextInk = next.pages.map(guardedInk);
+  const nextKeys = new Set(
+    nextInk.flatMap(({ strokes, items }) => [...strokes, ...items].map(({ key }) => key)),
+  );
+  const pages = [...next.pages];
+  let kept = 0;
+  for (const page of current.pages) {
+    const ink = guardedInk(page);
+    const strokes = ink.strokes
+      .filter(({ key, entry }) => !nextKeys.has(key) && !erased.has(noteInkHash(entry)))
+      .map(({ entry }) => entry);
+    const items = ink.items
+      .filter(({ key, entry }) => {
+        const id = (entry as { id: string }).id;
+        return !nextKeys.has(key) && !erased.has(noteItemTombstone(id));
+      })
+      .map(({ entry }) => entry);
+    if (strokes.length + items.length === 0) continue;
+    kept += strokes.length + items.length;
+    const keys = new Set([...ink.strokes, ...ink.items].map(({ key }) => key));
+    let best = -1;
+    let bestShared = 0;
+    nextInk.forEach((candidate, index) => {
+      const shared = [...candidate.strokes, ...candidate.items].filter(({ key }) =>
+        keys.has(key),
+      ).length;
+      if (shared > bestShared) [best, bestShared] = [index, shared];
+    });
+    if (best === -1) {
+      const fields = isRecord(page) ? page : {};
+      pages.push(
+        Object.keys(fields).length === 0 && items.length === 0
+          ? strokes
+          : { ...fields, s: strokes, ...(items.length > 0 ? { i: items } : {}) },
+      );
+      continue;
+    }
+    const target = pages[best];
+    const targetItems = [...pageItems(target), ...items];
+    pages[best] =
+      !isRecord(target) && targetItems.length === 0
+        ? [...pageStrokes(target), ...strokes]
+        : {
+            ...(isRecord(target) ? target : {}),
+            s: [...pageStrokes(target), ...strokes],
+            ...(targetItems.length > 0 ? { i: targetItems } : {}),
+          };
+  }
+  if (kept === 0) return null;
+  return { document: JSON.stringify({ ...next, pages }), kept };
 }
 
 type DeleteOutcome =

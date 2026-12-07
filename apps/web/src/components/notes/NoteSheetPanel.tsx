@@ -54,6 +54,7 @@ import {
   contentVerticalRange,
   currentPage,
   deletePage,
+  erasedInkHashes,
   duplicateItems,
   duplicatePage,
   editContent,
@@ -923,6 +924,8 @@ export function NoteSheetPanel(props: {
   const gesturePointerTypeRef = useRef("");
   const saveTimerRef = useRef<number | null>(null);
   const userEditRef = useRef(false);
+  // Ink this device erased, by hash, until the sync engine takes it with the next document.
+  const erasedRef = useRef<string[]>([]);
   const liveSnapshotTimerRef = useRef<number | null>(null);
   const wroteHereRef = useRef(false);
   const syncNoteTimerRef = useRef<number | null>(null);
@@ -1260,6 +1263,7 @@ export function NoteSheetPanel(props: {
     // Page turns and dark paper are views; only content edits make this device the writer.
     if (!remote && (next.pages !== previous.pages || next.paper !== previous.paper)) {
       userEditRef.current = true;
+      erasedRef.current.push(...erasedInkHashes(previous, next));
     }
     // A page turn or undo from the other hand would leave the drag holding the wrong strokes.
     if (gestureRef.current?.kind === "transform") abandonGesture();
@@ -1339,6 +1343,11 @@ export function NoteSheetPanel(props: {
       const edited = userEditRef.current;
       userEditRef.current = false;
       return edited;
+    },
+    takeErased: () => {
+      const taken = erasedRef.current;
+      erasedRef.current = [];
+      return taken;
     },
     onRemoteDocument: (document) => {
       const remote = parseSheet(document);

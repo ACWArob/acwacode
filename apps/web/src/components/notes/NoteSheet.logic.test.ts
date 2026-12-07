@@ -1,3 +1,4 @@
+import { noteInkHash } from "@t3tools/shared/noteInk";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,6 +11,7 @@ import {
   clearPage,
   currentPage,
   deletePage,
+  erasedInkHashes,
   duplicatePage,
   contentVerticalRange,
   editItems,
@@ -306,6 +308,36 @@ it("names the PDF from the thread title and local date", () => {
   expect(noteSheetPdfName("Algorithms", date)).toBe("Algorithms notes 2026-11-30.pdf");
   expect(noteSheetPdfName(' a/b: "c" ', date)).toBe("a b c notes 2026-11-30.pdf");
   expect(noteSheetPdfName("", date)).toBe("Study notes 2026-11-30.pdf");
+});
+
+describe("erasedInkHashes", () => {
+  it("names erased and deleted ink by the hash of its stored JSON, as the server reads it", () => {
+    const stored = JSON.stringify({
+      v: 1,
+      current: 0,
+      paper: "lined",
+      pages: [
+        [
+          { t: "p", c: "#111111", w: 3, d: [1.5, 2.3, 0.5] },
+          { t: "h", c: "#facc15", w: 24, d: [3, 4, 1] },
+        ],
+        [{ t: "p", c: "#222222", w: 2, d: [5, 6, 0.4] }],
+      ],
+    });
+    const sheet = parseSheet(stored)!;
+    const pagesJson = (JSON.parse(stored) as { pages: unknown[][] }).pages;
+    const first = sheet.pages[0]!;
+    const erased = {
+      ...sheet,
+      pages: [{ ...first, strokes: first.strokes.slice(1) }, sheet.pages[1]!],
+    };
+    expect(erasedInkHashes(sheet, erased)).toEqual([noteInkHash(pagesJson[0]![0])]);
+    expect(erasedInkHashes(erased, deletePage({ ...erased, current: 1 }))).toEqual([
+      noteInkHash(pagesJson[1]![0]),
+    ]);
+    // A page turn changes no page, so nothing is named.
+    expect(erasedInkHashes(sheet, { ...sheet, current: 1 })).toEqual([]);
+  });
 });
 
 describe("storage", () => {

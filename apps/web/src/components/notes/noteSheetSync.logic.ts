@@ -329,6 +329,8 @@ export function bytesToBase64(bytes: Uint8Array): string {
 export interface NoteSheetSyncMeta {
   readonly baseRevision: number;
   readonly dirty: boolean;
+  /** Erased-ink hashes no save has carried yet, so a reload never brings that ink back. */
+  readonly erased: ReadonlyArray<string>;
 }
 
 export function parseSyncMeta(raw: string | null): NoteSheetSyncMeta | null {
@@ -336,10 +338,13 @@ export function parseSyncMeta(raw: string | null): NoteSheetSyncMeta | null {
   try {
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const { baseRevision, dirty } = value as Record<string, unknown>;
+    const { baseRevision, dirty, erased } = value as Record<string, unknown>;
     if (!Number.isSafeInteger(baseRevision) || (baseRevision as number) < 0) return null;
     if (typeof dirty !== "boolean") return null;
-    return { baseRevision: baseRevision as number, dirty };
+    const hashes = Array.isArray(erased)
+      ? erased.filter((hash): hash is string => typeof hash === "string")
+      : [];
+    return { baseRevision: baseRevision as number, dirty, erased: hashes };
   } catch {
     return null;
   }

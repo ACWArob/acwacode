@@ -73,12 +73,21 @@ export const NoteSheetSaveInput = Schema.Struct({
   document: Schema.String,
   /** The revision this edit started from; 0 when no sheet was saved yet. */
   baseRevision: NonNegativeInt,
+  /**
+   * `noteInkHash`es of the strokes and items this device erased. When present, the server keeps
+   * any stored ink the document leaves out that is not named here; old clients omit it.
+   */
+  erased: Schema.optional(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(16))).check(Schema.isMaxLength(100_000)),
+  ),
 });
 export type NoteSheetSaveInput = typeof NoteSheetSaveInput.Type;
 
 export const NoteSheetSaveResult = Schema.Struct({
   revision: NonNegativeInt,
   updatedAt: IsoDateTime,
+  /** Stored strokes and items the save left out without erasing them, which the server kept. */
+  keptEntries: Schema.optional(NonNegativeInt),
 });
 export type NoteSheetSaveResult = typeof NoteSheetSaveResult.Type;
 

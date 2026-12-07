@@ -12,6 +12,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { noteInkHash, noteItemTombstone } from "@t3tools/shared/noteInk";
 import { composeNotePage, type NotePageJson } from "@t3tools/shared/noteSheetCompose";
 
 import * as ServerConfig from "../config.ts";
@@ -277,6 +278,111 @@ describe("NoteSheets", () => {
       const page = strokesOn((yield* sheets.get({ threadId })).document, 0);
       expect(page).toEqual(expect.arrayContaining(newer));
       expect(page).toHaveLength(133 + 35);
+    }).pipe(Effect.provide(layer));
+  });
+
+  it.effect("a save that names its erasures can never drop other stored ink (155 -> 133)", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const threadId = WORKTREE_THREAD;
+      const stroke = (n: number) => ({ t: "p", c: "#000000", w: 3, d: [n, n, 0.5] });
+      const range = (from: number, to: number) =>
+        Array.from({ length: to - from }, (_, i) => stroke(from + i));
+      const sheet = (pages: ReadonlyArray<unknown>) =>
+        JSON.stringify({ v: 1, current: 0, paper: "lined", pages });
+      const pagesOf = (document: string | null) =>
+        (JSON.parse(document ?? "{}") as { pages: Array<Array<unknown>> }).pages;
+      const older = range(0, 133);
+      const newer = [...range(13, 133), ...range(200, 235)];
+      yield* sheets.save({ threadId, document: sheet([older]), baseRevision: 0 });
+      yield* sheets.save({ threadId, document: sheet([newer]), baseRevision: 1 });
+
+      // A device whose copy went stale saves the 133-stroke page on the current revision.
+      const stale = yield* sheets.save({
+        threadId,
+        document: sheet([older]),
+        baseRevision: 2,
+        erased: [],
+      });
+      expect(stale.keptEntries).toBe(35);
+      const page = pagesOf((yield* sheets.get({ threadId })).document)[0];
+      expect(page).toEqual(expect.arrayContaining(newer));
+      expect(page).toHaveLength(168);
+
+      // Erasing works when named, and a deleted page stays deleted only when its ink is named.
+      const erasedOne = yield* sheets.save({
+        threadId,
+        document: sheet([range(1, 133).concat(range(200, 235)), [stroke(900)]]),
+        baseRevision: 3,
+        erased: [noteInkHash(stroke(0))],
+      });
+      expect(erasedOne.keptEntries).toBeUndefined();
+      expect(pagesOf((yield* sheets.get({ threadId })).document)[0]).toHaveLength(167);
+      const dropped = yield* sheets.save({
+        threadId,
+        document: sheet([range(1, 133).concat(range(200, 235))]),
+        baseRevision: 4,
+        erased: [],
+      });
+      expect(dropped.keptEntries).toBe(1);
+      expect(pagesOf((yield* sheets.get({ threadId })).document)[1]).toEqual([stroke(900)]);
+      yield* sheets.save({
+        threadId,
+        document: sheet([range(1, 133).concat(range(200, 235))]),
+        baseRevision: 5,
+        erased: [noteInkHash(stroke(900))],
+      });
+      expect(pagesOf((yield* sheets.get({ threadId })).document)).toHaveLength(1);
+
+      // Ink the client writes back in its own form (coordinates to 0.1) is the same ink.
+      const fine = { t: "p", c: "#000000", w: 3, d: [1.234, 5.678, 0.5] };
+      const asClient = { t: "p", c: "#000000", w: 3, d: [1.2, 5.7, 0.5] };
+      yield* sheets.save({ threadId, document: sheet([[fine]]), baseRevision: 6 });
+      const rewritten = yield* sheets.save({
+        threadId,
+        document: sheet([[asClient]]),
+        baseRevision: 7,
+        erased: [],
+      });
+      expect(rewritten.keptEntries).toBeUndefined();
+      const text = {
+        k: "t",
+        id: "t1",
+        x: 1,
+        y: 1,
+        w: 100,
+        text: "hi",
+        z: 16,
+        c: "#000000",
+        a: "m",
+      };
+      yield* sheets.save({ threadId, document: sheet([{ s: [], i: [text] }]), baseRevision: 8 });
+      const moved = yield* sheets.save({
+        threadId,
+        document: sheet([{ s: [], i: [{ ...text, x: 50 }] }]),
+        baseRevision: 9,
+        erased: [],
+      });
+      expect(moved.keptEntries).toBeUndefined();
+      const itemGone = yield* sheets.save({
+        threadId,
+        document: sheet([[]]),
+        baseRevision: 10,
+        erased: [],
+      });
+      expect(itemGone.keptEntries).toBe(1);
+      yield* sheets.save({
+        threadId,
+        document: sheet([[]]),
+        baseRevision: 11,
+        erased: [noteItemTombstone("t1")],
+      });
+      expect(pagesOf((yield* sheets.get({ threadId })).document)).toEqual([[]]);
+
+      // A client without erasure names saves as before.
+      yield* sheets.save({ threadId, document: sheet([[stroke(1)]]), baseRevision: 12 });
+      expect(pagesOf((yield* sheets.get({ threadId })).document)).toEqual([[stroke(1)]]);
     }).pipe(Effect.provide(layer));
   });
 

@@ -57,11 +57,15 @@ function readMeta(threadKey: string) {
   }
 }
 
-function writeMeta(threadKey: string, state: NoteSheetSyncState): void {
+function writeMeta(
+  threadKey: string,
+  state: NoteSheetSyncState,
+  erased: ReadonlyArray<string>,
+): void {
   try {
     window.localStorage.setItem(
       metaKey(threadKey),
-      JSON.stringify({ baseRevision: state.baseRevision, dirty: state.localDirty }),
+      JSON.stringify({ baseRevision: state.baseRevision, dirty: state.localDirty, erased }),
     );
   } catch {
     // Storage full or blocked: sync still works for this session.
@@ -98,9 +102,12 @@ function createSyncEngine(config: {
   readonly gestureActive: () => boolean;
   /** Whether the person changed the sheet's content here since the last call; clears it. */
   readonly takeUserEdit: () => boolean;
+  /** Hashes of ink this device erased since the last call; they belong to the next document taken. */
+  readonly takeErased: () => ReadonlyArray<string>;
 }) {
   const { environmentId, threadId } = config.threadRef;
-  let state: NoteSheetSyncState = initialSyncState(config.initialDoc, readMeta(config.threadKey));
+  const meta = readMeta(config.threadKey);
+  let state: NoteSheetSyncState = initialSyncState(config.initialDoc, meta);
   let disposed = false;
   let loaded = false;
   let inFlight = false;
@@ -110,6 +117,17 @@ function createSyncEngine(config: {
   let announcedWhileSending = 0;
   let lastPushAt: number | null = null;
   let timer: number | null = null;
+  // Erased ink by hash, tagged with the hand-off that carried it; a save clears what it covered.
+  // Hashes kept from before a reload belong to the stored document, hand-off 0.
+  const erased = new Map<string, number>((meta?.erased ?? []).map((hash) => [hash, 0]));
+  let handOff = 0;
+  const takeErased = () => {
+    const taken = config.takeErased();
+    handOff += 1;
+    if (taken.length === 0) return;
+    for (const hash of taken) erased.set(hash, handOff);
+    writeMeta(config.threadKey, state, [...erased.keys()]);
+  };
   let trouble: Failure | null = null;
   let retryTimer: number | null = null;
   let retries = 0;
@@ -150,7 +168,7 @@ function createSyncEngine(config: {
 
   const commit = (next: NoteSheetSyncState) => {
     state = next;
-    writeMeta(config.threadKey, next);
+    writeMeta(config.threadKey, next, [...erased.keys()]);
   };
 
   const clearTimer = () => {
@@ -190,7 +208,9 @@ function createSyncEngine(config: {
   /** Takes an edit the sheet has not handed over yet, so a load merges it instead of losing it. */
   const takePending = () => {
     const pending = config.takePendingDocument();
+    // Erasures not yet in a written document wait for the edit that carries them.
     if (pending === undefined) return;
+    takeErased();
     // Only ink waits to be saved, so a pending save is always the person's own edit.
     config.takeUserEdit();
     const next = onLocalEdit(state, pending);
@@ -274,6 +294,7 @@ function createSyncEngine(config: {
   async function send(): Promise<void> {
     const pushed = state.localDoc;
     if (pushed === null) return;
+    const covered = handOff;
     inFlight = true;
     sending = true;
     announcedWhileSending = 0;
@@ -282,7 +303,15 @@ function createSyncEngine(config: {
     const result = await runAtomCommand(
       config.registry,
       noteSheetSave,
-      { environmentId, input: { threadId, document: pushed, baseRevision: state.baseRevision } },
+      {
+        environmentId,
+        input: {
+          threadId,
+          document: pushed,
+          baseRevision: state.baseRevision,
+          erased: [...erased.keys()],
+        },
+      },
       QUIET,
     );
     inFlight = false;
@@ -294,6 +323,10 @@ function createSyncEngine(config: {
       }
       // Recorded even after dispose, so the stored dirty flag matches what the server has.
       commit(onSaveOk(state, { revision: result.value.revision, pushed }));
+      for (const [hash, at] of erased) if (at <= covered) erased.delete(hash);
+      writeMeta(config.threadKey, state, [...erased.keys()]);
+      // The server kept ink this save left out without erasing it; load it back.
+      if ((result.value.keptEntries ?? 0) > 0) reloadQueued = true;
       recovered();
       // Ink drawn while this save was in flight starts its own wait.
       unsavedSince = null;
@@ -361,6 +394,7 @@ function createSyncEngine(config: {
         void reload();
       }),
     edit: (document: string | null) => {
+      takeErased();
       const next = config.takeUserEdit()
         ? onLocalEdit(state, document)
         : onViewChange(state, document);
@@ -416,6 +450,7 @@ export function useNoteSheetSync(options: {
   readonly takePendingDocument: () => string | null | undefined;
   readonly gestureActive: () => boolean;
   readonly takeUserEdit: () => boolean;
+  readonly takeErased: () => ReadonlyArray<string>;
 }): {
   readonly status: NoteSheetSyncStatus;
   readonly loadSettled: boolean;
@@ -442,6 +477,7 @@ export function useNoteSheetSync(options: {
   const takePendingDocument = useEffectEvent(() => options.takePendingDocument());
   const gestureActive = useEffectEvent(() => options.gestureActive());
   const takeUserEdit = useEffectEvent(() => options.takeUserEdit());
+  const takeErased = useEffectEvent(() => options.takeErased());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- runs the server sync loop for this thread, and flushes on hide and reloads on return so other devices' ink shows up
   useEffect(() => {
@@ -459,6 +495,7 @@ export function useNoteSheetSync(options: {
       takePendingDocument,
       gestureActive,
       takeUserEdit,
+      takeErased,
     });
     engineRef.current = engine;
     openEngines.set(threadKey, engine);
