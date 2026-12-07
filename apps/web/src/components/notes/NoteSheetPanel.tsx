@@ -192,6 +192,8 @@ import { saveNoteSheetPdfToProject, useNoteSheetSync } from "./useNoteSheetSync"
 
 const HIGHLIGHTER_ALPHA = 0.35;
 const SAVE_IDLE_MS = 400;
+/** How long Check or Refresh waits for the server's newest page before using the one shown. */
+const FRESH_PAGE_TIMEOUT_MS = 4_000;
 const EXPORT_PADDING = 48;
 const PDF_SCALE = 2;
 const HOLD_MS = 450;
@@ -883,6 +885,7 @@ export function NoteSheetPanel(props: {
   const [colorIndex, setColorIndex] = useState(0);
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const fullScreen = useNoteSheetFullScreen();
   // Full screen: the Pencil tucks the toolbar into a slim strip of pen, eraser and pages.
   const [toolsTucked, setToolsTucked] = useState(false);
@@ -2350,10 +2353,19 @@ export function NoteSheetPanel(props: {
       const { indexes, leftOut } = pagesToAttach(sheet());
       attach(indexes, leftOut, CHEAT_SHEET_PROMPT);
     },
+    onRefresh: () => {
+      setRefreshing(true);
+      void sync.fresh(FRESH_PAGE_TIMEOUT_MS).then(() => setRefreshing(false));
+    },
   };
 
-  const study = (action: StudyAction, onPaper: boolean) =>
-    attach([sheet().current], 0, studyPrompt(action, onPaper), { send: true });
+  // The page may have just been written on another device, so it is pulled before it is attached.
+  const study = (action: StudyAction, onPaper: boolean) => {
+    setBusy(true);
+    void sync
+      .fresh(FRESH_PAGE_TIMEOUT_MS)
+      .then(() => attach([sheet().current], 0, studyPrompt(action, onPaper), { send: true }));
+  };
 
   const jump = useNoteSheetJump(threadKey);
   const applyJump = useEffectEvent((request: NoteSheetJumpRequest, pageCount: number) => {
@@ -2424,6 +2436,7 @@ export function NoteSheetPanel(props: {
       colorIndex={colorIndex}
       widthIndex={widthIndex}
       busy={busy}
+      refreshing={refreshing}
       pageStripOpen={stripOpen}
       actions={actions}
       {...(fullScreen

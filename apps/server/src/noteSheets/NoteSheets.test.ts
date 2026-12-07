@@ -413,10 +413,49 @@ describe("NoteSheets", () => {
         .showPage({ threadId: WORKTREE_THREAD, pageIndex: 3 })
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "NoteSheetPageRangeError", pageCount: 3 });
-      expect((yield* ipad).map(({ command, pageIndex }) => ({ command, pageIndex }))).toEqual([
-        { command: "go-to-page", pageIndex: 2 },
-      ]);
+      expect(
+        (yield* ipad)
+          .filter(({ command }) => command !== "sheet-saved")
+          .map(({ command, pageIndex }) => ({ command, pageIndex })),
+      ).toEqual([{ command: "go-to-page", pageIndex: 2 }]);
       expect((yield* sheets.get({ threadId: WORKTREE_THREAD })).revision).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+  it.effect("tells open sheets on other devices the revision every write lands at", () => {
+    const { layer } = setup();
+    return Effect.gen(function* () {
+      const sheets = yield* NoteSheets.NoteSheets;
+      const commands = yield* RemoteUiCommands.RemoteUiCommands;
+      const mac = yield* Stream.toPull(yield* commands.subscribe({ clientId: "mac" }));
+      yield* sheets.save({ threadId: WORKTREE_THREAD, document: LEGACY_DOCUMENT, baseRevision: 0 });
+      yield* sheets.appendPages({
+        threadId: WORKTREE_THREAD,
+        pages: agentPages("P"),
+        focus: false,
+      });
+      yield* sheets
+        .save({ threadId: WORKTREE_THREAD, document: '{"pages":[2]}', baseRevision: 0 })
+        .pipe(Effect.flip);
+      // Ends the read without waiting on announcements that never come.
+      yield* commands.publish({
+        threadId: PROJECT_THREAD,
+        command: "close-notes",
+        originClientId: "test",
+        issuedAt: 0,
+      });
+      const announced: Array<{ command: string; revision: number | undefined }> = [];
+      let done = false;
+      while (!done) {
+        for (const { command, revision, threadId } of yield* mac) {
+          if (threadId === PROJECT_THREAD) done = true;
+          else announced.push({ command, revision });
+        }
+      }
+      expect(announced).toEqual([
+        { command: "sheet-saved", revision: 1 },
+        { command: "sheet-saved", revision: 2 },
+      ]);
     }).pipe(Effect.scoped, Effect.provide(layer));
   });
 

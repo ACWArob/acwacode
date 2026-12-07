@@ -19,6 +19,7 @@ import { useEffect } from "react";
 import { openNoteSheet } from "../components/chat/ComposerNotesButton";
 import { requestNoteSheetJump } from "../components/chat/noteSheetJump";
 import { isNoteSheetOpen, runNoteSheetCommand } from "../components/notes/noteSheetCommands";
+import { noteSheetSavedElsewhere } from "../components/notes/useNoteSheetSync";
 import { toastManager } from "../components/ui/toast";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { rightPanelHostRef, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
@@ -45,7 +46,10 @@ const commandStream = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomR
 const visibleThreads = new Map<string, number>();
 
 const isSheetCommand = (command: RemoteUiCommandKind) =>
-  command !== "open-notes" && command !== "close-notes" && command !== "go-to-page";
+  command !== "open-notes" &&
+  command !== "close-notes" &&
+  command !== "go-to-page" &&
+  command !== "sheet-saved";
 
 function notesOpen(threadRef: ScopedThreadRef): boolean {
   return (
@@ -60,6 +64,12 @@ function receive(environmentId: EnvironmentId, received: RemoteUiCommand): void 
   const threadRef = scopeThreadRef(environmentId, received.threadId);
   const threadKey = scopedThreadKey(threadRef);
   const { command } = received;
+  if (command === "sheet-saved") {
+    if (received.revision !== undefined && visibleThreads.has(threadKey)) {
+      noteSheetSavedElsewhere(threadRef, received.revision);
+    }
+    return;
+  }
   const action = decideRemoteUiCommand({
     origin: "remote",
     command,

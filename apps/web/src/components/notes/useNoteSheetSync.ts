@@ -94,11 +94,21 @@ function createSyncEngine(config: {
   let loaded = false;
   let inFlight = false;
   let reloadQueued = false;
+  // Announced while this device's own save is in flight; that save may be the one announced.
+  let sending = false;
+  let announcedWhileSending = 0;
   // The revision an agent's pages were saved at; the first load that reaches it opens on them.
   let agentRevision: number | null = null;
   let lastPushAt: number | null = null;
   let timer: number | null = null;
   let trouble: Failure | null = null;
+  // Callers of `fresh` wait for a load that starts after they asked, not one already in flight.
+  let waitingForNextLoad: Array<() => void> = [];
+  let waitingForThisLoad: Array<() => void> = [];
+  const settleLoad = () => {
+    for (const resolve of waitingForThisLoad) resolve();
+    waitingForThisLoad = [];
+  };
 
   const report = () => {
     if (disposed) return;
@@ -145,6 +155,8 @@ function createSyncEngine(config: {
     }
     inFlight = true;
     reloadQueued = false;
+    waitingForThisLoad = waitingForNextLoad;
+    waitingForNextLoad = [];
     report();
     const result = await runAtomCommand(
       config.registry,
@@ -153,13 +165,15 @@ function createSyncEngine(config: {
       QUIET,
     );
     inFlight = false;
-    if (disposed) return;
+    if (disposed) return settleLoad();
     if (result._tag === "Failure") {
       if (isAtomCommandInterrupted(result)) report();
       else {
         failed(result);
         config.onFirstLoad();
       }
+      settleLoad();
+      if (reloadQueued) void reload();
       return;
     }
     // Ink drawn while the load was in flight joins the merge too.
@@ -173,6 +187,9 @@ function createSyncEngine(config: {
     trouble = null;
     if (outcome.decision.kind !== "keep") config.onRemoteDocument(outcome.decision.document);
     config.onFirstLoad();
+    settleLoad();
+    // A reload asked for while this one was in flight may be for a newer revision.
+    if (reloadQueued) return void reload();
     push(false);
   }
 
@@ -195,6 +212,8 @@ function createSyncEngine(config: {
     const pushed = state.localDoc;
     if (pushed === null) return;
     inFlight = true;
+    sending = true;
+    announcedWhileSending = 0;
     lastPushAt = Date.now();
     report();
     const result = await runAtomCommand(
@@ -204,6 +223,7 @@ function createSyncEngine(config: {
       QUIET,
     );
     inFlight = false;
+    sending = false;
     if (result._tag === "Success") {
       // A sheet's first save is what puts it in the side panel's recent notes.
       if (state.baseRevision === 0) {
@@ -213,20 +233,36 @@ function createSyncEngine(config: {
       commit(onSaveOk(state, { revision: result.value.revision, pushed }));
       trouble = null;
       if (disposed) return;
+      if (announcedWhileSending > result.value.revision) reloadQueued = true;
       if (reloadQueued) return void reload();
       return push(false);
     }
     if (disposed) return;
-    if (isAtomCommandInterrupted(result)) return report();
-    const conflict = failed(result);
-    if (conflict === null) return;
+    if (announcedWhileSending > state.baseRevision) reloadQueued = true;
+    const interrupted = isAtomCommandInterrupted(result);
+    if (interrupted) report();
+    const conflict = interrupted ? null : failed(result);
+    if (conflict === null) {
+      if (reloadQueued) void reload();
+      return;
+    }
     const next = onSaveConflict(state, conflictRevision(conflict));
     commit(next.state);
-    if (next.reload) void reload();
+    if (next.reload || reloadQueued) void reload();
   }
 
   return {
     reload: () => void reload(),
+    savedElsewhere: (revision: number) => {
+      if (sending) announcedWhileSending = Math.max(announcedWhileSending, revision);
+      else if (revision > state.baseRevision) void reload();
+    },
+    /** Resolves once a load that started after this call settles (or the engine is disposed). */
+    fresh: () =>
+      new Promise<void>((resolve) => {
+        waitingForNextLoad.push(resolve);
+        void reload();
+      }),
     reloadForAgentPages: (revision: number) => {
       agentRevision = Math.max(agentRevision ?? revision, revision);
       void reload();
@@ -247,11 +283,26 @@ function createSyncEngine(config: {
       push(true);
       clearTimer();
       disposed = true;
+      for (const resolve of [...waitingForThisLoad, ...waitingForNextLoad]) resolve();
+      waitingForThisLoad = [];
+      waitingForNextLoad = [];
     },
   };
 }
 
 type SyncEngine = ReturnType<typeof createSyncEngine>;
+
+const openEngines = new Map<string, SyncEngine>();
+
+/**
+ * Another device (or an agent) stored `revision` of the thread's sheet: an open copy behind it
+ * reloads, and without one the send path's server copy is refreshed.
+ */
+export function noteSheetSavedElsewhere(threadRef: ScopedThreadRef, revision: number): void {
+  const engine = openEngines.get(scopedThreadKey(threadRef));
+  if (!engine) return prefetchNoteSheetForSend(threadRef);
+  engine.savedElsewhere(revision);
+}
 
 /**
  * Keeps one thread's note sheet in step with the server. localStorage stays the source of truth:
@@ -270,6 +321,8 @@ export function useNoteSheetSync(options: {
   readonly status: NoteSheetSyncStatus;
   readonly loadSettled: boolean;
   readonly reload: () => void;
+  /** Loads the server's newest sheet; resolves once it is applied, failed, or `timeoutMs` passed. */
+  readonly fresh: (timeoutMs: number) => Promise<void>;
   /** The server revision the sheet builds on; null while it does not sync. */
   readonly syncPoint: () => { readonly revision: number; readonly dirty: boolean } | null;
 } {
@@ -299,6 +352,7 @@ export function useNoteSheetSync(options: {
       takePendingDocument,
     });
     engineRef.current = engine;
+    openEngines.set(threadKey, engine);
     engine.reload();
     const unregisterAgentReload = registerNoteSheetAgentReload(
       threadKey,
@@ -316,6 +370,7 @@ export function useNoteSheetSync(options: {
       window.removeEventListener("pagehide", engine.flush);
       window.removeEventListener("online", engine.reload);
       unregisterAgentReload();
+      if (openEngines.get(threadKey) === engine) openEngines.delete(threadKey);
       engineRef.current = null;
       engine.dispose();
     };
@@ -330,6 +385,14 @@ export function useNoteSheetSync(options: {
     status: canSync ? status : "no-permission",
     loadSettled: !canSync || firstLoadDone,
     reload: () => engineRef.current?.reload(),
+    fresh: (timeoutMs) => {
+      const engine = engineRef.current;
+      if (!engine) return Promise.resolve();
+      return Promise.race([
+        engine.fresh(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+      ]);
+    },
     syncPoint,
   };
 }

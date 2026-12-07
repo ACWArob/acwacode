@@ -247,6 +247,13 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
       Effect.mapError(writeError),
     );
+    yield* remoteUi.publish({
+      threadId,
+      command: "sheet-saved",
+      revision,
+      originClientId: "server",
+      issuedAt: DateTime.toEpochMillis(yield* DateTime.now),
+    });
     return { revision: next.revision, updatedAt: next.updatedAt };
   });
 

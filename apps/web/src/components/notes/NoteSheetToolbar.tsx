@@ -19,6 +19,7 @@ import {
   MoveRightIcon,
   PaperclipIcon,
   PrinterIcon,
+  RefreshCwIcon,
   ScrollTextIcon,
   PenLineIcon,
   ShrinkIcon,
@@ -107,6 +108,8 @@ export interface NoteSheetActions {
   readonly onSavePdf: () => void;
   readonly onSaveLetterPdf: () => void;
   readonly onCheatSheet: () => void;
+  /** Loads the newest copy of the sheet from the server, such as ink just written on another device. */
+  readonly onRefresh: () => void;
 }
 
 function ToolButton(props: {
@@ -142,6 +145,8 @@ export function NoteSheetToolbar(props: {
   readonly widthIndex: number;
   readonly busy: boolean;
   readonly pageStripOpen: boolean;
+  /** A refresh from the server is in flight. */
+  readonly refreshing: boolean;
   readonly actions: NoteSheetActions;
   /** The PDF import button, shown beside Add page. */
   readonly pdfImport?: ReactNode;
@@ -160,6 +165,17 @@ export function NoteSheetToolbar(props: {
   const autoSend = useNoteSheetAutoSend(props.threadKey);
   const palette = props.tool === "highlighter" ? HIGHLIGHTER_COLORS : NOTE_COLORS;
   const syncLabel = SYNC_LABELS[props.syncStatus];
+  const refreshButton =
+    syncLabel === null ? null : (
+      <ToolButton
+        label="Refresh from other devices"
+        touch={touch}
+        disabled={props.refreshing}
+        onClick={actions.onRefresh}
+      >
+        <RefreshCwIcon />
+      </ToolButton>
+    );
   const inkControls =
     props.tool === "eraser" || props.tool === "lasso" || props.tool === "move" ? null : (
       <div className="flex items-center" role="group" aria-label="Colour and width">
@@ -418,6 +434,7 @@ export function NoteSheetToolbar(props: {
               {syncLabel}
             </span>
           ) : null}
+          {refreshButton}
           <Button
             type="button"
             size="sm"
@@ -436,6 +453,7 @@ export function NoteSheetToolbar(props: {
               {syncLabel}
             </span>
           ) : null}
+          {refreshButton}
           <Button
             type="button"
             size="sm"

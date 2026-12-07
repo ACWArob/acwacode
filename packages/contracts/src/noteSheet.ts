@@ -175,6 +175,8 @@ export const RemoteUiCommandKind = Schema.Literals([
   "open-notes",
   "close-notes",
   "go-to-page",
+  /** The server stored a new revision of the thread's sheet; open copies behind it reload. */
+  "sheet-saved",
 ]);
 export type RemoteUiCommandKind = typeof RemoteUiCommandKind.Type;
 
@@ -183,6 +185,8 @@ export const RemoteUiCommand = Schema.Struct({
   command: RemoteUiCommandKind,
   /** The 0-based page "go-to-page" turns to. */
   pageIndex: Schema.optionalKey(NonNegativeInt),
+  /** The revision "sheet-saved" announces. */
+  revision: Schema.optionalKey(NonNegativeInt),
   /** The sending client tab, which never receives its own command back. */
   originClientId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   /** Epoch milliseconds on the sender; receivers drop stale commands. */
