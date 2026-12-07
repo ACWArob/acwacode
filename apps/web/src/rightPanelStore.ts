@@ -167,7 +167,6 @@ interface RightPanelStoreState {
   closeTerminal: (ref: ScopedThreadRef, surfaceId: string, terminalId: string) => void;
   activateSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   /** Agent-driven activation. Not a user action, so it does not move keyboard focus. */
-  revealSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurface: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeOtherSurfaces: (ref: ScopedThreadRef, surfaceId: string) => void;
   closeSurfacesToRight: (ref: ScopedThreadRef, surfaceId: string) => void;
@@ -313,6 +312,18 @@ const upsertSurface = (
   activeSurfaceId: activate ? surface.id : current.activeSurfaceId,
 });
 
+// Agent activity adds a tab without opening the panel or moving the user off what they are viewing.
+const addSurfaceQuietly = (
+  current: ThreadRightPanelState,
+  surface: RightPanelSurface,
+): ThreadRightPanelState => ({
+  ...current,
+  surfaces: current.surfaces.some((entry) => entry.id === surface.id)
+    ? current.surfaces
+    : [...current.surfaces, surface],
+  activeSurfaceId: current.activeSurfaceId ?? surface.id,
+});
+
 const updateThreadStateMap = (
   byThreadKey: Record<string, ThreadRightPanelState>,
   threadKey: string,
@@ -393,7 +404,15 @@ const automaticUpdate = (
   ...updateThread(state, threadKey, updater),
 });
 
-// Nothing opens on its own over a maximized panel: the user chose that view.
+// Nothing opens on its own over a maximized panel or the note sheet: the user is working there.
+const keepsUserView = (state: RightPanelStoreState, threadKey: string): boolean => {
+  const current = state.byThreadKey[threadKey];
+  return (
+    current?.maximized === true ||
+    (current?.isOpen === true &&
+      current.surfaces.find((surface) => surface.id === current.activeSurfaceId)?.kind === "notes")
+  );
+};
 const automaticOpenUpdate = (
   state: RightPanelStoreState,
   threadKey: string,
@@ -651,7 +670,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             opened =
               (state.userActionRevisionByThreadKey[threadKey] ?? 0) ===
                 expectedUserActionRevision &&
-              current.maximized !== true &&
+              !keepsUserView(state, threadKey) &&
               activePanel !== "diff" &&
               !pullRequestActive;
             // Record the offer even when refused, so a revisit does not retry this turn.
@@ -674,7 +693,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           ) {
             return state;
           }
-          if (state.byThreadKey[threadKey]?.maximized === true) return state;
+          if (keepsUserView(state, threadKey)) return state;
           opened = true;
           return automaticOpenUpdate(state, threadKey, (current) =>
             upsertSurface(current, request),
@@ -710,8 +729,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealBrowser: (ref, tabId) =>
         set((state) =>
-          automaticOpenUpdate(state, scopedThreadKey(ref), (current) =>
-            upsertSurface(
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            addSurfaceQuietly(
               {
                 ...current,
                 surfaces: current.surfaces.filter((entry) => entry.id !== "browser:new"),
@@ -722,8 +741,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealNotes: (ref) =>
         set((state) =>
-          automaticOpenUpdate(state, scopedThreadKey(ref), (current) =>
-            upsertSurface(current, singletonSurface("notes")),
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            addSurfaceQuietly(current, singletonSurface("notes")),
           ),
         ),
       openPullRequest: (ref, target) =>
@@ -930,10 +949,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       activateSurface: (ref, surfaceId) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
-        ),
-      revealSurface: (ref, surfaceId) =>
-        set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
         ),
       closeSurface: (ref, surfaceId) =>
         set((state) =>

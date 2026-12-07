@@ -52,35 +52,29 @@ describe("revealServerTabs", () => {
   const panelSurfaceId = () =>
     useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId;
 
-  it("shows revealed tabs in the side panel, and only forced ones when previews are off", () => {
+  it("adds revealed tabs without opening the panel, and only forced ones when previews are off", () => {
     setup();
     const userActionRevision = useRightPanelStore.getState().getUserActionRevision(ref);
     revealServerTabs(ref, [tab("tab_plain")], { autoShowFloatingPreview: false });
-    expect(panelSurfaceId()).toBeUndefined();
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]).toBeUndefined();
     revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
-    expect(panelSurfaceId()).toBe("browser:tab_forced");
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen).toBe(true);
+    const panel = useRightPanelStore.getState().byThreadKey[threadKey];
+    expect(panel?.surfaces.map((surface) => surface.id)).toEqual(["browser:tab_forced"]);
+    expect(panel?.isOpen).toBe(false);
     expect(floatingTabId()).toBeNull();
     expect(useRightPanelStore.getState().getUserActionRevision(ref)).toBe(userActionRevision);
   });
 
-  it("focuses a tab already in the panel instead of floating it when forced", () => {
+  it("never moves the user off the tab they are on, even when forced", () => {
     setup();
     useRightPanelStore.getState().openBrowser(ref, "tab_a");
-    const browserSurfaceId = useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId;
     useRightPanelStore.getState().open(ref, "diff");
-
-    revealServerTabs(ref, [tab("tab_a", false)], { autoShowFloatingPreview: true });
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).not.toBe(
-      browserSurfaceId,
-    );
     const userActionRevision = useRightPanelStore.getState().getUserActionRevision(ref);
-    revealServerTabs(ref, [tab("tab_a", true)], { autoShowFloatingPreview: true });
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
-      browserSurfaceId,
-    );
-    expect(floatingTabId()).toBeNull();
-    // A user action moves keyboard focus into the panel; an agent reveal must not.
+
+    revealServerTabs(ref, [tab("tab_a", true), tab("tab_b", true)], {
+      autoShowFloatingPreview: true,
+    });
+    expect(panelSurfaceId()).toBe("diff");
     expect(useRightPanelStore.getState().getUserActionRevision(ref)).toBe(userActionRevision);
   });
 });
@@ -164,7 +158,7 @@ describe("startAgentOpenedPreviews", () => {
       .byThreadKey[threadKeyToRead]?.surfaces.filter((surface) => surface.kind === "preview")
       .map((surface) => surface.id);
 
-  it("treats the first list as a baseline and shows tabs opened later in the panel", () => {
+  it("treats the first list as a baseline and adds tabs opened later without opening the panel", () => {
     using _following = following();
     reconcilePreviewServerSessions(ref, {
       sessions: [serverTab({ tabId: "tab_restored" })],
@@ -185,13 +179,11 @@ describe("startAgentOpenedPreviews", () => {
       revision: 2,
     });
     expect(floatingTabId()).toBeNull();
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
-      "browser:tab_agent",
-    );
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen).toBe(true);
+    expect(browserTabs()).toEqual(["browser:tab_restored", "browser:tab_agent"]);
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen).toBe(false);
   });
 
-  it("reveals an existing tab only for a new reveal request", () => {
+  it("never switches to an existing tab for a new reveal request", () => {
     using _following = following();
     const tab = serverTab({ revealRequest: { id: "r1", force: false } });
     reconcilePreviewServerSessions(ref, { sessions: [tab], serverEpoch, revision: 1 });
@@ -204,9 +196,7 @@ describe("startAgentOpenedPreviews", () => {
       revealRequest: { id: "r2", force: true },
       updatedAt: "2026-01-01T00:00:02.000Z",
     });
-    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
-      "browser:tab_a",
-    );
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen).toBe(false);
   });
 
   it("never reveals tabs this client opened, desktop tabs, or a tab whose close failed", () => {

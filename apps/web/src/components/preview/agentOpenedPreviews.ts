@@ -13,8 +13,7 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { readEnvironmentSupportsServerBrowser } from "../../state/entities";
 
 /**
- * Shows browsers an agent or another client revealed for a thread in the side panel, or
- * focuses an existing panel tab when the reveal is forced.
+ * Adds browsers an agent or another client revealed for a thread to the side panel's tabs without opening or focusing them.
  */
 export function revealServerTabs(
   threadRef: ScopedThreadRef,
@@ -30,12 +29,8 @@ export function revealServerTabs(
       .byThreadKey[scopedThreadKey(threadRef)]?.surfaces.find(
         (surface) => surface.kind === "preview" && surface.resourceId === session.tabId,
       );
-    if (surface && force) {
-      useRightPanelStore.getState().revealSurface(threadRef, surface.id);
-    } else if (!surface) {
-      // The side panel keeps the agent's browser next to the chat instead of over it.
-      useRightPanelStore.getState().revealBrowser(threadRef, session.tabId);
-    }
+    // The tab is added quietly: an agent never switches the view the user is on.
+    if (!surface) useRightPanelStore.getState().revealBrowser(threadRef, session.tabId);
   }
 }
 

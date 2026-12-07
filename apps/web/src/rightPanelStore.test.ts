@@ -401,18 +401,20 @@ describe("rightPanelStore", () => {
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
 
-  it("opens nothing on its own over a maximized panel", () => {
+  it("opens and switches nothing on its own over a maximized panel or the note sheet", () => {
     const store = useRightPanelStore.getState();
-    store.open(refA, "preview");
+    store.open(refA, "notes");
     store.setMaximized(refA, true);
     const revision = store.getUserActionRevision(refA);
 
     expect(store.openProactive(refA, completedDiff, revision)).toBe(false);
-    store.revealNotes(refA);
     store.revealBrowser(refA, "agent-browser");
+    store.setMaximized(refA, false);
+    expect(store.openProactive(refA, completedDiff, revision)).toBe(false);
 
     const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
-    expect(state.surfaces.map((surface) => surface.id)).toEqual(["browser:new"]);
+    expect(state.activeSurfaceId).toBe("notes");
+    expect(state.surfaces.map((surface) => surface.id)).toEqual(["notes", "browser:agent-browser"]);
   });
 
   it("restores a saved maximized panel during migration", () => {
