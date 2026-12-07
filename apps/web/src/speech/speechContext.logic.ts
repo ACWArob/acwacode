@@ -62,8 +62,9 @@ export function speechContextTerms(input: {
   const counts = new Map<string, { term: string; count: number }>();
   for (const match of text.matchAll(TOKEN)) {
     const term = match[0].replace(/['’]s$/, "");
-    const before = text.slice(0, match.index).trimEnd();
-    const sentenceStart = before === "" || /[.!?:\n#*>-]$/.test(before);
+    // Messages join with a line break, so the start of each counts as a sentence start.
+    const before = text.slice(0, match.index).replace(/[^\S\n]+$/, "");
+    const sentenceStart = before === "" || /[.!?:\n#*>|-]$/.test(before);
     const lower = term.toLowerCase();
     const distinctive =
       /\d/.test(term) ||
