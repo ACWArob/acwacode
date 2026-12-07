@@ -139,14 +139,6 @@ export function onSaveOk(
   };
 }
 
-/** Another device saved first: reload, and `onServerLoaded` merges the two. */
-export function onSaveConflict(
-  state: NoteSheetSyncState,
-  currentRevision: number,
-): { readonly state: NoteSheetSyncState; readonly reload: boolean } {
-  return { state, reload: currentRevision !== state.baseRevision };
-}
-
 /** Throttles saves while dirty; `flush` (the page is hiding or unloading) skips the wait. */
 export function shouldPush(
   state: NoteSheetSyncState,

@@ -61,8 +61,9 @@ import type { NoteSheetSyncStatus } from "./useNoteSheetSync";
 const SYNC_LABELS: Record<NoteSheetSyncStatus, string | null> = {
   synced: "Synced",
   syncing: "Syncing…",
-  offline: "Offline · saved on this device",
-  "local-only": "Saved on this device",
+  "not-saved": "Not saved · kept on this device, retrying",
+  offline: "Offline",
+  "local-only": "Sync failed · retrying",
   "no-permission": null,
 };
 

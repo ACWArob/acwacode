@@ -893,9 +893,7 @@ export function NoteSheetPanel(props: {
   const [widthIndex, setWidthIndex] = useState(1);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [syncResult, setSyncResult] = useState<"synced" | "failed" | "offline" | "timeout" | null>(
-    null,
-  );
+  const [syncResult, setSyncResult] = useState<"synced" | "timeout" | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const agentPagesAt = useAgentPagesView(threadKey);
   const fullScreen = useNoteSheetFullScreen();
@@ -2393,7 +2391,8 @@ export function NoteSheetPanel(props: {
       syncNoteTimerRef.current = null;
       void sync.syncNow(SYNC_NOW_TIMEOUT_MS).then((result) => {
         setRefreshing(false);
-        setSyncResult(result);
+        // A failure shows through the sync status, which also says whether ink is unsaved.
+        setSyncResult(result === "synced" || result === "timeout" ? result : null);
         // "Synced just now" goes stale; failures stay until the next tap.
         if (result === "synced") {
           syncNoteTimerRef.current = window.setTimeout(() => {
@@ -2510,13 +2509,9 @@ export function NoteSheetPanel(props: {
             ? "Syncing…"
             : syncResult === "synced"
               ? "Synced just now"
-              : syncResult === "offline"
-                ? "Sync failed · offline, saved on this device"
-                : syncResult === "failed"
-                  ? "Sync failed · saved on this device"
-                  : syncResult === "timeout"
-                    ? "Sync is slow · tap again"
-                    : null
+              : syncResult === "timeout"
+                ? "Sync is slow · tap again"
+                : null
         }
         pageStripOpen={stripOpen}
         actions={actions}

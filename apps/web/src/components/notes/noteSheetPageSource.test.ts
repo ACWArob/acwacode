@@ -7,6 +7,7 @@ import {
   markNoteSheetPageSent,
   noteSheetPageForSend,
   refreshNoteSheetServerCopy,
+  refreshNoteSheetServerCopyNow,
   registerNoteSheetPageSource,
   requestedNotePage,
   shouldAutoAttach,
@@ -210,6 +211,34 @@ describe("noteSheetPageForSend", () => {
       "notes-page-2.png",
     );
     expect(ipad.asked).toEqual([2]);
+  });
+
+  it("waits for a fetch started after the send, not one already in flight", async () => {
+    let saved = { revision: 3, document: inkedDocument(0) };
+    const releases: Array<() => void> = [];
+    const fetch = (since: number | undefined) =>
+      new Promise<{ revision: number; document: string | null }>((resolve) =>
+        releases.push(() =>
+          resolve(
+            since !== undefined && saved.revision <= since ? { ...saved, document: null } : saved,
+          ),
+        ),
+      );
+    const inFlight = refreshNoteSheetServerCopy("env:check", fetch);
+    // The iPad saves page 3 while a prefetch from before is still on its way.
+    saved = { revision: 4, document: inkedDocument(2) };
+    let settled = false;
+    const fresh = refreshNoteSheetServerCopyNow("env:check", fetch).then(() => {
+      settled = true;
+    });
+    releases[0]!();
+    await inFlight;
+    expect(settled).toBe(false);
+    releases[1]!();
+    await fresh;
+    expect((await noteSheetPageForSend("env:check", [], renderServer))?.file.name).toBe(
+      "notes-page-3.png",
+    );
   });
 
   it("keeps this device's unsaved ink over a newer server copy", async () => {

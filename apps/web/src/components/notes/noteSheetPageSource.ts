@@ -133,6 +133,25 @@ export function refreshNoteSheetServerCopy(
   return run;
 }
 
+/** Starts a fetch after this call, waiting out one already running, and resolves when it settles. */
+export async function refreshNoteSheetServerCopyNow(
+  threadKey: string,
+  fetch: FetchNoteSheet,
+): Promise<void> {
+  const running = refreshing.get(threadKey);
+  if (!running) return refreshNoteSheetServerCopy(threadKey, fetch);
+  refreshAgain.add(threadKey);
+  await running;
+  await refreshing.get(threadKey);
+}
+
+/** Whether a send could carry a note page, without the network. */
+export function noteSheetMaySend(threadKey: string): boolean {
+  return (
+    (sources.has(threadKey) || serverCopies.has(threadKey)) && readNoteSheetAutoSend(threadKey)
+  );
+}
+
 export function shouldAutoAttach(input: {
   readonly enabled: boolean;
   readonly fingerprint: string | null;

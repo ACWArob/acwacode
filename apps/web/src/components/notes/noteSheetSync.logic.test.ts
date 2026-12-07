@@ -8,7 +8,6 @@ import {
   NOTE_SHEET_PUSH_INTERVAL_MS,
   type NoteSheetSyncState,
   onLocalEdit,
-  onSaveConflict,
   onSaveOk,
   onServerLoaded,
   onViewChange,
@@ -178,9 +177,7 @@ describe("local edits and saves", () => {
 
   it("reloads on a conflict, and the reload merges both devices' ink", () => {
     const before = state({ localDoc: doc([1]), localDirty: true, baseRevision: 1 });
-    const conflict = onSaveConflict(before, 2);
-    expect(conflict).toEqual({ state: before, reload: true });
-    const reloaded = onServerLoaded(conflict.state, { document: doc([5]), revision: 2 });
+    const reloaded = onServerLoaded(before, { document: doc([5]), revision: 2 });
     expect(reloaded.decision.kind).toBe("merge");
     if (reloaded.decision.kind === "merge")
       expect(pageXs(reloaded.decision.document)).toEqual([[1], [5]]);

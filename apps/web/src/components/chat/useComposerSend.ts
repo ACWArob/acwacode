@@ -83,6 +83,7 @@ import {
   requestedNotePage,
 } from "../notes/noteSheetPageSource";
 import type { NoteSheet } from "../notes/NoteSheet.logic";
+import { freshNoteSheetForSend } from "../notes/useNoteSheetSync";
 
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
@@ -178,6 +179,9 @@ import type { useUsageLimitsPanel } from "./useUsageLimitsPanel";
 import type { useWorktreeSetup } from "./useWorktreeSetup";
 
 /** Loaded on demand: the panel module already imports the send path's note helpers. */
+/** How long a send waits for the newest saved note sheet before using the copy it has. */
+const NOTE_PAGE_FRESH_TIMEOUT_MS = 3_000;
+
 const renderNoteSheetPage = (sheet: NoteSheet, pageIndex: number) =>
   import("../notes/NoteSheetPanel").then((panel) => panel.pageFile(sheet, pageIndex));
 
@@ -1016,7 +1020,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const notePageThreadKey = scopedThreadKey(
       scopeThreadRef(activeThread.environmentId, threadIdForSend),
     );
-    const pendingNotePage =
+    const mayCarryNotePage = !(
       postAsNote ||
       multipleModelSelections !== null ||
       directAnnotation !== undefined ||
@@ -1025,18 +1029,30 @@ export function useComposerSend(input: ComposerSendInput) {
       typedMessageText === "" ||
       typedMessageText.startsWith("/") ||
       composerAttachmentsSnapshot.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS
-        ? null
-        : noteSheetPageForSend(
-            notePageThreadKey,
-            composerAttachmentsSnapshot.map((attachment) => attachment.name),
-            isServerThread ? renderNoteSheetPage : null,
-            requestedNotePage(typedMessageText),
-          );
+    );
+    const draftBeforeNotePage = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget);
+    const fetchesNotePage = mayCarryNotePage && isServerThread;
+    if (fetchesNotePage) {
+      // "Check my work" right after writing on the iPad needs the page it saved since the last prefetch.
+      sendInFlightRef.current = true;
+      await freshNoteSheetForSend(
+        scopeThreadRef(activeThread.environmentId, threadIdForSend),
+        NOTE_PAGE_FRESH_TIMEOUT_MS,
+      );
+      sendInFlightRef.current = false;
+    }
+    const pendingNotePage = mayCarryNotePage
+      ? noteSheetPageForSend(
+          notePageThreadKey,
+          composerAttachmentsSnapshot.map((attachment) => attachment.name),
+          isServerThread ? renderNoteSheetPage : null,
+          requestedNotePage(typedMessageText),
+        )
+      : null;
     let sentNotePageFingerprint: string | null = null;
-    if (pendingNotePage) {
-      const draftBeforeNotePage = useComposerDraftStore
-        .getState()
-        .getComposerDraft(composerDraftTarget);
+    if (pendingNotePage || fetchesNotePage) {
       sendInFlightRef.current = true;
       const notePage = await pendingNotePage;
       sendInFlightRef.current = false;

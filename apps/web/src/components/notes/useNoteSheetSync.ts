@@ -11,7 +11,11 @@ import type { AtomRegistry } from "effect/reactivity";
 import { useContext, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { refreshNoteSheetServerCopy } from "./noteSheetPageSource";
+import {
+  noteSheetMaySend,
+  refreshNoteSheetServerCopy,
+  refreshNoteSheetServerCopyNow,
+} from "./noteSheetPageSource";
 import {
   noteSheetGet,
   noteSheetRecent,
@@ -23,7 +27,6 @@ import {
   initialSyncState,
   type NoteSheetSyncState,
   onLocalEdit,
-  onSaveConflict,
   onSaveOk,
   onServerLoaded,
   onViewChange,
@@ -31,7 +34,13 @@ import {
   shouldPush,
 } from "./noteSheetSync.logic";
 
-export type NoteSheetSyncStatus = "local-only" | "syncing" | "synced" | "offline" | "no-permission";
+export type NoteSheetSyncStatus =
+  | "not-saved"
+  | "local-only"
+  | "syncing"
+  | "synced"
+  | "offline"
+  | "no-permission";
 
 const QUIET = { reportFailure: false, reportDefect: false } as const;
 
@@ -58,6 +67,10 @@ function writeMeta(threadKey: string, state: NoteSheetSyncState): void {
 
 type Failure = "conflict" | "offline" | "denied" | "failed";
 
+const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000];
+/** Ink with no confirmed save for this long says "Not saved", even while a request still hangs. */
+const UNSAVED_WARNING_MS = 8_000;
+
 function classifyFailure(cause: unknown): Failure {
   const tag =
     cause !== null && typeof cause === "object" && "_tag" in cause ? cause._tag : undefined;
@@ -66,14 +79,6 @@ function classifyFailure(cause: unknown): Failure {
   if (tag === "EnvironmentAuthorizationError") return "denied";
   return "failed";
 }
-
-const conflictRevision = (cause: unknown): number =>
-  cause !== null &&
-  typeof cause === "object" &&
-  "currentRevision" in cause &&
-  typeof cause.currentRevision === "number"
-    ? cause.currentRevision
-    : -1;
 
 /** One thread's sync loop, outside React so its steps can call each other. */
 function createSyncEngine(config: {
@@ -103,6 +108,11 @@ function createSyncEngine(config: {
   let lastPushAt: number | null = null;
   let timer: number | null = null;
   let trouble: Failure | null = null;
+  let retryTimer: number | null = null;
+  let retries = 0;
+  // When this device's oldest unconfirmed ink was drawn, or since the last save that went through.
+  let unsavedSince: number | null = null;
+  let unsavedTimer: number | null = null;
   // A load asked for or answered while the pen was down; it runs again on pen-up.
   let waitingForPen = false;
   // Callers of `fresh` wait for a load that starts after they asked, not one already in flight.
@@ -115,8 +125,22 @@ function createSyncEngine(config: {
 
   const report = () => {
     if (disposed) return;
-    if (trouble === "offline") config.onStatus("offline");
-    else if (trouble === "denied") config.onStatus("no-permission");
+    if (!state.localDirty) {
+      unsavedSince = null;
+      if (unsavedTimer !== null) window.clearTimeout(unsavedTimer);
+      unsavedTimer = null;
+    } else if (unsavedSince === null) {
+      unsavedSince = Date.now();
+      unsavedTimer = window.setTimeout(() => {
+        unsavedTimer = null;
+        report();
+      }, UNSAVED_WARNING_MS);
+    }
+    const overdue = unsavedSince !== null && Date.now() - unsavedSince >= UNSAVED_WARNING_MS;
+    if (trouble === "denied") config.onStatus("no-permission");
+    // Unconfirmed ink outranks the reason, so the sheet never looks saved when it is not.
+    else if (state.localDirty && (trouble !== null || overdue)) config.onStatus("not-saved");
+    else if (trouble === "offline") config.onStatus("offline");
     else if (trouble !== null) config.onStatus("local-only");
     else config.onStatus(inFlight || !loaded || state.localDirty ? "syncing" : "synced");
   };
@@ -133,10 +157,29 @@ function createSyncEngine(config: {
   };
 
   /** Records a failed request; returns the error when it was a save conflict, otherwise null. */
+  /** A failed save or load tries again on its own: reload rebases this device's ink, then saves. */
+  const scheduleRetry = () => {
+    if (disposed || retryTimer !== null) return;
+    const ms = RETRY_DELAYS_MS[Math.min(retries, RETRY_DELAYS_MS.length - 1)]!;
+    retries += 1;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      void reload();
+    }, ms);
+  };
+
+  const recovered = () => {
+    trouble = null;
+    retries = 0;
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    retryTimer = null;
+  };
+
   const failed = (result: { readonly cause: Cause.Cause<unknown> }): unknown => {
     const cause = squashAtomCommandFailure(result);
     const failure = classifyFailure(cause);
     if (failure !== "conflict") trouble = failure;
+    if (failure === "offline" || failure === "failed") scheduleRetry();
     report();
     return failure === "conflict" ? cause : null;
   };
@@ -199,7 +242,9 @@ function createSyncEngine(config: {
     commit(outcome.state);
     loaded = true;
     // A merge too large to store holds this device's ink here instead of overwriting the server.
-    trouble = outcome.state.blockedRevision === undefined ? null : "failed";
+    if (outcome.state.blockedRevision !== undefined) trouble = "failed";
+    // With ink still to save, only a save that goes through ends the trouble and its backoff.
+    else if (!state.localDirty) recovered();
     if (outcome.decision.kind !== "keep") config.onRemoteDocument(outcome.decision.document);
     config.onFirstLoad();
     settleLoad();
@@ -246,7 +291,11 @@ function createSyncEngine(config: {
       }
       // Recorded even after dispose, so the stored dirty flag matches what the server has.
       commit(onSaveOk(state, { revision: result.value.revision, pushed }));
-      trouble = null;
+      recovered();
+      // Ink drawn while this save was in flight starts its own wait.
+      unsavedSince = null;
+      if (unsavedTimer !== null) window.clearTimeout(unsavedTimer);
+      unsavedTimer = null;
       if (disposed) return;
       if (announcedWhileSending > result.value.revision) reloadQueued = true;
       if (reloadQueued) return void reload();
@@ -261,9 +310,12 @@ function createSyncEngine(config: {
       if (reloadQueued) void reload();
       return;
     }
-    const next = onSaveConflict(state, conflictRevision(conflict));
-    commit(next.state);
-    if (next.reload || reloadQueued) void reload();
+    // Another device saved first: load it, merge this device's ink onto it, and save again.
+    // A conflict that keeps coming back waits out the backoff instead of looping.
+    if (retries === 0) {
+      retries = 1;
+      void reload();
+    } else scheduleRetry();
   }
 
   return {
@@ -322,6 +374,8 @@ function createSyncEngine(config: {
       takePending();
       push(true);
       clearTimer();
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (unsavedTimer !== null) window.clearTimeout(unsavedTimer);
       disposed = true;
       for (const resolve of [...waitingForThisLoad, ...waitingForNextLoad]) resolve();
       waitingForThisLoad = [];
@@ -461,6 +515,20 @@ const PREFETCH_INTERVAL_MS = 1_500;
 const prefetchTimers = new Map<string, number>();
 const lastPrefetchAt = new Map<string, number>();
 
+const fetchServerSheet = (threadRef: ScopedThreadRef) => (sinceRevision: number | undefined) =>
+  runAtomCommand(
+    appAtomRegistry,
+    noteSheetGet,
+    {
+      environmentId: threadRef.environmentId,
+      input: {
+        threadId: threadRef.threadId,
+        ...(sinceRevision === undefined ? {} : { sinceRevision }),
+      },
+    },
+    QUIET,
+  ).then((result) => (result._tag === "Success" ? result.value : null));
+
 /**
  * While the user types, keeps the thread's server sheet fresh for the send path, so a page drawn
  * on another device rides along without the send waiting: one request per interval at most, and
@@ -474,24 +542,28 @@ export function prefetchNoteSheetForSend(threadRef: ScopedThreadRef): void {
     () => {
       prefetchTimers.delete(threadKey);
       lastPrefetchAt.set(threadKey, Date.now());
-      void refreshNoteSheetServerCopy(threadKey, (sinceRevision) =>
-        runAtomCommand(
-          appAtomRegistry,
-          noteSheetGet,
-          {
-            environmentId: threadRef.environmentId,
-            input: {
-              threadId: threadRef.threadId,
-              ...(sinceRevision === undefined ? {} : { sinceRevision }),
-            },
-          },
-          QUIET,
-        ).then((result) => (result._tag === "Success" ? result.value : null)),
-      );
+      void refreshNoteSheetServerCopy(threadKey, fetchServerSheet(threadRef));
     },
     Math.max(0, PREFETCH_INTERVAL_MS - since),
   );
   prefetchTimers.set(threadKey, timer);
+}
+
+/**
+ * Before a send that may carry a note page: fetches the newest saved sheet so the page is the one
+ * the other device last saved, giving up after `timeoutMs` and using the copy already here.
+ */
+export function freshNoteSheetForSend(
+  threadRef: ScopedThreadRef,
+  timeoutMs: number,
+): Promise<void> {
+  const threadKey = scopedThreadKey(threadRef);
+  if (!noteSheetMaySend(threadKey)) return Promise.resolve();
+  // Never rejects: a send waits on this and must go out with the copy it has.
+  return Promise.race([
+    refreshNoteSheetServerCopyNow(threadKey, fetchServerSheet(threadRef)).catch(() => undefined),
+    new Promise<void>((resolve) => window.setTimeout(resolve, timeoutMs)),
+  ]);
 }
 
 export type SaveNoteSheetPdfResult =
