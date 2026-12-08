@@ -1073,8 +1073,25 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const originalPrompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
+        const pickModel = (projectId: ProjectId) =>
+          (active.modelSelection.instanceId === "claudeAgent" ||
+            active.modelSelection.model.startsWith("claude-")) &&
+          (active.threadId === null || threadMode === "fresh_session")
+            ? threadLaunch.pickModel(
+                projectId,
+                /\b(code|coding|implement|debug|refactor|pull request|repo|tests?|deploy|monitor|watchdog)\b/i.test(
+                  active.title,
+                )
+                  ? "coding"
+                  : "research",
+                active.runtimeMode,
+              )
+            : Effect.undefined;
+        const picked = yield* pickModel(active.projectId);
+        const renderPrompt = (choice: typeof picked) =>
+          choice === undefined ? originalPrompt : `[${choice.reason}]\n\n${originalPrompt}`;
 
         // A bound thread can move to another project (No project to a project) while
         // this fires. Follow it; one move needs at most two retries. Same ids replay safely.
@@ -1083,35 +1100,37 @@ export const layer = Layer.effect(
           projectId: ProjectId,
           retries: number,
         ): ReturnType<typeof threadManagement.sendToThread> =>
-          threadManagement
-            .sendToThread({
-              projectId,
-              commandId,
-              threadId,
-              messageId,
-              scheduledTaskId: active.id,
-              text: prompt,
-              attachments: [],
-              mode: "queue",
-              ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
-              createdBy: active.createdBy,
-              creationSource: active.creationSource,
-            })
-            .pipe(
-              Effect.catchTags({
-                ThreadManagementThreadNotFoundError: (error) =>
-                  retries === 0
-                    ? Effect.fail(error)
-                    : threadManagement.getThreadShell(threadId).pipe(
-                        Effect.orElseSucceed(() => null),
-                        Effect.flatMap((shell) =>
-                          shell === null || shell.projectId === projectId
-                            ? Effect.fail(error)
-                            : sendBound(threadId, shell.projectId, retries - 1),
-                        ),
-                      ),
+          (projectId === active.projectId ? Effect.succeed(picked) : pickModel(projectId)).pipe(
+            Effect.flatMap((choice) =>
+              threadManagement.sendToThread({
+                projectId,
+                commandId,
+                threadId,
+                messageId,
+                scheduledTaskId: active.id,
+                text: renderPrompt(choice),
+                attachments: [],
+                mode: "queue",
+                ...(choice === undefined ? {} : { modelSelection: choice.selection }),
+                ...(threadMode === "fresh_session" ? { freshContext: true } : {}),
+                createdBy: active.createdBy,
+                creationSource: active.creationSource,
               }),
-            );
+            ),
+            Effect.catchTags({
+              ThreadManagementThreadNotFoundError: (error) =>
+                retries === 0
+                  ? Effect.fail(error)
+                  : threadManagement.getThreadShell(threadId).pipe(
+                      Effect.orElseSucceed(() => null),
+                      Effect.flatMap((shell) =>
+                        shell === null || shell.projectId === projectId
+                          ? Effect.fail(error)
+                          : sendBound(threadId, shell.projectId, retries - 1),
+                      ),
+                    ),
+            }),
+          );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const result =
@@ -1122,14 +1141,14 @@ export const layer = Layer.effect(
                     commandId,
                     projectId: active.projectId,
                     title: active.title,
-                    modelSelection: active.modelSelection,
+                    modelSelection: picked?.selection ?? active.modelSelection,
                     runtimeMode: active.runtimeMode,
                     interactionMode: active.interactionMode,
                     workspaceStrategy: active.workspaceStrategy,
                     initialMessage: {
                       messageId,
                       scheduledTaskId: active.id,
-                      text: prompt,
+                      text: renderPrompt(picked),
                       attachments: [],
                     },
                     createdBy: active.createdBy,
@@ -1143,8 +1162,7 @@ export const layer = Layer.effect(
                   ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
+                // A continuing run follows the thread's current provider.
                 sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
                   Effect.as(ThreadId.make(active.threadId)),
                 ),

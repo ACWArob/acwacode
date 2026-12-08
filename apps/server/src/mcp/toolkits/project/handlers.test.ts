@@ -53,6 +53,7 @@ const clientLaunchHarness = (input: {
   readonly defaultRuntimeMode?: RuntimeMode;
   readonly newWorktreesStartFromOrigin?: boolean;
   readonly fallbackModel?: ModelSelection;
+  readonly pickedModel?: ModelSelection;
   readonly providers?: readonly ServerProvider[];
   /** Where Settings saves a project's model; the legacy project field stays null. */
   readonly overrideModel?: ModelSelection;
@@ -123,6 +124,13 @@ const clientLaunchHarness = (input: {
       },
     }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
+      pickModel: () =>
+        input.pickedModel === undefined
+          ? Effect.undefined
+          : Effect.succeed({
+              selection: input.pickedModel,
+              reason: "picked Sol: Claude 52% weekly",
+            }),
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
       launch: (launch) => {
         input.launched.push(launch);
@@ -201,17 +209,21 @@ it.effect(
           readonly message?: string;
           readonly runtimeMode?: RuntimeMode;
           readonly targeted?: false;
+          readonly autoModel?: "coding";
+          readonly pickedModel?: ModelSelection;
           readonly overrideModel?: ModelSelection;
           readonly hostedAppUrl?: string;
           readonly refusedByCeiling?: true;
         },
       ) {
-        const { targeted, overrideModel, hostedAppUrl, refusedByCeiling, ...input } = params;
+        const { targeted, overrideModel, hostedAppUrl, refusedByCeiling, pickedModel, ...input } =
+          params;
         const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
         const { projectId, modelSelection, dependencies } = clientLaunchHarness({
           runtimeModeCeiling,
           defaultRuntimeMode,
           launched,
+          ...(pickedModel === undefined ? {} : { pickedModel }),
           ...(overrideModel === undefined ? {} : { overrideModel }),
           ...(hostedAppUrl === undefined ? {} : { hostedAppUrl }),
           ...(refusedByCeiling === undefined ? {} : { refusedByCeiling }),
@@ -240,6 +252,17 @@ it.effect(
       });
       expect(belowCeiling.launched[0]?.runtimeMode).toBe("approval-required");
       expect(belowCeiling.launched[0]?.initialMessage?.senderThreadId).toBeUndefined();
+
+      const sol = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.2-sol" };
+      const automatic = yield* launchWith("full-access", "approval-required", {
+        title: "Fix",
+        autoModel: "coding",
+        pickedModel: sol,
+      });
+      expect(automatic.launched[0]).toMatchObject({
+        modelSelection: sol,
+        title: "Fix (picked Sol: Claude 52% weekly)",
+      });
 
       const aboveCeiling = yield* launchWith("auto-accept-edits", "full-access", {
         title: "Fix",

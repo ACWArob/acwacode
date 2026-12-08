@@ -16,6 +16,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   ProjectId,
+  resolveProjectProviderInstanceEnabled,
   type RunId,
   type RuntimeMode,
   type ScheduledTaskId,
@@ -28,6 +29,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -47,7 +49,9 @@ import { parseGitCloneProgressLine } from "../project/gitCloneProgress.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { budgetCandidates, pickBudgetModel, type BudgetWorkKind } from "./BudgetModelRouting.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { localGemmaReady } from "../textGeneration/localGemma.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
@@ -203,6 +207,11 @@ export class ThreadLaunchNotRepositoryError extends Schema.TaggedError<ThreadLau
 export class ThreadLaunchService extends Context.Service<
   ThreadLaunchService,
   {
+    readonly pickModel: (
+      projectId: ProjectId,
+      kind: BudgetWorkKind,
+      runtimeMode: RuntimeMode,
+    ) => Effect.Effect<{ readonly selection: ModelSelection; readonly reason: string } | undefined>;
     readonly launch: (
       input: ThreadLaunchInput,
     ) => Effect.Effect<
@@ -1505,7 +1514,34 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const pickModel: ThreadLaunchService["Service"]["pickModel"] = Effect.fn(
+    "ThreadLaunchService.pickModel",
+  )(function* (projectId, kind, runtimeMode) {
+    const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (settings === undefined) return undefined;
+    const providers = (yield* providerRegistry.getProviders).filter(
+      (provider) =>
+        resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId) &&
+        (!provider.supportedRuntimeModes?.length ||
+          provider.supportedRuntimeModes.includes(runtimeMode)),
+    );
+    const now = DateTime.toEpochMillis(yield* DateTime.now);
+    const candidates = budgetCandidates(providers, now);
+    if (
+      kind === "extraction" &&
+      candidates.local !== undefined &&
+      !(yield* localGemmaReady.pipe(Effect.provide(FetchHttpClient.layer)))
+    ) {
+      delete candidates.local;
+    }
+    const picked = pickBudgetModel(kind, candidates);
+    if (picked === undefined) return undefined;
+    const { instanceId, model } = picked.candidate;
+    return { selection: { instanceId, model }, reason: picked.reason };
+  });
+
   return ThreadLaunchService.of({
+    pickModel,
     launch,
     checkWorktreeBase,
     isNonGitProject,

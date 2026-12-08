@@ -584,16 +584,21 @@ it.effect("a bound run follows its thread when promotion moves it mid-send", () 
 
 it.effect("a fresh-session task launches one thread, then starts each later run fresh in it", () =>
   Effect.gen(function* () {
-    const launches = yield* Ref.make(0);
-    const sends = yield* Ref.make<Array<{ threadId: ThreadId; freshContext?: boolean }>>([]);
+    const launches = yield* Ref.make<ThreadLaunchService.ThreadLaunchInput[]>([]);
+    const sol = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.2-sol" };
+    const reason = "picked Sol: Claude 52% weekly";
+    const sends = yield* Ref.make<
+      Array<{ threadId: ThreadId; freshContext?: boolean; modelSelection?: unknown; text: string }>
+    >([]);
     const launched = ThreadId.make("thread:fresh-session-task");
     const layer = ScheduledTaskService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           ManagedPolicy.layerTest(),
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-            launch: () =>
-              Ref.update(launches, (n) => n + 1).pipe(
+            pickModel: () => Effect.succeed({ selection: sol, reason }),
+            launch: (input) =>
+              Ref.update(launches, (all) => [...all, input]).pipe(
                 Effect.as({ threadId: launched, resumed: false } as never),
               ),
           }),
@@ -604,6 +609,8 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
                 ...all,
                 {
                   threadId: input.threadId,
+                  modelSelection: input.modelSelection,
+                  text: input.text,
                   ...(input.freshContext === undefined ? {} : { freshContext: input.freshContext }),
                 },
               ]).pipe(Effect.as({} as never)),
@@ -628,7 +635,10 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
         schedule: { type: "interval", everyMs: 60_000 },
         projectId: ProjectId.make("project:test"),
         workspaceStrategy: { type: "root" },
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-5-5",
+        },
         runtimeMode: "full-access",
         interactionMode: "default",
       } as const;
@@ -649,8 +659,14 @@ it.effect("a fresh-session task launches one thread, then starts each later run 
       assert.equal(legacy.task.threadMode, "fresh_session");
       yield* service.runNow({ id: input.id });
 
-      assert.equal(yield* Ref.get(launches), 1);
-      assert.deepEqual(yield* Ref.get(sends), [{ threadId: launched, freshContext: true }]);
+      const firstLaunches = yield* Ref.get(launches);
+      const text = `[${reason}]\n\n${input.prompt}`;
+      assert.equal(firstLaunches.length, 1);
+      assert.deepEqual(firstLaunches[0]?.modelSelection, sol);
+      assert.equal(firstLaunches[0]?.initialMessage?.text, text);
+      assert.deepEqual(yield* Ref.get(sends), [
+        { threadId: launched, freshContext: true, modelSelection: sol, text },
+      ]);
       // Its thread stays in the old project, so moving the task leaves it for a new one.
       const moved = yield* service.upsert({
         ...input,

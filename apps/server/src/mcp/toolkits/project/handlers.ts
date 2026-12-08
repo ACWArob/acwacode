@@ -228,7 +228,37 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
+        if (input.autoModel !== undefined && input.modelSelection !== undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "Pass either autoModel or modelSelection.",
+          });
+        let startedRuntimeMode =
+          projectDefaults !== undefined && input.runtimeMode === undefined
+            ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
+                Effect.orElseSucceed(() => runtimeMode),
+              )
+            : runtimeMode;
+        const autoModel = input.autoModel;
+        const picked =
+          autoModel === undefined || replaying
+            ? undefined
+            : yield* Effect.gen(function* () {
+                const mode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode);
+                const service = yield* ThreadLaunch.ThreadLaunchService;
+                return yield* service.pickModel(
+                  projectId,
+                  autoModel === "extraction" && attachments.length > 0 ? "research" : autoModel,
+                  mode,
+                );
+              });
+        if (autoModel !== undefined && !replaying && picked === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "No eligible model for autoModel in this project and runtime mode.",
+          });
         const modelSelection =
+          picked?.selection ??
           input.modelSelection ??
           launchedModel ??
           caller?.modelSelection ??
@@ -251,12 +281,6 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             message:
               "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
           });
-        let startedRuntimeMode =
-          projectDefaults !== undefined && input.runtimeMode === undefined
-            ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
-                Effect.orElseSucceed(() => runtimeMode),
-              )
-            : runtimeMode;
         if (!replaying) {
           const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
           startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
@@ -270,7 +294,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           commandId,
           threadId,
           projectId,
-          title: input.title,
+          title: picked === undefined ? input.title : `${input.title} (${picked.reason})`,
           modelSelection,
           runtimeMode: startedRuntimeMode,
           interactionMode,
