@@ -193,7 +193,8 @@ export function createSyncEngine(config: {
   let recovering = config.canWrite;
   let unsavedWritten: string | null | undefined;
   const keepUnsaved = () => {
-    if (recovering) return;
+    // A viewer has no ink of its own, and a closed engine may race the one that replaced it.
+    if (recovering || disposed || !config.canWrite) return;
     // Ink too large to write down keeps the last copy that was written.
     const next = state.localDirty ? state.localDoc : null;
     if (next === unsavedWritten || (state.localDirty && next === null)) return;
@@ -213,15 +214,14 @@ export function createSyncEngine(config: {
     (recovery ??= recovering
       ? config.unsaved.read().then(
           (kept) => {
+            if (disposed) return;
             recovering = false;
-            if (disposed || kept === null || kept === state.localDoc) return keepUnsaved();
+            if (kept === null || kept === state.localDoc) return keepUnsaved();
             commit(onLocalEdit(state, kept));
             config.onRemoteDocument(kept);
           },
-          () => {
-            recovering = false;
-            keepUnsaved();
-          },
+          // Unreadable: leave the stored copy alone for this visit rather than overwrite it blind.
+          () => undefined,
         )
       : Promise.resolve());
 

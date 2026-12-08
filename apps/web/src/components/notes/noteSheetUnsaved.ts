@@ -28,16 +28,16 @@ function run(
 ): Promise<unknown> {
   return openDb().then(
     (db) =>
-      new Promise((resolve) => {
-        if (!db) return resolve(undefined);
+      new Promise((resolve, reject) => {
+        if (!db) return reject(new Error("IndexedDB unavailable"));
         try {
           const transaction = db.transaction(STORE, mode);
           const request = operation(transaction.objectStore(STORE));
           transaction.oncomplete = () => resolve(request.result);
-          transaction.onerror = () => resolve(undefined);
-          transaction.onabort = () => resolve(undefined);
-        } catch {
-          resolve(undefined);
+          transaction.onerror = () => reject(transaction.error);
+          transaction.onabort = () => reject(transaction.error);
+        } catch (error) {
+          reject(error);
         }
       }),
   );
@@ -56,12 +56,13 @@ async function drain(threadKey: string, queue: Queue): Promise<void> {
     queue.next = undefined;
     await run("readwrite", (store) =>
       value === null ? store.delete(threadKey) : store.put(value, threadKey),
-    );
+    ).catch(() => undefined);
   }
   queues.delete(threadKey);
 }
 
 export interface UnsavedNoteInk {
+  /** Rejects when the store can't be read, so a caller never mistakes that for "nothing kept". */
   readonly read: () => Promise<string | null>;
   /** The newest unconfirmed document, or null once the server has it; the latest call wins. */
   readonly write: (document: string | null) => void;

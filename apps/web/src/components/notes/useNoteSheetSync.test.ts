@@ -78,7 +78,7 @@ function setup() {
   let loaded!: () => void;
   const firstLoad = new Promise<void>((resolve) => (loaded = resolve));
   // The device's own copy of ink the server has not confirmed (IndexedDB in the app).
-  const device = { unsaved: null as string | null };
+  const device = { unsaved: null as string | null, unreadable: false };
   const start = (initialDoc: string) =>
     createSyncEngine({
       registry: {} as never,
@@ -100,7 +100,10 @@ function setup() {
       takeErased: () => [],
       canWrite: true,
       unsaved: {
-        read: async () => device.unsaved,
+        read: async () => {
+          if (device.unreadable) throw new Error("IndexedDB unavailable");
+          return device.unsaved;
+        },
         write: (document) => void (device.unsaved = document),
       },
     });
@@ -196,6 +199,23 @@ describe("note sheet sync", () => {
     await engine.save();
     await vi.waitFor(() => expect(t.device.unsaved).toBeNull());
     expect(server.document).toBe(doc(1, 2, 3, 4));
+    engine.dispose();
+  });
+
+  it("a device copy that can't be read is never overwritten", async () => {
+    const t = setup();
+    server.document = doc(1);
+    server.revision = 1;
+    t.device.unsaved = doc(1, 2, 3);
+    t.device.unreadable = true;
+    const engine = t.start(doc(1));
+    engine.reload();
+    await t.firstLoad;
+    engine.edit(doc(1, 5));
+    await engine.save();
+
+    expect(server.document).toBe(doc(1, 5));
+    expect(t.device.unsaved).toBe(doc(1, 2, 3));
     engine.dispose();
   });
 

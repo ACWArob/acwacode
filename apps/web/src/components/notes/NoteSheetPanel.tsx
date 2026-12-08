@@ -1216,9 +1216,11 @@ export function NoteSheetPanel(props: {
     return image && { key, image };
   };
 
+  const fullToldRef = useRef(false);
   const writeSheet = () => {
     const text = saveSheet(threadKey, sheetRef.current);
-    if (text === null && serialized !== null) {
+    if (text === null && !fullToldRef.current) {
+      fullToldRef.current = true;
       toastManager.add({
         type: "error",
         title: "This sheet is full and can't be saved",
@@ -1226,6 +1228,7 @@ export function NoteSheetPanel(props: {
         timeout: 0,
       });
     }
+    if (text !== null) fullToldRef.current = false;
     setSerialized(text);
     return text;
   };

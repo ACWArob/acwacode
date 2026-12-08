@@ -3,7 +3,7 @@ import { expect, it } from "vite-plus/test";
 import { unsavedNoteInk } from "./noteSheetUnsaved";
 
 it("keeps the newest unconfirmed ink in IndexedDB until it is cleared", async () => {
-  const key = `test:${crypto.randomUUID()}`;
+  const key = "test:unsaved-ink";
   const sheet = unsavedNoteInk(key);
   sheet.write("a");
   sheet.write("b");
