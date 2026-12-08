@@ -412,6 +412,16 @@ describe("storage", () => {
     expect(parseSheet("x".repeat(MAX_STORED_CHARS + 1))).toBeNull();
   });
 
+  it("stores and reads back a 25-page sheet bigger than 1.5 million characters", () => {
+    const dense = Array.from({ length: 12 }, (_, row) =>
+      stroke(Array.from({ length: 400 }, (_, i): [number, number] => [i + 0.25, row * 30 + 0.75])),
+    );
+    const sheet: NoteSheet = { ...sheetOf(...Array.from({ length: 25 }, () => dense)) };
+    const text = serializeSheet(sheet);
+    expect(text?.length).toBeGreaterThan(1_500_000);
+    expect(parseSheet(text!)?.pages).toHaveLength(25);
+  });
+
   it("rejects malformed data and drops bad strokes", () => {
     for (const raw of [null, "not json", "[]", '{"v":2,"pages":[[]]}', '{"v":1,"pages":[]}']) {
       expect(parseSheet(raw)).toBeNull();

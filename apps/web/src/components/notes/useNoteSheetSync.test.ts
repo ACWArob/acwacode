@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { emptySheet, type NoteSheet, pageOf, serializeSheet } from "./NoteSheet.logic";
+import { emptySheet, type NoteSheet, pageOf, parseSheet, serializeSheet } from "./NoteSheet.logic";
 
 const { commands, server } = vi.hoisted(() => ({
   commands: { get: { name: "get" }, save: { name: "save" }, recent: () => ({}) },
@@ -77,6 +77,8 @@ function setup() {
   const replaced: string[] = [];
   let loaded!: () => void;
   const firstLoad = new Promise<void>((resolve) => (loaded = resolve));
+  // The device's own copy of ink the server has not confirmed (IndexedDB in the app).
+  const device = { unsaved: null as string | null };
   const start = (initialDoc: string) =>
     createSyncEngine({
       registry: {} as never,
@@ -97,9 +99,14 @@ function setup() {
       gestureActive: () => false,
       takeErased: () => [],
       canWrite: true,
+      unsaved: {
+        read: async () => device.unsaved,
+        write: (document) => void (device.unsaved = document),
+      },
     });
   return {
     start,
+    device,
     firstLoad,
     replaced,
     draw: (document: string) => void (pending = document),
@@ -162,6 +169,33 @@ describe("note sheet sync", () => {
     await engine.save();
 
     expect(server.saves.map((save) => save.document)).toEqual([doc(1, 2), doc(1, 2, 3)]);
+    engine.dispose();
+  });
+
+  it("ink only on the device survives a reload and is cleared only once the server has it", async () => {
+    const t = setup();
+    // The tab reloaded: storage still has an old sheet, the device copy has the newer ink.
+    server.document = doc(1);
+    server.revision = 890;
+    t.device.unsaved = doc(1, 2, 3);
+    let release!: () => void;
+    server.hold = new Promise<void>((resolve) => (release = resolve));
+    const engine = t.start(doc(1));
+    engine.reload();
+    await t.firstLoad;
+    await vi.waitFor(() => expect(server.saves).toHaveLength(1));
+
+    const xs = (document: string) =>
+      parseSheet(document)!.pages.flatMap((page) => page.strokes.map((s) => s.points[0]!.x));
+    expect(xs(server.saves[0]!.document)).toEqual(expect.arrayContaining([1, 2, 3]));
+    expect(t.replaced.map(xs)).toContainEqual(expect.arrayContaining([1, 2, 3]));
+    engine.edit(doc(1, 2, 3, 4));
+    expect(t.device.unsaved).toBe(doc(1, 2, 3, 4));
+
+    release();
+    await engine.save();
+    await vi.waitFor(() => expect(t.device.unsaved).toBeNull());
+    expect(server.document).toBe(doc(1, 2, 3, 4));
     engine.dispose();
   });
 

@@ -37,6 +37,7 @@ import {
   shouldPush,
 } from "./noteSheetSync.logic";
 import { isSheetWriterDevice } from "./liveSnapshot.logic";
+import { type UnsavedNoteInk, unsavedNoteInk } from "./noteSheetUnsaved";
 
 export type NoteSheetSyncStatus =
   | "not-saved"
@@ -120,6 +121,8 @@ export function createSyncEngine(config: {
   readonly takeErased: () => ReadonlyArray<string>;
   /** False on every device but the iPad: it then only loads the sheet and never saves. */
   readonly canWrite: boolean;
+  /** This device's copy of ink the server has not confirmed yet. */
+  readonly unsaved: UnsavedNoteInk;
 }) {
   const { environmentId, threadId } = config.threadRef;
   const meta = readMeta(config.threadKey);
@@ -186,10 +189,41 @@ export function createSyncEngine(config: {
     else config.onStatus(inFlight || !loaded || state.localDirty ? "syncing" : "synced");
   };
 
+  // Until the device copy has been read back, writing it could erase ink kept by an earlier visit.
+  let recovering = config.canWrite;
+  let unsavedWritten: string | null | undefined;
+  const keepUnsaved = () => {
+    if (recovering) return;
+    // Ink too large to write down keeps the last copy that was written.
+    const next = state.localDirty ? state.localDoc : null;
+    if (next === unsavedWritten || (state.localDirty && next === null)) return;
+    unsavedWritten = next;
+    config.unsaved.write(next);
+  };
+
   const commit = (next: NoteSheetSyncState) => {
     state = next;
     writeMeta(config.threadKey, next, [...erased.keys()]);
+    keepUnsaved();
   };
+
+  let recovery: Promise<void> | null = null;
+  /** Ink a reload left only in the device copy comes back as this device's own unsaved edit. */
+  const recoverUnsaved = () =>
+    (recovery ??= recovering
+      ? config.unsaved.read().then(
+          (kept) => {
+            recovering = false;
+            if (disposed || kept === null || kept === state.localDoc) return keepUnsaved();
+            commit(onLocalEdit(state, kept));
+            config.onRemoteDocument(kept);
+          },
+          () => {
+            recovering = false;
+            keepUnsaved();
+          },
+        )
+      : Promise.resolve());
 
   const clearTimer = () => {
     if (timer === null) return;
@@ -258,6 +292,7 @@ export function createSyncEngine(config: {
     waitingForThisLoad = waitingForNextLoad;
     waitingForNextLoad = [];
     report();
+    await recoverUnsaved();
     const result = await answerWithin(
       runAtomCommand(config.registry, noteSheetGet, { environmentId, input: { threadId } }, QUIET),
     );
@@ -544,6 +579,7 @@ export function useNoteSheetSync(options: {
       gestureActive,
       takeErased,
       canWrite: isSheetWriterDevice(navigator.userAgent, navigator.maxTouchPoints),
+      unsaved: unsavedNoteInk(threadKey),
     });
     engineRef.current = engine;
     openEngines.set(threadKey, engine);

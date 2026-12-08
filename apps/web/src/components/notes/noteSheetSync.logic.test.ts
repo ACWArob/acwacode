@@ -148,6 +148,18 @@ describe("onServerLoaded", () => {
   });
 });
 
+describe("ink that could not be serialized", () => {
+  it("is never replaced by the server copy", () => {
+    const result = onServerLoaded(state({ localDoc: null, localDirty: true, baseRevision: 890 }), {
+      document: doc([1], [2]),
+      revision: 890,
+    });
+    expect(result.decision).toEqual({ kind: "keep" });
+    expect(result.state.localDirty).toBe(true);
+    expect(result.state.blockedRevision).toBe(890);
+  });
+});
+
 describe("local edits and saves", () => {
   it("marks a changed sheet dirty and ignores an unchanged one", () => {
     const before = state({ localDoc: doc([1]) });

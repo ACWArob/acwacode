@@ -1218,6 +1218,14 @@ export function NoteSheetPanel(props: {
 
   const writeSheet = () => {
     const text = saveSheet(threadKey, sheetRef.current);
+    if (text === null && serialized !== null) {
+      toastManager.add({
+        type: "error",
+        title: "This sheet is full and can't be saved",
+        description: "New ink here stays only on screen. Start a new sheet for more notes.",
+        timeout: 0,
+      });
+    }
     setSerialized(text);
     return text;
   };

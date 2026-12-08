@@ -61,6 +61,10 @@ export function onServerLoaded(
 ): NoteSheetLoadResult {
   const { blockedRevision: _blocked, ...state } = loadedOver;
   const reconciled = { baseRevision: server.revision, serverDoc: server.document };
+  if (state.localDirty && state.localDoc === null) {
+    // Unsaved ink too large to write down exists only on screen; adopting would erase it.
+    return { state: { ...state, blockedRevision: server.revision }, decision: { kind: "keep" } };
+  }
   if (server.document === null) {
     // Nothing saved yet: whatever this device has is the first version to push.
     return {

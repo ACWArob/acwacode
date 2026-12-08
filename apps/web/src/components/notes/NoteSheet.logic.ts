@@ -21,7 +21,8 @@ export const HIGHLIGHTER_COLORS = ["#facc15", "#4ade80", "#60a5fa", "#f472b6", "
 export const NOTE_WIDTHS = [2, 4, 8] as const;
 export const HIGHLIGHTER_WIDTH_FACTOR = 6;
 export const ERASER_RADIUS = 14;
-export const MAX_STORED_CHARS = 1_500_000;
+// Under the server's 8 MiB document limit; a sheet past it can no longer be saved anywhere.
+export const MAX_STORED_CHARS = 6_000_000;
 
 export const MAX_PAGE_ITEMS = 200;
 export const MAX_TEXT_CHARS = 4000;
