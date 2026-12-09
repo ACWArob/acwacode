@@ -83,10 +83,11 @@ export const DEEP_BUSY = "Mac busy · ran on Gemma E4B";
 export const DEEP_REFUSED = "LM Studio refused Qwen · ran on Gemma E4B";
 const DEEP_DECLINED = "Ran on Gemma E4B, as you chose";
 const DEEP_MISSING = "Qwen not installed · ran on Gemma E4B";
+const EMPTY_REPLY = "The local model returned nothing twice. Ask again or use a bigger agent.";
 const IMAGE_DESCRIPTION_HEADER = "[Description of the attached image(s), written by Gemma]";
 
 const SYSTEM_PROMPT =
-  "You are a fast local assistant running on the user's Mac. Answer directly and concisely. " +
+  "You are a fast local assistant running on the user's Mac. Answer only, concisely, with no preamble. " +
   "You cannot run tools or see files unless they are pasted or attached. If a task needs tools, " +
   "code execution, browsing or deep multi-step reasoning, say so in one line and suggest a bigger agent.";
 
@@ -98,7 +99,7 @@ const REASONER_SYSTEM_PROMPT =
   "You have no tools. Do not read, write or run anything. Reply with only what the prompt asks for.";
 
 const DEEP_PROMPT_BASE =
-  "You are a careful local assistant running on the user's Mac. Think it through, then answer clearly. " +
+  "You are a careful local assistant running on the user's Mac. Answer only, clearly, with no preamble. " +
   "You cannot run tools, browse or open files unless their text is pasted or attached. ";
 const DEEP_SYSTEM_PROMPT = `${DEEP_PROMPT_BASE}Images reach you only as text descriptions written by another model.`;
 const DEEP_VISION_SYSTEM_PROMPT = `${DEEP_PROMPT_BASE}You can see attached images.`;
@@ -946,6 +947,10 @@ async function sdkLoad(model, { context, ttl, timeoutMs }) {
   const path = SDK_PATHS.find((candidate) => NodeFS.existsSync(candidate));
   if (path === undefined) return false;
   let client;
+  // Not AbortSignal.timeout: it would fire after the client closed, and the SDK's listener then
+  // throws "terminated channel" uncaught, killing this process minutes after a good load.
+  const expiry = new AbortController();
+  const timer = setTimeout(() => expiry.abort(), timeoutMs);
   try {
     const { LMStudioClient } = await import(NodeURL.pathToFileURL(path).href);
     // stdout carries the agent protocol, so the SDK must not log there.
@@ -957,7 +962,7 @@ async function sdkLoad(model, { context, ttl, timeoutMs }) {
       identifier: model,
       ttl,
       config: loadConfig(context),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: expiry.signal,
       verbose: false,
     });
     return true;
@@ -966,6 +971,7 @@ async function sdkLoad(model, { context, ttl, timeoutMs }) {
     log(`SDK load failed, using lms load: ${String(error?.message).slice(0, 300)}`);
     return false;
   } finally {
+    clearTimeout(timer);
     await client?.[Symbol.asyncDispose]?.().catch(() => {});
   }
 }
@@ -1219,7 +1225,6 @@ async function streamCompletion({
   signal,
   onText,
   onThought,
-  thinking = true,
   timeoutMs = COMPLETION_TIMEOUT_MS,
 }) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -1236,7 +1241,6 @@ async function streamCompletion({
           onText?.(text);
         },
         onThought,
-        thinking,
       }),
     );
   try {
@@ -1265,7 +1269,6 @@ async function streamCompletionUntil({
   signal,
   onText,
   onThought,
-  thinking,
 }) {
   let response;
   try {
@@ -1279,8 +1282,8 @@ async function streamCompletionUntil({
         stream_options: { include_usage: true },
         max_tokens: maxTokens,
         temperature: 0.3,
-        // "/no_think" alone is ignored by some Qwen builds; LM Studio honours this field.
-        ...(thinking ? {} : { reasoning_effort: "none" }),
+        // Thinking can spend the whole cap before the answer starts, leaving a blank reply.
+        reasoning_effort: "none",
       }),
       signal,
     });
@@ -2279,11 +2282,10 @@ function runAgent() {
           maxImages: vision ? MAX_IMAGES : 0,
         })
       : buildChatMessages(SYSTEM_PROMPT, history, { budget });
-    const run = (messages, thinking = true) =>
+    const run = (messages) =>
       streamCompletion({
         model,
         messages,
-        thinking,
         maxTokens: deep ? DEEP_MAX_TOKENS : MAX_TOKENS,
         timeoutMs: deep ? DEEP_COMPLETION_TIMEOUT_MS : COMPLETION_TIMEOUT_MS,
         signal,
@@ -2291,9 +2293,12 @@ function runAgent() {
         onThought: (text) => update(sessionId, "agent_thought_chunk", text),
       });
     const text = await run(messages);
-    if (!deep || stripThinking(text).length > 0 || signal.aborted) return text;
-    // Qwen spent every token thinking: one retry with thinking switched off.
-    return run(withNoThink(messages), false);
+    if (stripThinking(text).length > 0 || signal.aborted) return text;
+    // Blank or all thinking: one retry, with Qwen's own off switch as well.
+    const again = await run(withNoThink(messages));
+    if (stripThinking(again).length > 0 || signal.aborted) return again;
+    update(sessionId, "agent_message_chunk", EMPTY_REPLY);
+    return EMPTY_REPLY;
   };
 
   const answerBasic = (sessionId, session, signal, history) =>

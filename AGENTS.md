@@ -250,3 +250,5 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-07 — Ink drawn right before the previous document reached sync stayed unsaved while the iPad said Synced, because a one-shot "user edited" flag was taken by that older document — never gate saves on a flag consumed by a different hand-off than the one it marks; on the only writing device, save every change.
 - 2026-12-07 — A 25-page note sheet fell back to 13: the 1.5M-char localStorage cap also gated sync, so saves stopped silently and the next load adopted the server copy — a storage limit must never gate sync; unconfirmed ink stays in IndexedDB until a save answers.
 - 2026-12-08 — Antigravity quota snapshots mix Carbon, Argon, and shared buckets — match Carbon bucket IDs before routing work to Carbon.
+- 2026-12-08 — Local helper replies came back blank because thinking used the whole `max_tokens` — send `reasoning_effort: "none"` to local models and treat an empty reply as a failure.
+- 2026-12-08 — The helper process died minutes after loading a model: `AbortSignal.timeout` fired on a closed LM Studio SDK client — clear load timeouts before disposing the client.

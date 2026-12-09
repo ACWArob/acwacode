@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 // Local model helper for big agents (Claude, Codex, Gemini): an MCP stdio server with local_ask and
 // local_result. The local model reads the files or screenshot itself, so the calling agent only pays for a
-// short answer. Two models, one loaded at a time: deep (Qwen 27B, the main one, kept loaded when it fits)
-// and fast (Gemma, the fallback).
+// short answer. Two models, one loaded at a time: deep (the larger one, used when it fits) and fast.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -27,9 +26,9 @@ const LMS = `${NodeOS.homedir()}/.lmstudio/bin/lms`;
 const ROOT = BASE.replace(/\/v1\/?$/, "");
 const MODELS = {
   // chunk: ~9k tokens, leaves room for the task and answer in a 16k window
-  fast: { context: 16384, chunk: 36000, timeout: 240000, extraTokens: 0, ttl: 600 },
-  // chunk: ~3.5k tokens in an 8k window; extraTokens covers a <think> block before the answer
-  deep: { context: 8192, chunk: 14000, timeout: 600000, extraTokens: 3000, ttl: 300 },
+  fast: { context: 16384, chunk: 36000, timeout: 240000, maxTokens: 4096, ttl: 600 },
+  // chunk: dense PDF text runs ~0.75 tokens a char, so 8000 chars still fits an 8k window
+  deep: { context: 8192, chunk: 8000, timeout: 600000, maxTokens: 1500, ttl: 300 },
 };
 const FAST_ID = process.env.LOCAL_MODEL ?? "gemma-4-e4b-it";
 // The 9B fits beside a browser on a 24 GB Mac; the 27B is used only when it is the one installed.
@@ -42,9 +41,12 @@ const MAX_INPUT_CHARS = 400000;
 const LOG_DIR = `${NodeOS.homedir()}/.kotrai-local`;
 const LOG = `${LOG_DIR}/jobs.jsonl`;
 const RESULTS_DIR = `${LOG_DIR}/results`;
+// Ratings from before this version were mostly blank replies, so the track record starts over.
+const LOG_VERSION = 2;
 const KINDS = ["summarize", "search", "extract", "classify", "vision", "draft", "rewrite", "other"];
 
 const SYSTEM = `You are a small local model helping a bigger AI agent save credits.
+Answer only. Start with the answer itself: no preamble, no restating the task, no reasoning, no closing remarks.
 Do exactly the task you are given. Base it on the content provided; general knowledge is fine for simple,
 well-known fixes. When listing lines, names or values, copy them exactly as written. Be brief and concrete.
 If the task needs deep multi-step reasoning, writing or changing code, security analysis,
@@ -58,9 +60,11 @@ const ASK = {
     "summarizing or searching long logs, files, transcripts, pages; reading screenshots; classifying, tagging, " +
     "extracting fields; rewrites and first drafts. Weak at: code changes, multi-step reasoning, security, final calls. " +
     "Give explicit instructions and the output format. Use wait:false to run it in the background and keep working, " +
-    "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself.\n" +
-    "fast: Gemma 4 E4B, ~8s, good for quick reads.\n" +
-    "deep: Qwen 3.8 27B, main model when it fits in memory, better reasoning, reads images when its vision file is installed. auto (default) prefers deep.",
+    "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself. " +
+    "By default, before reading a test, build or CI log over about 200 lines yourself, pass its path here " +
+    "(kind summarize) and ask what failed, with file:line copied exactly.\n" +
+    "fast: Gemma 4 E4B, seconds, good for quick reads and screenshots.\n" +
+    "deep: the larger model, better reasoning, used when it fits in memory. auto (default) prefers it for big jobs.",
   inputSchema: {
     type: "object",
     properties: {
@@ -116,7 +120,7 @@ async function trackRecord() {
   for (const l of lines) jobs.set(l.id, { ...jobs.get(l.id), ...l });
   const stats = {};
   for (const j of jobs.values()) {
-    if (!j.kind) continue;
+    if (!j.kind || j.v !== LOG_VERSION) continue;
     // Jobs logged before the model field existed all ran on Gemma.
     const key = `${j.model ?? "fast"}/${j.kind}`;
     const s = (stats[key] ??= { good: 0, bad: 0, escalated: 0, secs: 0, n: 0 });
@@ -184,19 +188,12 @@ export function chooseModel({
   return fit.ok ? { key: "deep", note: "" } : fast(`deep skipped: ${fit.reason}`);
 }
 
-/** Deep replies that ran out of tokens mid-thought: an unclosed <think>, or nothing at all. */
-export const unfinishedThinking = (raw) =>
-  raw.trim() === "" || (raw.includes("<think>") && !raw.includes("</think>"));
-
-export const withNoThink = (content) =>
-  typeof content === "string"
-    ? `${content}\n\n/no_think`
-    : content.map((part) =>
-        part.type === "text" ? { ...part, text: `${part.text}\n\n/no_think` } : part,
-      );
-
+/** The answer without thinking, including a leading <think> left open when tokens ran out. */
 export const stripThinking = (out) =>
-  out.includes("</think>") ? out.slice(out.lastIndexOf("</think>") + 8).trim() : out.trim();
+  out
+    .slice(out.includes("</think>") ? out.lastIndexOf("</think>") + 8 : 0)
+    .replace(/^\s*<think>[\s\S]*$/, "")
+    .trim();
 
 let deepIdCache = null; // only a hit is cached, so a finished download is noticed on the next job
 
@@ -238,16 +235,16 @@ async function ensureServer() {
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
 const tokens = { input: 0, output: 0 };
 
-async function complete(cfg, content, maxWords, extraTokens, thinking = true) {
+async function complete(cfg, content, maxWords) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: cfg.id,
       temperature: 0.2,
-      max_tokens: Math.max(256, Math.round(maxWords * 2)) + extraTokens,
-      // "/no_think" alone is ignored by some Qwen builds; LM Studio honours this field.
-      ...(thinking ? {} : { reasoning_effort: "none" }),
+      max_tokens: Math.min(cfg.maxTokens, Math.max(1024, Math.round(maxWords * 4))),
+      // Thinking spends the whole cap before the answer starts, leaving a blank reply.
+      reasoning_effort: "none",
       messages: [
         { role: "system", content: SYSTEM },
         { role: "user", content },
@@ -263,11 +260,12 @@ async function complete(cfg, content, maxWords, extraTokens, thinking = true) {
   return String(body.choices[0].message.content ?? "");
 }
 
-// A deep reply still thinking when tokens ran out gets one retry with thinking switched off.
+class EmptyReply extends Error {}
+
 async function chat(cfg, content, maxWords) {
-  const raw = await complete(cfg, content, maxWords, cfg.extraTokens);
-  if (cfg.key !== "deep" || !unfinishedThinking(raw)) return stripThinking(raw);
-  return stripThinking(await complete(cfg, withNoThink(content), maxWords, 0, false));
+  const answer = stripThinking(await complete(cfg, content, maxWords));
+  if (!answer) throw new EmptyReply(`${cfg.key} replied empty or only with thinking`);
+  return answer;
 }
 
 async function readFiles(files) {
@@ -296,6 +294,7 @@ async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
   if (text.length <= cfg.chunk)
     return chat(cfg, `${task}${limit}${text ? `\n\nContent:${text}` : ""}`, maxWords);
   const notes = [];
+  let blank = 0;
   for (let i = 0; i < text.length; i += cfg.chunk) {
     const part = text.slice(i, i + cfg.chunk);
     notes.push(
@@ -303,9 +302,15 @@ async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
         cfg,
         `Task: ${task}\nThis is part ${notes.length + 1} of a longer input. Note only what is relevant to the task, max 80 words, or reply NONE.\n\n${part}`,
         80,
-      ),
+      ).catch((err) => {
+        if (!(err instanceof EmptyReply)) throw err;
+        blank += 1;
+        return "NONE";
+      }),
     );
   }
+  // Nothing but blanks: answering from those notes would be invention.
+  if (blank === notes.length) throw new EmptyReply(`${cfg.key} replied empty on every part`);
   return chat(
     cfg,
     `${task}${limit}\n\nNotes taken from each part of the input, in order:\n${notes.map((n, i) => `Part ${i + 1}: ${n}`).join("\n")}`,
@@ -313,7 +318,7 @@ async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
   );
 }
 
-// Picks the model, swaps to it if needed, and runs the job. A failed deep run retries on fast.
+// Picks the model, swaps to it if needed, and runs the job. A failed or blank run is retried once.
 async function routeAndAsk(args, job) {
   const text = args.image ? "" : await readFiles(args.files ?? []);
   await ensureServer();
@@ -336,38 +341,50 @@ async function routeAndAsk(args, job) {
         deepVision: Boolean(deepId) && wantsImage && (await deepIsVision(deepId)),
       });
   if (choice.key === "deep" && !shared) {
-    const swap = await swapToDeep(deepId, { retry: args.model === "deep" });
-    if (!swap.ok) {
-      // Asked for by name: say why and let the caller try again, instead of quietly using another.
-      if (args.model === "deep") {
-        job.model = "deep";
-        job.modelId = deepId;
-        job.note = "deep could not load, nothing ran";
-        return `${cantFitMessage(swap)} Call local_ask again with model "deep" to try again, or "fast".`;
-      }
-      choice = { key: "fast", note: `deep skipped: ${cantFitMessage(swap)}` };
-    }
+    // small: this helper's chunks are sized for deep's shortest context, which fits more often.
+    const swap = await swapToDeep(deepId, { retry: args.model === "deep", small: true });
+    if (!swap.ok) choice = { key: "fast", note: `deep skipped: ${cantFitMessage(swap)}` };
   }
   const fast = { ...MODELS.fast, key: "fast", id: FAST_ID };
   const deep = { ...MODELS.deep, key: "deep", id: deepId };
-  job.note = choice.note;
-  let failed = false;
-  if (choice.key === "deep") {
+  const askDeep = () => {
     job.model = "deep";
     job.modelId = deepId;
+    const ask = () => localAsk(deep, args, text);
+    return wantsDeep ? withDeepLease(deepId, ask) : holdDeep(deepId, ask);
+  };
+  const askFast = async (exact) => {
+    const id = await ensureModel(FAST_ID, { exact, image: wantsImage });
+    const cfg = id === FAST_ID ? fast : deep;
+    job.model = cfg.key;
+    job.modelId = id;
+    return holdDeep(id, () => localAsk(cfg, args, text));
+  };
+  job.note = choice.note;
+  try {
+    if (choice.key !== "deep") return await askFast(false);
     try {
-      const ask = () => localAsk(deep, args, text);
-      return await (wantsDeep ? withDeepLease(deepId, ask) : holdDeep(deepId, ask));
+      return await askDeep();
     } catch (err) {
-      failed = true;
+      if (err instanceof EmptyReply) throw err;
       job.note = `deep failed (${err.message}), ran on fast`;
+      return await askFast(true);
     }
+  } catch (err) {
+    if (!(err instanceof EmptyReply)) throw err;
+    // One retry: on deep if only fast has been tried and deep fits, else on fast.
+    const why = [job.note, err.message].filter(Boolean).join("; ");
+    const untried = job.model === "fast" && choice.key === "fast" && !choice.note;
+    if (untried && deepId && (!wantsImage || (await deepIsVision(deepId)))) {
+      const swap = await swapToDeep(deepId, { small: true });
+      if (swap.ok) {
+        job.note = `${why}; retried on deep`;
+        return askDeep();
+      }
+      job.note = `${why}; deep skipped: ${swap.reason}; retried on fast`;
+    } else job.note = `${why}; retried on fast`;
+    return askFast(true);
   }
-  const id = await ensureModel(FAST_ID, { exact: failed, image: wantsImage });
-  const cfg = id === FAST_ID ? fast : deep;
-  job.model = cfg.key;
-  job.modelId = id;
-  return holdDeep(id, () => localAsk(cfg, args, text));
 }
 
 const send = (msg) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
@@ -392,7 +409,7 @@ function startJob(args) {
       job.answer = await routeAndAsk(args, job);
       job.status = "done";
     } catch (err) {
-      job.answer = `Local model unavailable (${err.message}). Do the job yourself.`;
+      job.answer = `Local model failed (${err.message}). Do the job yourself.`;
       job.status = "failed";
     }
     job.secs = Math.round((Date.now() - started) / 1000);
@@ -402,6 +419,7 @@ function startJob(args) {
       .catch(() => {});
     await log({
       id: jobId,
+      v: LOG_VERSION,
       kind: args.kind ?? "other",
       model: job.model ?? "fast",
       model_id: job.modelId,
@@ -430,7 +448,7 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion ?? "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "local-gemma", version: "1.3.0" },
+        serverInfo: { name: "local-gemma", version: "1.4.0" },
       },
     });
   }

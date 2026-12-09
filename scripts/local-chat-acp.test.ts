@@ -1421,6 +1421,7 @@ describe("local chat agent over stdio", () => {
         "data:image/png;base64,AAAA",
       );
       expect(model.requests[0]!.max_tokens).toBe(1500);
+      expect(model.requests[0]!.reasoning_effort).toBe("none");
 
       await agent.request("session/prompt", {
         sessionId,
@@ -1651,10 +1652,7 @@ describe("local chat agent over stdio", () => {
       ]);
       expect(model.requests.map((request) => request.model)).toEqual([QWEN, QWEN]);
       expect(JSON.stringify(model.requests[1]!.messages.at(-1))).toContain("/no_think");
-      expect(model.requests.map((request) => request.reasoning_effort)).toEqual([
-        undefined,
-        "none",
-      ]);
+      expect(model.requests.map((request) => request.reasoning_effort)).toEqual(["none", "none"]);
       expect(messageText(agent.notifications)).toBe("Hello there");
     } finally {
       await model.close();
