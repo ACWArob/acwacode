@@ -252,3 +252,4 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 - 2026-12-08 — Antigravity quota snapshots mix Carbon, Argon, and shared buckets — match Carbon bucket IDs before routing work to Carbon.
 - 2026-12-08 — Local helper replies came back blank because thinking used the whole `max_tokens` — send `reasoning_effort: "none"` to local models and treat an empty reply as a failure.
 - 2026-12-08 — The helper process died minutes after loading a model: `AbortSignal.timeout` fired on a closed LM Studio SDK client — clear load timeouts before disposing the client.
+- 2026-12-09 — A feature was built on a main checkout 81 commits behind `origin/new-features`, missing the notes full screen it had to match — fetch and compare before building.

@@ -9,6 +9,7 @@ import {
   resolveThreadSwitchTimeline,
   timelineHasEphemeralPreviewUrls,
 } from "../ChatView.logic";
+import { McqQuiz } from "../study/McqQuiz";
 import { MessagesTimeline } from "./MessagesTimeline";
 
 /**
@@ -54,5 +55,14 @@ export function ThreadTimeline({
     }
     rememberReadyThreadTimeline({ threadKey: activeThreadKey, entries });
   }, [activeThreadKey, detailLoading, entries]);
-  return <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />;
+  return (
+    <McqQuiz
+      threadKey={activeThreadKey}
+      rows={visibleTurnItems}
+      busy={timelineProps.isWorking}
+      send={timelineProps.onSendAppMessage}
+    >
+      <MessagesTimeline {...timelineProps} timelineEntries={displayedEntries} />
+    </McqQuiz>
+  );
 }

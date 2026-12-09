@@ -394,8 +394,13 @@ belongs to the current project's board, like any other layout.
 
 ## Study mode
 
-Ask an agent to quiz you and it shows the questions in the chat, one at a time. There are four
-kinds: flashcards, multiple choice, short written (a sentence or three), and long written (a
+Say "quiz me on torque" and the agent asks one multiple-choice question at a time. Tap a choice to
+see whether it was right and why; your letter goes to the agent, which keeps score and asks the
+next one. **Full screen** on a question shows it large with your score, which suits an iPad: tap
+**Next** to move on and **Exit full screen** to return to the chat.
+
+For other practice, ask for it and the agent shows the questions in the chat, one at a time. There
+are four kinds: flashcards, multiple choice, short written (a sentence or three), and long written (a
 paragraph or essay). Ask for a kind by name, or let the agent pick; it prefers written questions
 when the topic needs explaining. Written questions have a **Hint** button that reveals one hint at
 a time, and **Show answer** for when you give up. **Submit for grading** sends your answer and the

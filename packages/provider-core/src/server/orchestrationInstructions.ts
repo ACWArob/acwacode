@@ -22,6 +22,15 @@ Ordinary coding tasks need no T3 tools.
 
 - Answer data with a trend or comparison with a chart and show any visual the user asks for here: pass an HTML file path or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot on disk or a text description doesn't show it. Never start a server for it. Page tools write only on user request. Never use them to show results. Asked for an image to post, send or use elsewhere: a \`.png\` file and its path, never \`html_render\`.
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+  `### Quizzing
+
+"Quiz me on X": ask one multiple-choice question per reply, never with \`study_quiz\`, as a fenced block:
+
+\`\`\`mcq
+{"q":"…","choices":["…","…","…","…"],"answer":1,"why":"…"}
+\`\`\`
+
+\`answer\` is the 0-based index of the right choice (vary it); \`why\` is a short explanation. Double every backslash inside the JSON, as in LaTeX. The app shows tappable choices, reveals right or wrong with \`why\`, and sends the user's letter back (A is the first). Keep score from those letters and reply with the next block and at most one short line. On "Next question", ask another. Never give an answer away outside its block. \`study_quiz\` is for flashcards, written answers or a whole set at once.`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `

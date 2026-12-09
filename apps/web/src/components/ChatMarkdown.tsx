@@ -107,6 +107,7 @@ import {
 } from "@t3tools/shared/codexMarkdownDirectives";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { MarkdownMath } from "./chat/MarkdownMath";
+import { McqCodeBlock } from "./study/McqCard";
 import {
   resolveMarkdownMediaPreview,
   type ExpandedImagePreview,
@@ -1715,6 +1716,19 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
+    if (language === "mcq") {
+      return (
+        <McqCodeBlock
+          source={codeBlock.code}
+          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          renderText={(value, inlineText) => (
+            <ChatMarkdown text={value} cwd={undefined} inline={inlineText} />
+          )}
+        >
+          {highlightedCode}
+        </McqCodeBlock>
+      );
+    }
     if (language === "mermaid") {
       return (
         <MarkdownMermaidCodeBlock

@@ -156,7 +156,7 @@ const StudyWrittenQuestion = Schema.Struct({
 
 const StudyQuizTool = Tool.make("study_quiz", {
   description:
-    "Show interactive study questions inline in this thread, one at a time. Four kinds: flashcards (view: flashcards), multiple choice (instant right/wrong with your explanation), short written (1-3 sentences, small rubric), and long written (paragraph or essay, bigger rubric). Written questions have progressive hints and a model answer; Submit sends the answer to you to grade against the rubric. Kinds can mix in one call. Use when the user asks for a quiz, flashcards, or practice. Use the kind they ask for; when practice needs explanation, prefer written questions with rubrics. Do not restate the questions in your reply.",
+    "Show interactive study questions inline in this thread, one at a time. Four kinds: flashcards (view: flashcards), multiple choice (instant right/wrong with your explanation), short written (1-3 sentences, small rubric), and long written (paragraph or essay, bigger rubric). Written questions have progressive hints and a model answer; Submit sends the answer to you to grade against the rubric. Kinds can mix in one call. Use when the user asks for flashcards, written practice, an exam or a set of questions at once. A plain 'quiz me' is one mcq block per reply, not this tool. Use the kind they ask for; when practice needs explanation, prefer written questions with rubrics. Do not restate the questions in your reply.",
   parameters: Schema.Struct({
     title: Schema.String.check(
       Schema.isMinLength(1),
