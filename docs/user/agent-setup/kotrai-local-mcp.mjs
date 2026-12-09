@@ -37,6 +37,9 @@ const VISION_TTL_MS = 60000;
 // Small, mechanical jobs where Gemma's speed wins and deep reasoning adds nothing.
 const QUICK_KINDS = new Set(["extract", "classify", "summarize"]);
 const QUICK_MAX_CHARS = 12000;
+// The fast model fails when handed a full task with background and reasons, so it only gets short,
+// directed instructions. A longer free-form task goes to deep, or back to the caller.
+const FAST_TASK_MAX = 300;
 const MAX_INPUT_CHARS = 400000;
 const LOG_DIR = `${NodeOS.homedir()}/.kotrai-local`;
 const LOG = `${LOG_DIR}/jobs.jsonl`;
@@ -63,12 +66,43 @@ const ASK = {
     "then collect with local_result, in this turn or a later one. 'ESCALATE: ...' means do it yourself. " +
     "By default, before reading a test, build or CI log over about 200 lines yourself, pass its path here " +
     "(kind summarize) and ask what failed, with file:line copied exactly.\n" +
-    "fast: Gemma 4 E4B, seconds, good for quick reads and screenshots.\n" +
+    "fast: Gemma 4 E4B, seconds, good for quick reads and screenshots, but only for one short directed " +
+    "instruction at a time with just the snippet it needs, no background or why. For fast, pass `steps` " +
+    "instead of a long task: [{instruction:'Extract every commit hash.', file:'/abs/log.txt'}, " +
+    "{instruction:'Label this A, B or C.', from_step:1}]. A task over 300 characters runs on deep, or comes back ESCALATE.\n" +
     "deep: the larger model, better reasoning, used when it fits in memory. auto (default) prefers it for big jobs.",
   inputSchema: {
     type: "object",
     properties: {
-      task: { type: "string", description: "Explicit instruction, including the output format." },
+      task: {
+        type: "string",
+        description: "Explicit instruction, including the output format. Not needed with steps.",
+      },
+      steps: {
+        type: "array",
+        description:
+          "Tiny directed instructions, each run separately on the fast model with only its own snippet. Answers come back numbered.",
+        items: {
+          type: "object",
+          properties: {
+            instruction: {
+              type: "string",
+              description: "One short instruction, under 300 characters.",
+            },
+            text: { type: "string", description: "The snippet it needs." },
+            file: {
+              type: "string",
+              description: "Absolute path of a text file to read as the snippet.",
+            },
+            from_step: {
+              type: "number",
+              description: "Use that earlier step's answer (1-based) as the snippet.",
+            },
+            max_words: { type: "number", description: "Answer length cap. Default 100." },
+          },
+          required: ["instruction"],
+        },
+      },
       kind: { type: "string", enum: KINDS, description: "Job type, used for the track record." },
       files: {
         type: "array",
@@ -83,7 +117,7 @@ const ASK = {
       },
       model: { type: "string", enum: ["fast", "deep", "auto"], description: "Default auto." },
     },
-    required: ["task", "kind"],
+    required: ["kind"],
   },
 };
 
@@ -235,7 +269,9 @@ async function ensureServer() {
 // Running totals, sliced per job, so the weekly usage report counts local tokens too.
 const tokens = { input: 0, output: 0 };
 
-async function complete(cfg, content, maxWords) {
+const STEP_SYSTEM = "Do exactly the instruction. Output only the result, nothing else.";
+
+async function complete(cfg, content, maxWords, system = SYSTEM) {
   const res = await fetch(`${BASE}/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -246,7 +282,7 @@ async function complete(cfg, content, maxWords) {
       // Thinking spends the whole cap before the answer starts, leaving a blank reply.
       reasoning_effort: "none",
       messages: [
-        { role: "system", content: SYSTEM },
+        { role: "system", content: system },
         { role: "user", content },
       ],
     }),
@@ -262,8 +298,8 @@ async function complete(cfg, content, maxWords) {
 
 class EmptyReply extends Error {}
 
-async function chat(cfg, content, maxWords) {
-  const answer = stripThinking(await complete(cfg, content, maxWords));
+async function chat(cfg, content, maxWords, system) {
+  const answer = stripThinking(await complete(cfg, content, maxWords, system));
   if (!answer) throw new EmptyReply(`${cfg.key} replied empty or only with thinking`);
   return answer;
 }
@@ -318,8 +354,63 @@ async function localAsk(cfg, { task, image, max_words: maxWords = 150 }, text) {
   );
 }
 
+/** One step: a single short instruction and only its snippet; a long snippet is read in parts. */
+async function askStep(cfg, { instruction, max_words: maxWords = 100 }, snippet) {
+  const ask = async (content) => {
+    for (let attempt = 0; ; attempt += 1)
+      try {
+        return await chat(cfg, content, maxWords, STEP_SYSTEM);
+      } catch (err) {
+        if (!(err instanceof EmptyReply)) throw err;
+        if (attempt === 1) return "(no answer)";
+      }
+  };
+  if (snippet.length <= cfg.chunk)
+    return ask(snippet ? `${instruction}\n\nText:\n${snippet}` : instruction);
+  const found = [];
+  for (let i = 0; i < snippet.length; i += cfg.chunk) {
+    const part = await ask(
+      `${instruction}\nIf this part has nothing for that, reply NONE.\n\nText:\n${snippet.slice(i, i + cfg.chunk)}`,
+    );
+    if (part !== "NONE" && part !== "(no answer)") found.push(part);
+  }
+  return found.join("\n") || "NONE";
+}
+
+async function runSteps(steps, job) {
+  steps.forEach((step, i) => {
+    if (typeof step?.instruction !== "string" || step.instruction.length > FAST_TASK_MAX)
+      throw new Error(`step ${i + 1} needs an instruction under ${FAST_TASK_MAX} characters`);
+    if (step.from_step !== undefined && !(step.from_step >= 1 && step.from_step <= i))
+      throw new Error(`step ${i + 1}: from_step must name an earlier step`);
+  });
+  await ensureServer();
+  const id = await ensureModel(FAST_ID);
+  const cfg =
+    id === FAST_ID ? { ...MODELS.fast, key: "fast", id } : { ...MODELS.deep, key: "deep", id };
+  job.model = cfg.key;
+  job.modelId = id;
+  const answers = [];
+  await holdDeep(id, async () => {
+    for (const step of steps) {
+      const snippet =
+        step.from_step !== undefined
+          ? answers[step.from_step - 1]
+          : step.file
+            ? await NodeFSP.readFile(NodePath.resolve(step.file), "utf8")
+            : (step.text ?? "");
+      answers.push(await askStep(cfg, step, snippet));
+    }
+  });
+  return answers.map((answer, i) => `${i + 1}. ${answer}`).join("\n");
+}
+
 // Picks the model, swaps to it if needed, and runs the job. A failed or blank run is retried once.
 async function routeAndAsk(args, job) {
+  if (args.steps?.length) return runSteps(args.steps, job);
+  if (typeof args.task !== "string" || !args.task)
+    throw new Error("give a task, or steps with one short instruction each");
+  const longTask = args.task.length > FAST_TASK_MAX;
   const text = args.image ? "" : await readFiles(args.files ?? []);
   await ensureServer();
   const deepId = await findDeepId();
@@ -334,7 +425,7 @@ async function routeAndAsk(args, job) {
     : chooseModel({
         kind: args.kind,
         image: args.image,
-        model: args.model,
+        model: longTask ? "deep" : args.model,
         inputChars: text.length,
         deepId,
         deepLoaded: loaded && !deepIdle(),
@@ -345,6 +436,8 @@ async function routeAndAsk(args, job) {
     const swap = await swapToDeep(deepId, { retry: args.model === "deep", small: true });
     if (!swap.ok) choice = { key: "fast", note: `deep skipped: ${cantFitMessage(swap)}` };
   }
+  if (longTask && choice.key === "fast")
+    return `ESCALATE: this task is too long for the fast model and deep is unavailable${choice.note ? ` (${choice.note})` : ""}. Call local_ask again with steps (one short instruction each), or do it yourself.`;
   const fast = { ...MODELS.fast, key: "fast", id: FAST_ID };
   const deep = { ...MODELS.deep, key: "deep", id: deepId };
   const askDeep = () => {
@@ -424,7 +517,7 @@ function startJob(args) {
       model: job.model ?? "fast",
       model_id: job.modelId,
       ...(job.note ? { route_note: job.note } : {}),
-      task: String(args.task).slice(0, 200),
+      task: String(args.task ?? args.steps?.[0]?.instruction).slice(0, 200),
       files: chars,
       image: Boolean(args.image),
       secs: job.secs,

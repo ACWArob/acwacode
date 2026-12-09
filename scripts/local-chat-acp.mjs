@@ -1262,14 +1262,7 @@ async function streamCompletion({
   }
 }
 
-async function streamCompletionUntil({
-  model,
-  messages,
-  maxTokens,
-  signal,
-  onText,
-  onThought,
-}) {
+async function streamCompletionUntil({ model, messages, maxTokens, signal, onText, onThought }) {
   let response;
   try {
     response = await fetch(`${BASE}/chat/completions`, {

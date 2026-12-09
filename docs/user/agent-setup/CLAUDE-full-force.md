@@ -38,6 +38,8 @@ You are the lead. Answer simple questions yourself. For bigger work, split it an
   harder private work).
 - Run it in the background: `wait: false` returns a job id, keep working, collect with `local_result`. Fire several.
 - Give explicit instructions plus the exact output format, one job per call, and set `kind`.
+- Fast fails on a long task with background and reasons. Hand it `steps`: one short instruction each ("extract every
+  commit hash", "label this A/B/C"), with only the snippet it needs. Keep full-context jobs for deep or do them yourself.
 - You check the answer, then rate it (`local_result` with verdict good/bad). Ratings build the track record shown
   in the tool description; skip kinds marked AVOID. Big files take 1-2 min; it's free.
 - Escalate to yourself only when the local answer is wrong (or `ESCALATE:`) or the job needs tools, code changes,

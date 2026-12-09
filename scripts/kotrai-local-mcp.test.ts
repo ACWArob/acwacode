@@ -15,6 +15,7 @@ interface ModelRequest {
   readonly model: string;
   readonly max_tokens: number;
   readonly reasoning_effort?: string;
+  readonly messages: ReadonlyArray<{ readonly role: string; readonly content: string }>;
 }
 
 /** Answers each completion with the next of `replies`; "" stands for a reply spent on thinking. */
@@ -122,6 +123,34 @@ describe("local_ask", () => {
     } finally {
       NodeFS.rmSync(file, { force: true });
     }
+  });
+
+  it("runs steps as separate small asks with only each snippet, retrying a blank one", async () => {
+    await using model = await startFakeModel(["", "a1b2c3d", "A"]);
+    const answer = await ask(model.url, 10, {
+      kind: "extract",
+      steps: [
+        { instruction: "Extract every commit hash.", text: "fixed in a1b2c3d after review" },
+        { instruction: "Label this A, B or C.", from_step: 1 },
+      ],
+    });
+    expect(answer.text).toContain("\n1. a1b2c3d\n2. A\n");
+    expect(model.requests.map((request) => request.model)).toEqual([FAST, FAST, FAST]);
+    const asked = model.requests.map((request) => request.messages.at(-1)!.content);
+    expect(asked[0]).toBe("Extract every commit hash.\n\nText:\nfixed in a1b2c3d after review");
+    expect(asked[2]).toBe("Label this A, B or C.\n\nText:\na1b2c3d");
+  });
+
+  it("sends a long task to deep and never to fast, and escalates when deep cannot fit", async () => {
+    const long = { ...job, task: `${job.task}. ${"Background and reasons. ".repeat(20)}` };
+    await using deepModel = await startFakeModel(["bug"]);
+    expect((await ask(deepModel.url, 90, long)).text).toContain("\nbug\n");
+    expect(deepModel.requests.map((request) => request.model)).toEqual([DEEP]);
+    await using none = await startFakeModel([]);
+    const refused = await ask(none.url, 10, long);
+    expect(refused.text).toContain("ESCALATE: ");
+    expect(refused.text).toContain("steps");
+    expect(none.requests).toEqual([]);
   });
 
   it("answers on fast and says why when deep was asked for and cannot fit", async () => {
