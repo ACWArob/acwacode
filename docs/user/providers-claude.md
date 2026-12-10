@@ -50,6 +50,10 @@ T3 Code uses the Claude configuration on the connected server.
 
 ## Compact long conversations
 
+A scheduled task that continues the same Claude session compacts after its run
+when the next run would miss the prompt cache. Choose **Never** in the Claude
+idle compaction settings to turn this off.
+
 Set **Auto-compact after** in the Claude provider settings to an integer between
 `100000` and `1000000`. For example, `300000` asks Claude to summarize at about
 300,000 tokens. This changes when compaction happens, not the model's context

@@ -456,6 +456,9 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly hasUnsettledCheckpointCapture: (
+    runId: RunId,
+  ) => Effect.Effect<boolean, EffectOutbox.EffectOutboxError>;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -16523,6 +16526,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return projectionStore
           .getThreadRecords(threadId, fields, filter)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
+      },
+    ),
+    hasUnsettledCheckpointCapture: Effect.fn("OrchestratorV2.hasUnsettledCheckpointCapture")(
+      function* (runId: RunId) {
+        const capture = yield* effectOutbox.get(`effect:checkpoint.capture:${runId}`);
+        return Option.exists(capture, ({ status }) => status === "pending" || status === "running");
       },
     ),
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
