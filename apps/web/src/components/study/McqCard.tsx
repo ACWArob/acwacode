@@ -3,6 +3,7 @@ import { createContext, type ReactNode, use } from "react";
 
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import { McqFigureView, type McqFigureWorkspace } from "./McqFigure";
 import { type Mcq, MCQ_LETTERS, mcqKey, parseMcq } from "./mcq.logic";
 
 export interface McqQuizActions {
@@ -13,6 +14,7 @@ export interface McqQuizActions {
   readonly answer: (index: number, choice: number) => void;
   readonly study: (index: number) => void;
   readonly error: string | null;
+  readonly figureWorkspace?: McqFigureWorkspace | undefined;
 }
 
 export const McqQuizContext = createContext<McqQuizActions | null>(null);
@@ -25,6 +27,7 @@ export function McqQuestionView(props: {
   readonly pick: number | null;
   readonly open: boolean;
   readonly large?: boolean;
+  readonly figureWorkspace?: McqFigureWorkspace | undefined;
   readonly onPick: (choice: number) => void;
   readonly renderText: RenderText;
 }) {
@@ -35,6 +38,7 @@ export function McqQuestionView(props: {
       <div className={cn("font-medium", large && "[&_.chat-markdown]:text-xl")}>
         {props.renderText(mcq.q, false)}
       </div>
+      {mcq.figure && <McqFigureView figure={mcq.figure} workspace={props.figureWorkspace} />}
       <div className={cn("flex flex-col", large ? "gap-3" : "gap-2")}>
         {mcq.choices.map((choice, index) => {
           const right = answered && index === mcq.answer;
@@ -116,6 +120,7 @@ export function McqCodeBlock(props: {
     <div data-mcq-card="" className="my-2 flex flex-col gap-2 rounded-2xl border p-3">
       <McqQuestionView
         mcq={mcq}
+        figureWorkspace={quiz.figureWorkspace}
         pick={found?.pick ?? null}
         open={found?.open ?? false}
         onPick={(choice) => found && quiz.answer(found.index, choice)}

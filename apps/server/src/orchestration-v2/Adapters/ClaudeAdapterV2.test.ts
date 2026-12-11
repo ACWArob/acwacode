@@ -898,7 +898,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
         model: "claude-sonnet-4-6",
       },
       nativeThreadId: "native-thread-claude-mcp",
-      resume: false,
+      resume: true,
       cwd: "/workspace",
       allowedTools: overrides.allowedTools ?? [],
       mcpServers: overrides.mcpServers ?? {},
@@ -914,6 +914,11 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
     assert.equal(systemPrompt.preset, "claude_code");
     assert.include(systemPrompt.append ?? "", "Use `delegate_task`");
     assert.include(systemPrompt.append ?? "", "call `t3_background_wait`");
+    assert.include(
+      systemPrompt.append ?? "",
+      "Never ask a figure-dependent question without its figure.",
+    );
+    assert.include(systemPrompt.append ?? "", 'start its alt with "Recreated:"');
     assert.notInclude(systemPrompt.append ?? "", "## T3 Code devices");
     const logged = ClaudeAdapterV2.loggedClaudeQueryOptions(options);
     assert.equal(logged.hasMcpServers, true);

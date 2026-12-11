@@ -1,9 +1,62 @@
+type FigureCell = string | number | boolean | null;
+
+export type McqFigure =
+  | { readonly type: "image"; readonly src: string; readonly alt?: string }
+  | { readonly type: "vega-lite"; readonly spec: Record<string, unknown>; readonly alt?: string }
+  | {
+      readonly type: "table";
+      readonly rows: ReadonlyArray<ReadonlyArray<FigureCell>>;
+      readonly alt?: string;
+    }
+  | { readonly type: "code"; readonly text: string; readonly alt?: string };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isFigureCell(value: unknown): value is FigureCell {
+  return (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean"
+  );
+}
+
+function parseFigure(value: unknown): McqFigure | undefined {
+  if (!isRecord(value)) return undefined;
+  const alt = typeof value.alt === "string" ? { alt: value.alt } : {};
+  switch (value.type) {
+    case "image":
+      if (typeof value.src === "string" && value.src.trim())
+        return { type: value.type, src: value.src, ...alt };
+      break;
+    case "vega-lite":
+      if (isRecord(value.spec)) return { type: value.type, spec: value.spec, ...alt };
+      break;
+    case "table":
+      if (
+        Array.isArray(value.rows) &&
+        value.rows.length &&
+        value.rows.every((row) => Array.isArray(row) && row.length && row.every(isFigureCell))
+      )
+        return { type: value.type, rows: value.rows, ...alt };
+      break;
+    case "code":
+      if (typeof value.text === "string" && value.text.trim())
+        return { type: value.type, text: value.text, ...alt };
+      break;
+  }
+  return undefined;
+}
+
 export interface Mcq {
   readonly q: string;
   readonly choices: ReadonlyArray<string>;
   /** 0-based index of the right choice. */
   readonly answer: number;
   readonly why: string;
+  readonly figure?: McqFigure;
 }
 
 export interface McqQuestion {
@@ -31,7 +84,7 @@ export function parseMcq(source: string): Mcq | null {
     return null;
   }
   if (typeof value !== "object" || value === null) return null;
-  const { q, choices, answer, why } = value as Record<string, unknown>;
+  const { q, choices, answer, why, figure: rawFigure } = value as Record<string, unknown>;
   if (typeof q !== "string" || q.trim() === "") return null;
   if (
     !Array.isArray(choices) ||
@@ -49,7 +102,14 @@ export function parseMcq(source: string): Mcq | null {
   ) {
     return null;
   }
-  return { q, choices, answer, why: typeof why === "string" ? why : "" };
+  const figure = parseFigure(rawFigure);
+  return {
+    q,
+    choices,
+    answer,
+    why: typeof why === "string" ? why : "",
+    ...(figure ? { figure } : {}),
+  };
 }
 
 /** Matches a rendered block to its question, however the Markdown indented it. */

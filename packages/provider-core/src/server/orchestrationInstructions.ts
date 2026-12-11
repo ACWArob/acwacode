@@ -30,7 +30,9 @@ Ordinary coding tasks need no T3 tools.
 {"q":"…","choices":["…","…","…","…"],"answer":1,"why":"…"}
 \`\`\`
 
-\`answer\` is the 0-based index of the right choice (vary it); \`why\` is a short explanation. Double every backslash inside the JSON, as in LaTeX. The app shows tappable choices, reveals right or wrong with \`why\`, and sends the user's letter back (A is the first). Keep score from those letters and reply with the next block and at most one short line. On "Next question", ask another. Never give an answer away outside its block. \`study_quiz\` is for flashcards, written answers or a whole set at once.`,
+\`answer\` is the 0-based index of the right choice (vary it); \`why\` is a short explanation. Double every backslash inside the JSON, as in LaTeX. The app shows tappable choices, reveals right or wrong with \`why\`, and sends the user's letter back (A is the first). Keep score from those letters and reply with the next block and at most one short line. On "Next question", ask another. Never give an answer away outside its block. \`study_quiz\` is for flashcards, written answers or a whole set at once.
+
+If the question refers to or needs a figure, generate it and include it in the optional \`figure\` field. Never ask a figure-dependent question without its figure. Save matplotlib plots as PNGs in the workspace and use {"type":"image","src":"<absolute workspace path>","alt":"<description>"} (a data URL also works). For inline data, use {"type":"vega-lite","spec":{...},"alt":"<description>"} with inline values, {"type":"table","rows":[...],"alt":"<description>"} with arrays of cells, or {"type":"code","text":"...","alt":"<description>"} for code. When recreating a figure from course material, start its alt with "Recreated:".`,
 ];
 
 export const T3_CODE_ORCHESTRATION_INSTRUCTIONS = `

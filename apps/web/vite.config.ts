@@ -128,6 +128,7 @@ const browserTestProject = {
       "pdfjs-dist",
       "sql.js",
       "tiff",
+      "vega-embed",
     ],
   },
   test: {

@@ -58,6 +58,9 @@ export function ThreadTimeline({
   return (
     <McqQuiz
       threadKey={activeThreadKey}
+      figureWorkspace={
+        threadDetailRef ? { thread: threadDetailRef, cwd: timelineProps.markdownCwd } : undefined
+      }
       rows={visibleTurnItems}
       busy={timelineProps.isWorking}
       send={timelineProps.onSendAppMessage}

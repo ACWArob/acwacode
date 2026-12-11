@@ -9,6 +9,36 @@ const agent = (text: string) => ({ item: { type: "assistant_message", text } });
 
 describe("parseMcq", () => {
   it.each([
+    { type: "image", src: "figures/plot.png", alt: "Recreated: scatter plot" },
+    { type: "vega-lite", spec: { mark: "point", data: { values: [] } } },
+    {
+      type: "table",
+      rows: [
+        ["x", "y"],
+        [1, null],
+      ],
+    },
+    { type: "code", text: "print(1)" },
+  ])("keeps a $type figure", (figure) => {
+    expect(
+      parseMcq(JSON.stringify({ q: "x", choices: ["a", "b"], answer: 0, figure }))?.figure,
+    ).toEqual(figure);
+  });
+
+  it.each([
+    { type: "image", src: "" },
+    { type: "table", rows: [{}] },
+    { type: "vega-lite", spec: [] },
+  ])("keeps the question readable when its figure is invalid", (figure) => {
+    expect(parseMcq(JSON.stringify({ q: "x", choices: ["a", "b"], answer: 0, figure }))).toEqual({
+      q: "x",
+      choices: ["a", "b"],
+      answer: 0,
+      why: "",
+    });
+  });
+
+  it.each([
     "not json",
     '{"q":"x","choices":["only"],"answer":0}',
     '{"q":"x","choices":["a","b"],"answer":2}',

@@ -7,6 +7,8 @@ import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
 import { deriveMcqSession, MCQ_LETTERS, MCQ_NEXT_MESSAGE, mcqScore } from "./mcq.logic";
 import { McqQuestionView, McqQuizContext, type McqQuizActions } from "./McqCard";
 
+import type { McqFigureWorkspace } from "./McqFigure";
+
 interface LocalState {
   readonly threadKey: string | null;
   /** Taps the thread does not show yet, by question. */
@@ -34,6 +36,7 @@ export function McqQuiz(props: {
   readonly threadKey: string | null;
   readonly rows: Parameters<typeof deriveMcqSession>[0];
   readonly busy: boolean;
+  readonly figureWorkspace?: McqFigureWorkspace | undefined;
   readonly send: ((text: string) => Promise<void>) | undefined;
   readonly children: ReactNode;
 }) {
@@ -91,6 +94,7 @@ export function McqQuiz(props: {
     answer,
     study: (index) => update(() => ({ shown: index })),
     error: state.error,
+    figureWorkspace: props.figureWorkspace,
   };
 
   const shown = state.shown;
@@ -132,6 +136,7 @@ export function McqQuiz(props: {
                   key={shown}
                   large
                   mcq={current.mcq}
+                  figureWorkspace={props.figureWorkspace}
                   pick={current.pick}
                   open={isOpen(shown!)}
                   onPick={(choice) => answer(shown!, choice)}
