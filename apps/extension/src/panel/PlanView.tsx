@@ -215,7 +215,9 @@ export function PlanView(props: {
           onSubmit={() => void composer.draft("plan")}
           sendLabel="Make a plan"
           canSend={composer.canSend}
-          chip={<ShareChip host={host} tab={props.tab} onError={setError} />}
+          chip={
+            <ShareChip host={host} tab={props.tab} onError={setError} disabled={composer.sending} />
+          }
         >
           <ModelPicker
             config={server.config}

@@ -5,17 +5,32 @@ import type { SharedPage } from "@t3tools/shared/sharedPage";
 export type PanelMessage =
   | { readonly type: "stop"; readonly threadIds: ReadonlyArray<ThreadId> }
   | { readonly type: "stopAll" }
+  | {
+      readonly type: "captureTab";
+      readonly tabId: number;
+      readonly url: string;
+      readonly windowId: number;
+      readonly selection: boolean;
+    }
   /** Answered with why the tab cannot be shared, or "". */
   | { readonly type: "share"; readonly tabId: number; readonly windowId: number }
-  | { readonly type: "unshare" }
+  | { readonly type: "unshare"; readonly windowId?: number | undefined }
   /** Whether a chat's next run only writes a draft, and so is refused the browser. */
   | { readonly type: "drafting"; readonly threadId: ThreadId; readonly on: boolean }
   /** A message is going out with the shared tab; answered with the page, or null. */
-  | { readonly type: "sendShared"; readonly threadId: ThreadId; readonly windowId: number };
+  | {
+      readonly type: "sendShared";
+      readonly threadId: ThreadId;
+      readonly windowId: number;
+      readonly tabId: number;
+      readonly url: string;
+      readonly page: SharedPage | null;
+    };
 
 export interface PanelReplies {
   stop: boolean;
   stopAll: boolean;
+  captureTab: string | null;
   share: string;
   unshare: boolean;
   sendShared: SharedPage | null;

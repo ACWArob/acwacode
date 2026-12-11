@@ -682,7 +682,8 @@ export function makeHost(options: {
       return was;
     },
 
-    unshare: async () => {
+    unshare: async (windowId?: number) => {
+      if (windowId !== undefined && state.shared?.windowId !== windowId) return;
       state.switchedIn = null;
       await endShare();
       save();
@@ -692,11 +693,21 @@ export function makeHost(options: {
      * Reads the shared tab to go with a message, and gives that message's thread the tab. Null
      * when the panel's window is no longer sharing one.
      */
-    sendShared: async (threadId: string, windowId: number): Promise<SharedPage | null> => {
+    sendShared: async (
+      threadId: string,
+      windowId: number,
+      tabId?: number,
+      url?: string,
+      supplied?: SharedPage | null,
+    ): Promise<SharedPage | null> => {
       let share = state.shared;
-      if (share?.windowId !== windowId || (await sharedTab(share)) === null) return null;
-      const page = (await browser.page(share.tabId, { type: "share" })) as SharedPage;
-      if ((await sharedTab(share)) === null) return null;
+      if (share?.windowId !== windowId || (tabId !== undefined && share.tabId !== tabId))
+        return null;
+      const before = await sharedTab(share);
+      if (!before || (url !== undefined && before.url !== url)) return null;
+      const page = supplied ?? ((await browser.page(share.tabId, { type: "share" })) as SharedPage);
+      const after = await sharedTab(share);
+      if (!after || after.url !== before.url) return null;
       delete state.unshared[threadId];
       if (share.threadId !== null && share.threadId !== threadId) {
         // A new object, so a call the previous chat has under way is refused.

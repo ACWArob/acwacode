@@ -19,7 +19,13 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { isChatOnlyModel } from "@t3tools/shared/chatOnlyModel";
-import { readSharedPage, type SharedPage, sharedPageBlock } from "@t3tools/shared/sharedPage";
+import {
+  readAttachedContext,
+  readSharedPage,
+  type SharedPage,
+  sharedPageBlock,
+  withoutSharedPage,
+} from "@t3tools/shared/sharedPage";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 import * as DateTime from "effect/DateTime";
 
@@ -67,6 +73,7 @@ export type ChatSend =
 export function chatSend(input: {
   readonly target: ChatTarget;
   readonly text: string;
+  readonly context?: string;
   /** The tab being shared, which goes along with the message. */
   readonly shared: SharedPage | null;
   readonly model: ModelSelection;
@@ -78,7 +85,10 @@ export function chatSend(input: {
 }): ChatSend {
   const { target, shared, model, draft, agents, newId } = input;
   const typed = input.text.trim();
-  const sent = shared ? `${typed}\n\n${sharedPageBlock(shared, newId().slice(0, 8))}` : typed;
+  const contextual = input.context ? `${typed}\n\n${input.context}` : typed;
+  const sent = shared
+    ? `${contextual}\n\n${sharedPageBlock(shared, newId().slice(0, 8))}`
+    : contextual;
   const body = draft ? `${sent}\n\n${draftBriefing(draft, agents)}` : sent;
 
   if (target.thread === null) {
@@ -148,7 +158,7 @@ export function readUserMessage(message: string) {
   const sent = readSharedPage(message);
   const asked = DRAFT_ASKED.exec(sent.text)?.[1] as DraftKind | undefined;
   const draft = asked && { draft: asked };
-  const shown = sent.text.replace(BRIEFING, "").trimEnd();
+  const shown = withoutSharedPage(sent.text).replace(BRIEFING, "").trimEnd();
   if (sent.page) return { text: shown.trim(), page: sent.page, ...draft };
   const page = PAGE.exec(shown);
   if (page === null) return { text: shown, ...draft };
@@ -215,6 +225,7 @@ export interface ChatStep {
 export type ChatRow =
   | {
       readonly type: "user";
+      readonly context: ReadonlyArray<{ readonly id: string; readonly label: string }>;
       readonly id: string;
       readonly text: string;
       readonly page?: { readonly url: string; readonly title?: string; readonly quoted: number };
@@ -322,7 +333,15 @@ const rowOf = (item: OrchestrationV2TurnItem): ChatRow | null => {
   const { id } = item;
   switch (item.type) {
     case "user_message":
-      return { type: "user", id, ...readUserMessage(item.text) };
+      return {
+        type: "user",
+        id,
+        ...readUserMessage(item.text),
+        context: [
+          ...readAttachedContext(item.text),
+          ...(item.attachments ?? []).map(({ id, name }) => ({ id, label: name })),
+        ],
+      };
     case "assistant_message":
       return item.text ? { type: "agent", id, text: item.text, streaming: item.streaming } : null;
     case "proposed_plan":

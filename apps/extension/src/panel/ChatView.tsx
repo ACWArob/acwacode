@@ -237,6 +237,11 @@ function Row(props: {
         <div className="bubble">
           {row.draft && <span className="asked">{DRAFT_LABELS[row.draft]}</span>}
           {row.text && <p>{row.text}</p>}
+          {row.context.map(({ id, label }) => (
+            <span key={id} className="page-tag">
+              {label}
+            </span>
+          ))}
           {row.page && (
             <a className="page-tag" href={row.page.url} target="_blank" rel="noreferrer">
               <Globe aria-hidden />
@@ -450,7 +455,14 @@ function Conversation(props: Props) {
           canSend={Boolean(ready && !sending && text.trim())}
           // A draft is a request of its own, not something to slip into a run or an answer.
           onDraft={running || answering ? undefined : send}
-          chip={<ShareChip host={props.host} tab={props.tab} onError={setError} />}
+          chip={
+            <ShareChip
+              host={props.host}
+              tab={props.tab}
+              onError={setError}
+              disabled={sending || Boolean(answering)}
+            />
+          }
           actions={
             running && (
               <IconButton

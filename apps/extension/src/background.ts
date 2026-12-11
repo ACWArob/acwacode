@@ -9,6 +9,7 @@ import {
   type ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import type { SharedPage } from "@t3tools/shared/sharedPage";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -279,9 +280,25 @@ const fromPanel = async (message: PanelMessage) => {
   if (message.type === "stop") return stopThreads(message.threadIds);
   await ready;
   if (message.type === "share") return host.share(message.tabId, message.windowId);
-  if (message.type === "sendShared") return host.sendShared(message.threadId, message.windowId);
+  if (message.type === "sendShared")
+    return host.sendShared(
+      message.threadId,
+      message.windowId,
+      message.tabId,
+      message.url,
+      message.page,
+    );
+  if (message.type === "captureTab") {
+    const tab = await browser.getTab(message.tabId);
+    if (!tab || tab.url !== message.url || !(await browser.panelOpen(message.windowId)))
+      return null;
+    if (message.selection && (!tab.active || tab.windowId !== message.windowId)) return null;
+    const page = (await browser.page(message.tabId, { type: "share" })) as SharedPage;
+    if ((await browser.getTab(message.tabId))?.url !== tab.url) return null;
+    return message.selection ? page.selection : page.text;
+  }
   if (message.type === "drafting") return host.setDrafting(message.threadId, message.on);
-  await host.unshare();
+  await host.unshare(message.windowId);
   return true;
 };
 

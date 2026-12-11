@@ -58,5 +58,5 @@ export function useDraftComposer(input: {
     }
   };
 
-  return { text, setText, model, setModel, canSend, draft };
+  return { text, setText, model, setModel, canSend, draft, sending };
 }
