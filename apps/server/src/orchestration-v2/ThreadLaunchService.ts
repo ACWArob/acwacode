@@ -1526,7 +1526,7 @@ const make = Effect.gen(function* () {
           provider.supportedRuntimeModes.includes(runtimeMode)),
     );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
-    const candidates = budgetCandidates(providers, now);
+    const candidates = budgetCandidates(providers, kind, now);
     if (
       kind === "extraction" &&
       candidates.local !== undefined &&

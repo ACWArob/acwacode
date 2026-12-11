@@ -144,9 +144,9 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     title: TrimmedNonEmptyString,
     modelSelection: Schema.optional(ModelSelection),
     autoModel: Schema.optional(
-      Schema.Literals(["coding", "research", "extraction"]).annotate({
+      Schema.Literals(["coding", "research", "extraction", "hard"]).annotate({
         description:
-          "Pick by subscription budget. Use extraction for small, self-contained text tasks. Omit modelSelection.",
+          "Pick by subscription budget. Use extraction for small, self-contained text tasks, hard only for deep work. Omit modelSelection.",
       }),
     ),
     runtimeMode: Schema.optional(RuntimeMode),

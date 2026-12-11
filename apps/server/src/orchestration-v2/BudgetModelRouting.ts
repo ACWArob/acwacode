@@ -1,6 +1,6 @@
 import { isProviderAvailable, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
 
-export type BudgetWorkKind = "coding" | "research" | "extraction";
+export type BudgetWorkKind = "coding" | "research" | "extraction" | "hard";
 
 type Budget = {
   readonly weekly: number;
@@ -10,7 +10,7 @@ type Budget = {
 const labels = {
   claude: "Claude Sonnet",
   codex: "Sol",
-  gemini: "Gemini 4 Carbon",
+  gemini: "Gemini 4 Neon",
   local: "local Gemma",
 };
 type Seat = keyof typeof labels;
@@ -55,7 +55,8 @@ export function pickBudgetModel<Candidate extends Budget>(
             : claude?.session === 100 && seat !== "claude"
               ? "Claude session limit reached"
               : `Claude ${claudeWeekly}% weekly`;
-    return { candidate, reason: `picked ${labels[seat]}: ${reason}` };
+    const label = seat === "gemini" && kind === "hard" ? "Gemini 4 Carbon" : labels[seat];
+    return { candidate, reason: `picked ${label}: ${reason}` };
   }
   return undefined;
 }
@@ -63,14 +64,20 @@ export function pickBudgetModel<Candidate extends Budget>(
 const models = {
   claude: ["claudeAgent", "claude-sonnet-5-5"],
   codex: ["codex", "gpt-6.2-sol"],
-  gemini: ["antigravity", "gemini-4-carbon"],
+  gemini: ["antigravity", "gemini-4-neon"],
   local: ["acpRegistry", "gemma-basic"],
 } as const;
 
-export function budgetCandidates(providers: readonly ServerProvider[], now: number) {
+export function budgetCandidates(
+  providers: readonly ServerProvider[],
+  kind: BudgetWorkKind,
+  now: number,
+) {
   const candidates: Partial<Record<Seat, Budget & ModelSelection>> = {};
   for (const seat of Object.keys(models) as Seat[]) {
-    const [driver, model] = models[seat];
+    const [driver, defaultModel] = models[seat];
+    // Carbon drains the weekly Gemini quota fast, so only hard work gets it.
+    const model = seat === "gemini" && kind === "hard" ? "gemini-4-carbon" : defaultModel;
     for (const provider of providers) {
       if (
         provider.driver !== driver ||
@@ -87,11 +94,14 @@ export function budgetCandidates(providers: readonly ServerProvider[], now: numb
       const limits = provider.usageLimits;
       if (limits?.zeroSpendCap) continue;
       const carbonScoped =
-        seat === "gemini" && limits?.windows.some(({ id }) => id.startsWith("gemini-carbon-"));
+        model === "gemini-4-carbon" &&
+        limits?.windows.some(({ id }) => id.startsWith("gemini-carbon-"));
       const windows =
         limits?.windows.filter(
           (window) =>
-            (!carbonScoped || window.id.startsWith("gemini-carbon-")) &&
+            (carbonScoped
+              ? window.id.startsWith("gemini-carbon-")
+              : seat !== "gemini" || !/^gemini-(argon|carbon)-/.test(window.id)) &&
             (window.resetsAt === undefined || Date.parse(window.resetsAt) > now) &&
             (window.modelIds === undefined || window.modelIds.includes(model)),
         ) ?? [];
