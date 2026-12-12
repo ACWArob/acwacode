@@ -211,6 +211,8 @@ Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/
 
 ## Lessons
 
+- 2026-12-12 — Full-screen Study lost the two Markdown tables above an MCQ — derive figure ownership from the original message before rendering either quiz view.
+
 - 2026-12-11 — The first browser test run reloaded mid-test when it imported Vega — prebundle lazy chart dependencies in browser tests and keep their dynamic imports outside React components.
 
 - 2026-12-02 — Browser tests loaded production React and lost `act` — unset an inherited `NODE_ENV=production` before running Vitest browser checks.

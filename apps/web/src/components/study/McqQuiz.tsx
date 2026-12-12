@@ -28,7 +28,7 @@ const initialState = (threadKey: string | null): LocalState => ({
 });
 
 const renderText = (text: string, inline: boolean) => (
-  <ChatMarkdown text={text} cwd={undefined} inline={inline} />
+  <ChatMarkdown text={text} cwd={undefined} inline={inline} forceMath />
 );
 
 /** Runs the thread's `mcq` cards and their full-screen view. Answers go out as plain messages. */
@@ -130,7 +130,7 @@ export function McqQuiz(props: {
             </div>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
-            <div className="mx-auto w-full max-w-2xl px-4 py-6">
+            <div className="mx-auto w-full max-w-4xl px-4 py-6">
               {current ? (
                 <McqQuestionView
                   key={shown}
@@ -140,6 +140,16 @@ export function McqQuiz(props: {
                   pick={current.pick}
                   open={isOpen(shown!)}
                   onPick={(choice) => answer(shown!, choice)}
+                  precedingFigures={current.precedingFigures}
+                  renderFigureMarkdown={(text) => (
+                    <ChatMarkdown
+                      text={text}
+                      cwd={props.figureWorkspace?.cwd}
+                      threadRef={props.figureWorkspace?.thread}
+                      forceMath
+                      figureTables
+                    />
+                  )}
                   renderText={renderText}
                 />
               ) : waiting ? (

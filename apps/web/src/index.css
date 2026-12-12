@@ -2716,3 +2716,37 @@ code {
       box-shadow 150ms ease;
   }
 }
+
+.mcq-figure-table,
+.chat-markdown table.mcq-figure-table {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-block: 2px solid var(--foreground);
+  border-radius: 0;
+  border-collapse: collapse;
+  color: var(--foreground);
+  font-size: 1rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  text-align: start;
+}
+
+.mcq-figure-table :is(th, td),
+.chat-markdown table.mcq-figure-table :is(th, td) {
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  white-space: normal;
+}
+
+.mcq-figure-table thead,
+.chat-markdown table.mcq-figure-table thead {
+  border-bottom: 1px solid var(--foreground);
+}
+
+.mcq-figure-table th,
+.chat-markdown table.mcq-figure-table th {
+  font-weight: 650;
+}

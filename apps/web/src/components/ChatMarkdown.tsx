@@ -107,7 +107,8 @@ import {
 } from "@t3tools/shared/codexMarkdownDirectives";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { MarkdownMath } from "./chat/MarkdownMath";
-import { McqCodeBlock } from "./study/McqCard";
+import { McqCodeBlock, McqQuizContext } from "./study/McqCard";
+import { scanMcqMarkdown } from "./study/mcq.logic";
 import {
   resolveMarkdownMediaPreview,
   type ExpandedImagePreview,
@@ -250,6 +251,8 @@ interface ChatMarkdownProps {
   className?: string;
   lineBreaks?: boolean;
   parseRawHtml?: boolean;
+  forceMath?: boolean;
+  figureTables?: boolean;
   onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
   onRunShellCommand?: ((command: string) => void) | undefined;
   imageBaseDir?: string | undefined;
@@ -525,6 +528,8 @@ function useChatMarkdownState({
   onImageExpand,
   renderContextReference,
   headingLevelOffset = 0,
+  forceMath = false,
+  figureTables = false,
   sourceControlMedia = false,
   sourceControlMediaRepository,
 }: ChatMarkdownProps) {
@@ -699,7 +704,8 @@ function useChatMarkdownState({
   const openDeferredMarkdownLink = useOpenLink(threadRef);
   // Subscribe so hydrated settings apply before the anchor synchronously decides whether to intercept _blank.
   const linkTargetPreference = useClientSettings((settings) => settings.browserLinkTarget);
-  const mathEnabled = usePrimarySettings((settings) => settings.mathRenderingEnabled);
+  const mathSetting = usePrimarySettings((settings) => settings.mathRenderingEnabled);
+  const mathEnabled = forceMath || mathSetting;
   // Keyed by the file links found, not the text, so streamed text that adds none keeps the
   // renderer context, and every block reading it, unchanged.
   // A template literal marks the key as a string, so the compiler memoizes the maps on its value.
@@ -975,6 +981,7 @@ function useChatMarkdownState({
     environmentId,
     expandMedia,
     fileLinkChip,
+    figureTables,
     sourceControlMedia,
     sourceControlMediaRepository,
     renderContextReference,
@@ -1659,7 +1666,14 @@ const CHAT_MARKDOWN_COMPONENTS = {
     return <ChatMarkdownImageFallback alt={altText} copyMarkdown={copyMarkdown} kind={kind} />;
   },
   table: function MarkdownTableRenderer({ node: _node, ...props }) {
-    return <MarkdownTable {...props} />;
+    const { figureTables } = use(ChatMarkdownRendererContext);
+    return figureTables ? (
+      <div className="overflow-x-auto">
+        <table {...props} className="mcq-figure-table" />
+      </div>
+    ) : (
+      <MarkdownTable {...props} />
+    );
   },
   details: function MarkdownDetailsRenderer({ node: _node, children, open: detailsOpen, dir }) {
     return (
@@ -1675,10 +1689,15 @@ const CHAT_MARKDOWN_COMPONENTS = {
       expandMedia,
       isStreaming,
       onRunShellCommand,
+      cwd,
+      imageBaseDir,
+      threadRef,
+      workspaceMutationId,
       inline,
       mathEnabled,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
+    const figuresByFence = use(McqMarkdownFiguresContext);
     const codeBlock = extractCodeBlock(children);
     if (!codeBlock) {
       return <pre {...props}>{children}</pre>;
@@ -1721,8 +1740,20 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <McqCodeBlock
           source={codeBlock.code}
           isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          precedingFigures={figuresByFence.get(node?.position?.start.offset ?? -1)}
+          renderFigureMarkdown={(value) => (
+            <ChatMarkdown
+              text={value}
+              cwd={cwd}
+              imageBaseDir={imageBaseDir}
+              threadRef={threadRef}
+              workspaceMutationId={workspaceMutationId}
+              forceMath
+              figureTables
+            />
+          )}
           renderText={(value, inlineText) => (
-            <ChatMarkdown text={value} cwd={undefined} inline={inlineText} />
+            <ChatMarkdown text={value} cwd={undefined} inline={inlineText} forceMath />
           )}
         >
           {highlightedCode}
@@ -1842,6 +1873,12 @@ const MarkdownSource = memo(function MarkdownSource({
   return <ChatMarkdownTextContext value={text}>{element}</ChatMarkdownTextContext>;
 });
 
+const EMPTY_MCQ_MARKDOWN_FIGURES = new Map<
+  number,
+  ReturnType<typeof scanMcqMarkdown>[number]["precedingFigures"]
+>();
+const McqMarkdownFiguresContext = React.createContext(EMPTY_MCQ_MARKDOWN_FIGURES);
+
 function ChatMarkdown({
   text,
   className,
@@ -1854,11 +1891,20 @@ function ChatMarkdown({
 }: ChatMarkdownProps) {
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState({ text, inline, ...props });
+  const quiz = use(McqQuizContext);
+  const quizQuestions =
+    !inline && quiz && !props.onTaskListChange && text.includes("mcq")
+      ? scanMcqMarkdown(text).filter((question) => question.precedingFigures.length > 0)
+      : [];
+  const figuresByFence = quizQuestions.length
+    ? new Map(quizQuestions.map((question) => [question.fenceStart, question.precedingFigures]))
+    : EMPTY_MCQ_MARKDOWN_FIGURES;
   const hasInsights = renderInsights && text.includes("★ Insight");
   // Streaming re-renders only the last block; offsets for task edits need the whole text.
   const streamingBlocks =
     props.isStreaming === true &&
     !inline &&
+    figuresByFence.size === 0 &&
     extraRemarkPlugins.length === 0 &&
     !props.onTaskListChange
       ? splitMarkdownBlocks(text)
@@ -1866,6 +1912,7 @@ function ChatMarkdown({
   const incrementalParsing =
     props.isStreaming === true &&
     !hasInsights &&
+    figuresByFence.size === 0 &&
     streamingBlocks === null &&
     extraRemarkPlugins.length === 0 &&
     /(?:^|\n) {0,3}(?:`{3}|~{3})/.test(text);
@@ -1893,7 +1940,17 @@ function ChatMarkdown({
           : sharedRemarkPlugins,
         extraRemarkPlugins,
       );
-  const blocks = streamingBlocks ?? [text];
+  let visibleText = text;
+  for (const { start, end } of quizQuestions
+    .flatMap((question) => question.precedingFigures)
+    .toReversed()) {
+    // Preserve fence positions for the rendered cards.
+    visibleText =
+      visibleText.slice(0, start) +
+      visibleText.slice(start, end).replace(/[^\r\n]/g, " ") +
+      visibleText.slice(end);
+  }
+  const blocks = streamingBlocks ?? [visibleText];
 
   return (
     <Root
@@ -1908,22 +1965,24 @@ function ChatMarkdown({
       onCopy={handleCopy}
     >
       <ChatMarkdownRendererContext value={componentState}>
-        {blocks.map((source, index) => (
-          <MarkdownSource
-            // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
-            key={index}
-            text={source}
-            remarkPlugins={remarkPlugins}
-            rehypePlugins={
-              parseRawHtml
-                ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
-                : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
-            }
-            shared={!uncachedPlugins}
-            // Every block before the last is finished, so its parse can be reused.
-            cache={!props.isStreaming || index < blocks.length - 1}
-          />
-        ))}
+        <McqMarkdownFiguresContext value={figuresByFence}>
+          {blocks.map((source, index) => (
+            <MarkdownSource
+              // oxlint-disable-next-line react/no-array-index-key -- streamed blocks only change at the end
+              key={index}
+              text={source}
+              remarkPlugins={remarkPlugins}
+              rehypePlugins={
+                parseRawHtml
+                  ? CHAT_MARKDOWN_RENDER_REHYPE_PLUGINS
+                  : CHAT_MARKDOWN_LITERAL_HTML_REHYPE_PLUGINS
+              }
+              shared={!uncachedPlugins}
+              // Every block before the last is finished, so its parse can be reused.
+              cache={!props.isStreaming || index < blocks.length - 1}
+            />
+          ))}
+        </McqMarkdownFiguresContext>
       </ChatMarkdownRendererContext>
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />

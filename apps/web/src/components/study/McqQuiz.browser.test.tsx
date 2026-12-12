@@ -26,6 +26,7 @@ it("tapping a choice reveals the result, sends the letter, and Next shows the ne
   const first = question("Unit of torque?", {
     type: "table",
     alt: "Recreated: measurements",
+    caption: "Table 1. $F \\cdot d$",
     rows: [
       ["Force", "Distance"],
       [4, 5],
@@ -40,6 +41,7 @@ it("tapping a choice reveals the result, sends the letter, and Next shows the ne
 
   const inlineFigure = page.getByRole("table", { name: "Recreated: measurements" });
   await expect.element(inlineFigure).toBeVisible();
+  await expect.element(page.getByText(/Table 1\./)).toBeVisible();
   expect(inlineFigure.element().getBoundingClientRect().top).toBeGreaterThan(
     page.getByText("Unit of torque?").element().getBoundingClientRect().bottom,
   );
@@ -57,7 +59,7 @@ it("tapping a choice reveals the result, sends the letter, and Next shows the ne
   const study = page.getByRole("dialog", { name: "Study" });
   await userEvent.click(study.getByRole("button", { name: "Expand figure" }));
   const expanded = page.getByRole("dialog", { name: "Recreated: measurements" });
-  await expect.element(expanded.getByRole("cell", { name: "Distance" })).toBeVisible();
+  await expect.element(expanded.getByRole("columnheader", { name: "Distance" })).toBeVisible();
   await userEvent.click(expanded.getByRole("button", { name: "Close figure" }));
   const choice = study.getByRole("button", { name: /Newton$/ });
   await expect.element(choice).toBeVisible();
@@ -109,4 +111,69 @@ it("renders an inline image, code, and a Vega-Lite plot", async () => {
     const plot = page.getByRole("img", { name: "A point plot" }).element();
     expect(plot.querySelector("canvas")?.width).toBeGreaterThan(0);
   });
+});
+
+it("moves both anti_join source tables into the card and full-screen quiz", async () => {
+  await page.viewport(820, 1180);
+  const text = [
+    "**Table 1**\n\n| Customer |\n| --- |\n| Alice |\n| Bob |",
+    "**Table 2**\n\n| Order owner |\n| --- |\n| Bob |",
+    question("Which customer does `anti_join` return?"),
+  ].join("\n\n");
+  await using _screen = await render(
+    <McqQuiz threadKey="env:thread" rows={[agent(text)]} busy={false} send={async () => {}}>
+      <ChatMarkdown text={text} cwd={undefined} />
+    </McqQuiz>,
+  );
+  await expect.element(page.getByRole("table").nth(1)).toBeVisible();
+  expect(document.querySelectorAll("[data-mcq-card] table")).toHaveLength(2);
+  expect(document.querySelectorAll("table")).toHaveLength(2);
+
+  await userEvent.click(page.getByRole("button", { name: "Full screen" }));
+  const study = page.getByRole("dialog", { name: "Study" });
+  const left = study.getByRole("table").nth(0);
+  const right = study.getByRole("table").nth(1);
+  await expect.element(left.getByRole("cell", { name: "Alice" })).toBeVisible();
+  await expect.element(study.getByText("Table 1")).toBeVisible();
+  await expect.element(study.getByText("Table 2")).toBeVisible();
+  await expect.element(right.getByRole("cell", { name: "Bob" })).toBeVisible();
+  expect(right.element().getBoundingClientRect().top).toBeGreaterThan(
+    left.element().getBoundingClientRect().bottom,
+  );
+});
+
+it("lays out captioned figure arrays and renders quiz math", async () => {
+  await page.viewport(1536, 1000);
+  const text = [
+    "```mcq",
+    JSON.stringify({
+      q: "Which is $x^2$?",
+      choices: ["$x$", "$x \\cdot x$"],
+      answer: 1,
+      why: "$$\nx^2 = x \\cdot x\n$$",
+      figure: [
+        { type: "table", caption: "Table 1. $x$", rows: [["Input"], [2]] },
+        { type: "table", caption: "Table 2. $x^2$", rows: [["Output"], [4]] },
+      ],
+    }),
+    "```",
+  ].join("\n");
+  await using _screen = await render(
+    <McqQuiz threadKey="env:thread" rows={[agent(text)]} busy={false} send={async () => {}}>
+      <ChatMarkdown text={text} cwd={undefined} />
+    </McqQuiz>,
+  );
+  await userEvent.click(page.getByRole("button", { name: "Full screen" }));
+  const study = page.getByRole("dialog", { name: "Study" });
+  const first = study.getByRole("table").nth(0);
+  const second = study.getByRole("table").nth(1);
+  await expect.element(first.getByRole("columnheader", { name: "Input" })).toBeVisible();
+  await expect.element(second.getByRole("columnheader", { name: "Output" })).toBeVisible();
+  expect(second.element().getBoundingClientRect().left).toBeGreaterThan(
+    first.element().getBoundingClientRect().right,
+  );
+  await vi.waitFor(() => expect(study.element().querySelectorAll(".katex")).toHaveLength(5));
+  const choices = study.element().querySelectorAll<HTMLButtonElement>("button[aria-pressed]");
+  await userEvent.click(choices[1]!);
+  await vi.waitFor(() => expect(study.element().querySelectorAll(".katex")).toHaveLength(6));
 });

@@ -1,5 +1,5 @@
 import { ExpandIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { classifyMarkdownImageSource } from "@t3tools/client-runtime/markdown-images";
 import type { VisualizationSpec } from "vega-embed";
@@ -94,7 +94,11 @@ function FigureContent({
           <img
             src={src}
             alt={alt}
-            className={expanded ? "w-full object-contain" : "max-h-80 max-w-full object-contain"}
+            className={
+              expanded
+                ? "mx-auto h-auto max-w-full object-contain"
+                : "mx-auto max-h-80 max-w-full object-contain"
+            }
           />
         );
       }
@@ -112,6 +116,7 @@ function FigureContent({
             workspaceRoot={workspace.cwd}
             alt={alt}
             framed={false}
+            className="mx-auto"
             style={
               expanded ? { width: "100%", maxHeight: "none", objectFit: "contain" } : undefined
             }
@@ -127,16 +132,42 @@ function FigureContent({
     }
     case "vega-lite":
       return <VegaFigure figure={figure} expanded={expanded} />;
-    case "table":
+    case "table": {
+      const [header, ...rows] = figure.rows;
+      const numericColumns = header?.map(
+        (_, index) =>
+          rows.some((row) => typeof row[index] === "number") &&
+          rows.every((row) => row[index] == null || typeof row[index] === "number"),
+      );
       return (
-        <table aria-label={figure.alt ?? "Question data"} className="border-collapse text-left">
+        <table
+          aria-label={figure.alt ?? figure.caption ?? "Question data"}
+          className="mcq-figure-table"
+        >
+          <thead>
+            <tr>
+              {header?.map((cell, columnIndex) => (
+                <th
+                  // oxlint-disable-next-line react/no-array-index-key -- table columns have fixed positions
+                  key={columnIndex}
+                  scope="col"
+                  className={numericColumns?.[columnIndex] ? "text-right" : undefined}
+                >
+                  {cell === null ? "" : String(cell)}
+                </th>
+              ))}
+            </tr>
+          </thead>
           <tbody>
-            {figure.rows.map((row, rowIndex) => (
-              // oxlint-disable-next-line react/no-array-index-key -- figure rows have fixed positions
+            {rows.map((row, rowIndex) => (
+              // oxlint-disable-next-line react/no-array-index-key -- table rows have fixed positions
               <tr key={rowIndex}>
                 {row.map((cell, columnIndex) => (
-                  // oxlint-disable-next-line react/no-array-index-key -- cells have fixed positions
-                  <td key={columnIndex} className="whitespace-pre-wrap border px-3 py-1">
+                  <td
+                    // oxlint-disable-next-line react/no-array-index-key -- table columns have fixed positions
+                    key={columnIndex}
+                    className={numericColumns?.[columnIndex] ? "text-right" : undefined}
+                  >
                     {cell === null ? "" : String(cell)}
                   </td>
                 ))}
@@ -145,6 +176,7 @@ function FigureContent({
           </tbody>
         </table>
       );
+    }
     case "code":
       return (
         <pre aria-label={figure.alt ?? "Question code"} className="whitespace-pre p-3">
@@ -157,31 +189,41 @@ function FigureContent({
 export function McqFigureView({
   figure,
   workspace,
+  renderCaption,
 }: {
   readonly figure: McqFigure;
   readonly workspace: McqFigureWorkspace | undefined;
+  readonly renderCaption: (caption: string) => ReactNode;
 }) {
+  const caption = figure.caption ? renderCaption(figure.caption) : null;
   return (
     <Dialog>
-      <div className="relative min-w-0 rounded-lg border bg-background">
-        <div className="pointer-events-none max-h-80 overflow-hidden">
-          <FigureContent figure={figure} workspace={workspace} />
+      <figure className="min-w-0">
+        <div className="relative min-w-0 rounded-lg">
+          <div className="pointer-events-none max-h-80 overflow-hidden">
+            <FigureContent figure={figure} workspace={workspace} />
+          </div>
+          <DialogTrigger
+            aria-label="Expand figure"
+            onMouseDown={(event) => event.preventDefault()}
+            render={
+              <button
+                type="button"
+                className="absolute inset-0 flex w-full cursor-zoom-in touch-manipulation items-start justify-end rounded-lg p-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              />
+            }
+          >
+            <span className="rounded-md border bg-background p-2 shadow-sm">
+              <ExpandIcon size={16} />
+            </span>
+          </DialogTrigger>
         </div>
-        <DialogTrigger
-          aria-label="Expand figure"
-          onMouseDown={(event) => event.preventDefault()}
-          render={
-            <button
-              type="button"
-              className="absolute inset-0 flex w-full cursor-zoom-in touch-manipulation items-start justify-end rounded-lg p-2 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-            />
-          }
-        >
-          <span className="rounded-md border bg-background p-2 shadow-sm">
-            <ExpandIcon size={16} />
-          </span>
-        </DialogTrigger>
-      </div>
+        {caption && (
+          <figcaption className="mt-1.5 text-center text-sm text-muted-foreground">
+            {caption}
+          </figcaption>
+        )}
+      </figure>
       <DialogPopup variant="fullscreen" bottomStickOnMobile={false} showCloseButton={false}>
         <div className="flex min-h-0 w-full flex-col pt-status-bar">
           <div className="flex shrink-0 items-center justify-center border-b p-2 [-webkit-app-region:no-drag]">
@@ -189,7 +231,14 @@ export function McqFigureView({
             <DialogClose render={<Button variant="ghost" size="xl" />}>Close figure</DialogClose>
           </div>
           <div className="min-h-0 flex-1 overflow-auto p-4 text-lg">
-            <FigureContent figure={figure} workspace={workspace} expanded />
+            <figure>
+              <FigureContent figure={figure} workspace={workspace} expanded />
+              {caption && (
+                <figcaption className="mt-2 text-center text-sm text-muted-foreground">
+                  {caption}
+                </figcaption>
+              )}
+            </figure>
           </div>
         </div>
       </DialogPopup>

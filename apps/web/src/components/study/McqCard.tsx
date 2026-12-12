@@ -4,7 +4,7 @@ import { createContext, type ReactNode, use } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { McqFigureView, type McqFigureWorkspace } from "./McqFigure";
-import { type Mcq, MCQ_LETTERS, mcqKey, parseMcq } from "./mcq.logic";
+import { type Mcq, type McqMarkdownFigure, MCQ_LETTERS, mcqKey, parseMcq } from "./mcq.logic";
 
 export interface McqQuizActions {
   /** Null for a block the thread's agent did not ask. */
@@ -30,15 +30,46 @@ export function McqQuestionView(props: {
   readonly figureWorkspace?: McqFigureWorkspace | undefined;
   readonly onPick: (choice: number) => void;
   readonly renderText: RenderText;
+  readonly renderFigureMarkdown: (text: string) => ReactNode;
+  readonly precedingFigures?: readonly McqMarkdownFigure[] | undefined;
 }) {
   const { mcq, pick, open, large = false } = props;
   const answered = pick !== null;
+  const figures = mcq.figure ? ("type" in mcq.figure ? [mcq.figure] : mcq.figure) : [];
+  const precedingFigures = props.precedingFigures ?? [];
   return (
     <div className="flex flex-col gap-3">
       <div className={cn("font-medium", large && "[&_.chat-markdown]:text-xl")}>
         {props.renderText(mcq.q, false)}
       </div>
-      {mcq.figure && <McqFigureView figure={mcq.figure} workspace={props.figureWorkspace} />}
+      {figures.length + precedingFigures.length > 0 && (
+        <div
+          className={cn(
+            "grid min-w-0 grid-cols-1 items-start gap-4",
+            figures.length + precedingFigures.length > 1 && "min-[1440px]:grid-cols-2",
+          )}
+        >
+          {precedingFigures.map((figure) => (
+            <figure key={figure.start} className="min-w-0">
+              {props.renderFigureMarkdown(figure.markdown)}
+              {figure.caption && (
+                <figcaption className="mt-1.5 text-center text-sm text-muted-foreground">
+                  {props.renderText(figure.caption, true)}
+                </figcaption>
+              )}
+            </figure>
+          ))}
+          {figures.map((figure, index) => (
+            <McqFigureView
+              // oxlint-disable-next-line react/no-array-index-key -- figures have fixed positions within a question
+              key={index}
+              figure={figure}
+              workspace={props.figureWorkspace}
+              renderCaption={(caption) => props.renderText(caption, true)}
+            />
+          ))}
+        </div>
+      )}
       <div className={cn("flex flex-col", large ? "gap-3" : "gap-2")}>
         {mcq.choices.map((choice, index) => {
           const right = answered && index === mcq.answer;
@@ -102,6 +133,8 @@ export function McqCodeBlock(props: {
   readonly source: string;
   readonly isStreaming: boolean;
   readonly renderText: RenderText;
+  readonly renderFigureMarkdown: (text: string) => ReactNode;
+  readonly precedingFigures?: readonly McqMarkdownFigure[] | undefined;
   readonly children: ReactNode;
 }) {
   const quiz = use(McqQuizContext);
@@ -124,6 +157,8 @@ export function McqCodeBlock(props: {
         pick={found?.pick ?? null}
         open={found?.open ?? false}
         onPick={(choice) => found && quiz.answer(found.index, choice)}
+        precedingFigures={props.precedingFigures}
+        renderFigureMarkdown={props.renderFigureMarkdown}
         renderText={props.renderText}
       />
       {found ? (
